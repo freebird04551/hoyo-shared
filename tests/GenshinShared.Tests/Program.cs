@@ -1,0 +1,176 @@
+using System.Buffers.Binary;
+using System.Text;
+using GenshinShared.Core;
+using ZstdSharp;
+
+if (args.Length == 2 && args[0] == "--stat") { Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Native.Stat(args[1]), Json.Options)); return 0; }
+int count = 0;
+void Test(string name, Action action) { action(); count++; Console.WriteLine("PASS " + name); }
+void Assert(bool ok) { if (!ok) throw new Exception("Assertion failed"); }
+void Throws(Action action) { try { action(); } catch (Exception e) when (e is IOException or InvalidDataException or OverflowException or ArgumentException) { return; } throw new Exception("Expected rejection"); }
+byte[] V(ulong n) { List<byte> b = []; do { byte x = (byte)(n & 127); n >>= 7; b.Add((byte)(x | (n > 0 ? 128 : 0))); } while (n > 0); return b.ToArray(); }
+byte[] Cat(params byte[][] arrays) => arrays.SelectMany(x => x).ToArray();
+byte[] B(int n, byte[] b) => Cat(V((ulong)(n * 8 + 2)), V((ulong)b.Length), b);
+byte[] S(int n, string s) => B(n, Encoding.UTF8.GetBytes(s));
+byte[] N(int n, ulong value) => Cat(V((ulong)(n * 8)), V(value));
+byte[] Map(params (string, byte[]?)[] entries)
+{
+    byte[] payload = Cat(V(0xFFFFFF), Cat(entries.Select(x => Cat(V((ulong)Encoding.UTF8.GetByteCount(x.Item1)), Encoding.UTF8.GetBytes(x.Item1), V((ulong)(x.Item2?.Length ?? 0)), x.Item2 ?? [])).ToArray()));
+    byte[] length = new byte[4];
+    BinaryPrimitives.WriteUInt32LittleEndian(length, (uint)payload.Length);
+    return Cat(length, payload, new byte[32]);
+}
+byte[] Value(string s) { byte[] b = Encoding.UTF8.GetBytes(s); return Cat(V((ulong)b.Length), b); }
+
+string root = Path.Combine(Path.GetTempPath(), "GenshinSharedTests-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    Test("MMKV reads registered game only", () => { using var j = Discovery.ReadLauncher(Map(("other", Value("{}")), ("hk4e_cn", Value("{\"installPath\":\"X:\\\\Game\"}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("installPath").GetString() == @"X:\Game"); });
+    Test("MMKV last write wins", () => { using var j = Discovery.ReadLauncher(Map(("hk4e_cn", Value("{\"n\":1}")), ("hk4e_cn", Value("{\"n\":2}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("n").GetInt32() == 2); });
+    Test("MMKV tombstone", () => Assert(Discovery.ReadLauncher(Map(("hk4e_cn", Value("{}")), ("hk4e_cn", null)), "hk4e_cn") == null));
+    Test("MMKV truncation", () => Throws(() => Discovery.ReadLauncher([255, 255, 255, 127, 0], "hk4e_cn")));
+    Test("MMKV missing game", () => Assert(Discovery.ReadLauncher(Map(("hk4e_global", Value("{}"))), "hk4e_cn") == null));
+    Test("Varint overflow", () => Throws(() => { int p = 0; Discovery.Varint(Enumerable.Repeat((byte)255, 10).ToArray(), ref p); }));
+    foreach (string bad in new[] { "../escape", "/root", "C:/file", "a/../b", "a/./b", "a//b", "a:ads", "a./b", "a /b", "CON.txt", "LPT1/x", "a?b" })
+        Test("Reject path " + bad, () => Throws(() => Paths.Safe(root, bad)));
+    Test("Safe Unicode path", () => Assert(Paths.Inside(Paths.Safe(root, "YuanShen_Data/截图/a.blk"), root)));
+    Test("Canonical nonexistent path", () => Assert(Paths.Equal(Paths.Canonical(Path.Combine(root, "new", "path")), Path.Combine(root, "new", "path"))));
+    foreach (string u in new[] { "http://autopatchcn.yuanshen.com/a", "https://mihoyo.com.attacker.invalid/a", "https://user@mihoyo.com/a", "https://example.org/a" })
+        Test("Reject URL " + u, () => Throws(() => Official.ValidateUrl(new Uri(u))));
+    Test("Allow official CDN", () => Official.ValidateUrl(new Uri("https://autopatchcn.yuanshen.com/a")));
+    byte[] bytes = Encoding.UTF8.GetBytes("reusable game resource fixture");
+    string md5 = Hashes.Digest(bytes);
+    var chunk = new Chunk { Id = "chunk-id", Md5 = md5, Offset = 0, Size = bytes.Length, CompressedSize = bytes.Length };
+    var entry = new Entry { Name = "GenshinImpact_Data/StreamingAssets/AssetBundles/a.blk", Size = bytes.Length, Md5 = md5, Chunks = [chunk] };
+    byte[] cm = Cat(S(1, "chunk-id"), S(2, md5), N(4, (ulong)bytes.Length), N(5, (ulong)bytes.Length));
+    byte[] em = Cat(S(1, entry.Name), B(2, cm), N(4, (ulong)bytes.Length), S(5, md5));
+    Test("Parse real protobuf field layout", () => { var e = Proto.Parse(B(1, em)).Single(); Assert(e == e with { } && e.Chunks[0].Md5 == md5 && e.Size == bytes.Length); });
+    Test("Reject incomplete protobuf", () => Throws(() => Proto.Fields([10, 255])));
+    Test("Reject uncovered file", () => Throws(() => Proto.Validate(entry with { Size = bytes.Length + 1 })));
+    Test("Reject overlapping chunks", () => Throws(() => Proto.Validate(entry with { Chunks = [chunk, chunk] })));
+    Test("Reject oversized chunks", () => Throws(() => Proto.Validate(entry with { Chunks = [chunk with { Size = 70 * 1024 * 1024 }] })));
+    Test("Static assets only", () => Assert(Paths.Static(entry) && !Paths.Static(entry with { Name = "GenshinImpact.exe" }) && !Paths.Static(entry with { Name = "GenshinImpact_Data/Persistent/a.blk" })));
+    var national = entry with
+    {
+        Name = entry.Name.Replace("GenshinImpact_Data", "YuanShen_Data"),
+        Chunks = [chunk with { Id = "cn-id" }]
+    };
+    var catalog = new Dictionary<string, Entry> { { Paths.Normalize(national.Name), national } };
+    Test("CN whole file uses actual CN chunk boundaries", () => Assert(Engine.Preferred(entry, catalog)!.Chunks[0].Id == "cn-id"));
+    Test("Different file hash cannot reuse whole file", () => Assert(Engine.Preferred(entry with { Md5 = new string('0', 32) }, catalog) == null));
+    Test("CN chunk provider identity", () => Assert(Engine.Providers(new() { Entries = [national] })[(md5, bytes.Length)].Item2.Id == "cn-id"));
+    using (var compressor = new Compressor())
+    {
+        byte[] compressed = compressor.Wrap(bytes).ToArray();
+        Test("Zstandard decompression", () => Assert(Official.Decode(compressed, new() { Compression = 1 }, bytes.Length).SequenceEqual(bytes)));
+        Test("Decompression size bound", () => Throws(() => Official.Decode(bytes, new() { Compression = 0 }, bytes.Length + 1)));
+    }
+    var settings = Settings.Create(root, Path.Combine(root, "Global"), Path.Combine(root, "CN"));
+    foreach (var p in new[] { settings.GlobalDir, settings.CnDir, settings.DataDir, settings.CacheDir, settings.SharedDir, settings.BackupDir })
+        Directory.CreateDirectory(p);
+    Test("Same NTFS volume configuration", settings.Validate);
+    Test("Reject overlapping configuration", () => Throws(() => (settings with { CnDir = settings.GlobalDir }).Validate()));
+    string source = Path.Combine(root, "source.dat"), linked = Path.Combine(root, "linked.dat");
+    File.WriteAllBytes(source, bytes);
+    Test("Native hardlink identity", () => { Native.Link(source, linked); Assert(Native.Stat(source).Id == Native.Stat(linked).Id && Native.Stat(source).Links == 2); });
+    Test("Atomic copy never mutates linked inode", () => { string other = Path.Combine(root, "other.dat"); File.WriteAllText(other, "replacement"); Native.Copy(other, linked); Assert(File.ReadAllBytes(source).SequenceEqual(bytes) && Native.Stat(source).Id != Native.Stat(linked).Id); });
+    Test("Legacy fingerprint cache import", () => { var st = Native.Stat(source); Json.Write(Path.Combine(settings.DataDir, "hash-cache.json"), new Dictionary<string, string> { { st.LegacyKey, md5 } }); Assert(new Hashes(settings.DataDir).Matches(source, entry)); });
+    Test("Lock excludes second manager", () => { using var first = Engine.Lock(settings); Throws(() => { using var second = Engine.Lock(settings); }); });
+    var index = new Dictionary<(string, int), List<LocalChunk>>();
+    Engine.AddIndex(index, new()
+    {
+        Entries = [entry with { Name = "source.dat" }]
+    }, root);
+    Test("Local verified chunk index", () => Assert(index[(md5, bytes.Length)].Single().Path == source));
+    using (var engine = new Engine(settings, _ => { }))
+    {
+        Test("Reconstruct from local chunks without network", () => { string dest = Path.Combine(root, "rebuilt.dat"); engine.Reconstruct(entry, dest, index, []).GetAwaiter().GetResult(); Assert(File.ReadAllBytes(dest).SequenceEqual(bytes)); });
+        Directory.CreateDirectory(Path.Combine(settings.CacheDir, "chunks"));
+        File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
+        Test("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
+        Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
+        Test("Failed reconstruction removes temporary file", () => Assert(!File.Exists(Path.Combine(root, "bad.dat.csharp-part"))));
+        Test("Cache cleaner preserves unrelated files", () => { string unknown = Path.Combine(settings.CacheDir, "chunks", "keep.txt"); File.WriteAllText(unknown, "keep"); Assert(engine.ClearCache() == bytes.Length && File.Exists(unknown)); });
+        string id = Guid.NewGuid().ToString("N");
+        var items = new List<SwitchItem>();
+        foreach (var r in new[] { "global", "cn" })
+            items.Add(new(r, r == "cn" ? settings.CnDir : settings.GlobalDir, Path.Combine(settings.CacheDir, "staging", r == "cn" ? "CSharpCN" : "CSharpGlobal"), Path.Combine(settings.BackupDir, "csharp-" + id + "-" + r), true));
+        var tx = new Transaction(id, "switching", "1.0.0", items);
+        foreach (var item in items)
+        {
+            File.WriteAllText(Path.Combine(item.Root, "old.txt"), item.Region);
+            Directory.CreateDirectory(item.Stage);
+            Json.Write(Path.Combine(item.Stage, ".genshin-csharp-stage.json"), new StageMarker("GenshinShared.CSharp", id, item.Region));
+        }
+        Directory.Move(items[0].Root, items[0].Backup);
+        Directory.Move(items[0].Stage, items[0].Root);
+        Directory.Move(items[1].Root, items[1].Backup);
+        Json.Write(Path.Combine(settings.DataDir, "csharp-transaction.json"), tx);
+        Test("Crash between directory renames rolls both clients back", () => { engine.Recover(); Assert(File.ReadAllText(Path.Combine(settings.GlobalDir, "old.txt")) == "global" && File.ReadAllText(Path.Combine(settings.CnDir, "old.txt")) == "cn"); Assert(Directory.Exists(items[0].Stage) && Directory.Exists(items[1].Stage)); });
+        Test("Recovery refuses forged external backup path", () => { Json.Write(Path.Combine(settings.DataDir, "csharp-transaction.json"), tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] }); Throws(engine.Recover); });
+    }
+    string scenario = Path.Combine(root, "Scenario");
+    var setup = Settings.Create(scenario, Path.Combine(scenario, "Global"), Path.Combine(scenario, "CN"));
+    Directory.CreateDirectory(setup.CnDir);
+    Directory.CreateDirectory(setup.GlobalDir);
+    File.WriteAllText(Path.Combine(setup.CnDir, "config.ini"), "[General]\ngame_version=1.0.0\n");
+    File.WriteAllText(Path.Combine(setup.GlobalDir, "config.ini"), "[General]\ngame_version=1.0.0\n");
+    File.WriteAllText(Path.Combine(setup.GlobalDir, "screenshot.txt"), "personal runtime");
+    Entry Make(string name, byte[] content, string prefix) => new()
+    {
+        Name = name,
+        Md5 = Hashes.Digest(content),
+        Size = content.Length,
+        Chunks = [new() { Id = Hashes.Digest(content), Md5 = Hashes.Digest(content), Size = content.Length, CompressedSize = content.Length }],
+        Download = new()
+        {
+            UrlPrefix = prefix
+        }
+    };
+    byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
+    var cnFiles = new Manifest { Version = "2.0.0", Build = "cn-2", Entries = [Make("YuanShen_Data/StreamingAssets/a.blk", bytes, "https://cn.mihoyo.com"), Make("YuanShen.exe", executable, "https://cn.mihoyo.com")] };
+    var glFiles = new Manifest { Version = "2.0.0", Build = "gl-2", Entries = [Make("GenshinImpact_Data/StreamingAssets/a.blk", bytes, "https://global.hoyoverse.com"), Make("GenshinImpact.exe", executable, "https://global.hoyoverse.com")] };
+    var fake = new FixtureOfficial(cnFiles, glFiles, new() { { md5, bytes }, { Hashes.Digest(executable), executable } });
+    using (var updater = new Engine(setup, _ => { }, source: fake) { IdleCheck = () => { } })
+    {
+        Test("Full two-client update commits verified staged directories", () => updater.Update().GetAwaiter().GetResult());
+        Test("Both config versions updated", () => Assert(Paths.Version(setup.CnDir) == "2.0.0" && Paths.Version(setup.GlobalDir) == "2.0.0"));
+        Test("Identical resources have pool and two-client hardlinks", () => { string a = Paths.Safe(setup.CnDir, cnFiles.Entries[0].Name), b = Paths.Safe(setup.GlobalDir, glFiles.Entries[0].Name); Assert(Native.Stat(a).Id == Native.Stat(b).Id && Native.Stat(a).Links == 3); });
+        Test("Executables retain independent inodes", () => Assert(Native.Stat(Path.Combine(setup.CnDir, "YuanShen.exe")).Id != Native.Stat(Path.Combine(setup.GlobalDir, "GenshinImpact.exe")).Id));
+        Test("Untracked runtime is preserved", () => Assert(File.ReadAllText(Path.Combine(setup.GlobalDir, "screenshot.txt")) == "personal runtime"));
+        Test("Shared bytes download through CN manifest provider", () => Assert(fake.Requests.Any(x => x.StartsWith("https://cn.mihoyo.com/")) && !fake.Requests.Any(x => x.StartsWith("https://global.hoyoverse.com/"))));
+        Test("Successful transaction cleans only its backups", () => Assert(!File.Exists(Path.Combine(setup.DataDir, "csharp-transaction.json")) && !Directory.EnumerateFileSystemEntries(setup.BackupDir).Any()));
+        int requests = fake.Requests.Count;
+        Test("Up-to-date launch preparation requires no download", () => { updater.Update().GetAwaiter().GetResult(); Assert(fake.Requests.Count == requests); });
+    }
+    var broken = cnFiles with
+    {
+        Version = "3.0.0",
+        Entries = [Make("YuanShen.exe", Encoding.UTF8.GetBytes("new invalid delivery"), "https://cn.mihoyo.com")]
+    };
+    var brokenGlobal = glFiles with
+    {
+        Version = "3.0.0",
+        Entries = [Make("GenshinImpact.exe", Encoding.UTF8.GetBytes("new invalid delivery"), "https://global.hoyoverse.com")]
+    };
+    using (var updater = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, [])) { IdleCheck = () => { } })
+    {
+        Test("Corrupt download aborts update", () => Throws(() => updater.Update().GetAwaiter().GetResult()));
+        Test("Failed update retains both old versions and runtime", () => Assert(Paths.Version(setup.CnDir) == "2.0.0" && Paths.Version(setup.GlobalDir) == "2.0.0" && File.Exists(Path.Combine(setup.GlobalDir, "screenshot.txt"))));
+    }
+    Console.WriteLine($"{count} tests passed.");
+    return 0;
+}
+finally { if (Directory.Exists(root) && Path.GetFileName(root).StartsWith("GenshinSharedTests-")) Paths.DeleteTree(root, Path.GetTempPath()); }
+
+sealed class FixtureOfficial(Manifest cn, Manifest global, Dictionary<string, byte[]> data) : Official
+{
+    public List<string> Requests { get; } = [];
+    public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(region == "cn" ? cn : global);
+    public override Task<byte[]> Get(string url, int limit, CancellationToken token)
+    {
+        Requests.Add(url);
+        return Task.FromResult(data.GetValueOrDefault(url.Split('/').Last()) ?? Encoding.UTF8.GetBytes("corrupt delivery"));
+    }
+}
