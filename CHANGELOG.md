@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0-preview.7
+
+- Keep live file progress in the status bar and record only task starts, results, cancellations and errors in the desktop log.
+- Replace the progress queue with a bounded latest-value buffer, retaining responsive cancellation, waiting feedback and protection against late reports.
+- Shorten setup, completion and error messages; retain full exceptions in diagnostic logs and keep command-line progress unchanged.
+- Show completed update sharing totals and concise file-check, disk-usage and cache-cleanup results.
+
 ## 0.6.0-preview.6
 
 - Use “资源目录” consistently in the desktop setup, status and error messages, README and related documentation; preserve all existing paths and per-game layouts.

@@ -118,10 +118,17 @@ public static class Program
                         await Task.Delay(Timeout.Infinite, token);
                     }
                     report("资源维护完成");
+                    return action switch
+                    {
+                        "update" => new { shared_bytes = 1073741824L, shared_files = 2 },
+                        "usage" => new { allocated_bytes = 1073741824L },
+                        "clear-cache" => new { removed_bytes = 0L },
+                        _ => new { clients = new[] { new { region = "cn", verified_files = 12, failed_files = Array.Empty<string>() } } }
+                    };
                 }
             };
             window.Show();
-            await Until(() => Footer(window).Text.Contains("就绪 · 官服优先下载"));
+            await Until(() => Footer(window).Text.Contains("就绪"));
             Assert("The interface has no game launch, uninstall or shortcut actions", !Descendants<Button>(window).Any(x => x.Content is string s && (s.StartsWith("启动") || s.Contains("卸载") || s.Contains("快捷方式"))));
             Assert("Maintenance, verification, usage and cache controls remain", Button(window, "检查并更新三服").IsEnabled && Button(window, "完整校验").IsEnabled && Button(window, "实际磁盘占用").IsEnabled && Button(window, "清理下载缓存").IsEnabled);
             Locations(window).IsExpanded = true; window.UpdateLayout();
@@ -136,19 +143,20 @@ public static class Program
             Assert("Maintenance remains busy while work is pending", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新三服").IsEnabled);
             gate.SetResult();
             await Until(() => !Button(window, "取消任务").IsEnabled);
-            Assert("Completion clears the processing footer and leaves the manager open", Footer(window).Text == "检查完成 · 三服资源已就绪" && window.IsVisible);
+            Assert("Completion clears the processing footer and leaves the manager open", Footer(window).Text == "检查更新完成" && window.IsVisible);
             string completion = Footer(window).Text;
             late!("stale progress"); await Task.Delay(100);
             Assert("Old progress cannot overwrite completion", Footer(window).Text == completion);
+            Assert("Update results stay in the log while file progress does not", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("共享 1.00 GiB") && !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("核对官服"));
             mode = "timeout";
             bool networkTimeout = false;
             try { await window.Operate("check"); } catch (OperationCanceledException) { networkTimeout = true; }
-            Assert("Network timeout is not presented as user cancellation", networkTimeout && Footer(window).Text.Contains("操作未完成") && !Button(window, "取消任务").IsEnabled);
+            Assert("Network timeout is not presented as user cancellation", networkTimeout && Footer(window).Text.Contains("操作失败") && !Button(window, "取消任务").IsEnabled);
             mode = "normal";
             await window.Operate("usage");
-            Assert("Disk usage remains callable independently", requested == "usage" && Footer(window).Text == "磁盘占用统计完成");
+            Assert("Disk usage remains callable independently", requested == "usage" && Footer(window).Text == "统计占用完成");
             await window.Operate("clear-cache");
-            Assert("Cache cleanup remains callable independently", requested == "clear-cache" && Footer(window).Text == "下载缓存清理完成");
+            Assert("Cache cleanup remains callable independently", requested == "clear-cache" && Footer(window).Text == "清理缓存完成");
             await window.Operate("verify");
             Assert("Full verification remains callable independently", requested == "verify" && Footer(window).Text.Contains("完整校验完成"));
             mode = "flood";
@@ -160,19 +168,20 @@ public static class Program
             await Until(() => Footer(window).Text.Contains("30000/30000"));
             string log = Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text;
             Assert("Thirty thousand messages do not starve UI input", input && watch.Elapsed < TimeSpan.FromSeconds(10));
-            Assert("Visible logs stay bounded", log.Length <= ProgressBuffer.CharacterLimit && log.Split('\n').Length <= ProgressBuffer.Capacity + 1);
+            Assert("Visible logs stay bounded", log.Length <= MainWindow.LogCharacterLimit && log.Split('\n').Length <= MainWindow.LogLineLimit + 1);
+            Assert("Progress bursts do not fill the task log or discard completed summaries", !log.Contains("整理共享资源") && log.Contains("实际占用：1.00 GiB"));
             Click(Button(window, "取消任务"));
             await Until(() => !Button(window, "取消任务").IsEnabled);
-            Assert("Cancellation remains responsive after a message burst", Footer(window).Text == "任务已取消");
+            Assert("Cancellation remains responsive after a message burst", Footer(window).Text == "已取消");
             completion = Footer(window).Text; late!("late after cancellation"); await Task.Delay(100);
             Assert("Late progress cannot overwrite cancellation", Footer(window).Text == completion);
             var buffer = new ProgressBuffer();
             await Task.WhenAll(Enumerable.Range(0, 4).Select(worker => Task.Run(() => { for (int i = 0; i < 5000; i++) buffer.Report($"worker {worker}: {i}"); })));
             var drained = buffer.Drain(true); buffer.Report("late");
-            Assert("Concurrent progress remains bounded and finalization rejects later messages", drained.Lines.Length == ProgressBuffer.Capacity && buffer.Drain().Lines.Length == 0);
+            Assert("Concurrent progress keeps the latest report and rejects messages after completion", drained?.EndsWith(": 4999") == true && buffer.Drain() == null);
             var oversized = new ProgressBuffer();
             for (int i = 0; i < 1000; i++) oversized.Report(i + new string('x', 5000));
-            Assert("Oversized log messages have bounded layout cost", string.Join(Environment.NewLine, oversized.Drain(true).Lines).Length <= ProgressBuffer.CharacterLimit);
+            Assert("Oversized progress messages have bounded layout cost", oversized.Drain(true)!.Length <= ProgressBuffer.MaxLineLength + 1);
             var picker = Descendants<ComboBox>(window).Single();
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
             picker.SelectedItem = GameCatalog.Get("honkai3");
@@ -180,11 +189,11 @@ public static class Program
             Locations(window).IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
             picker.SelectedItem = GameCatalog.Get("genshin");
-            await Until(() => picker.IsEnabled && Footer(window).Text.Contains("就绪 · 官服优先下载"));
+            await Until(() => picker.IsEnabled && Footer(window).Text.Contains("就绪"));
             Locations(window).IsExpanded = false;
             if (Environment.GetEnvironmentVariable("GENSHIN_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
-                Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "目录已就绪，点击“检查并更新”开始维护。";
+                Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "";
                 window.UpdateLayout();
                 var visual = (FrameworkElement)window.Content;
                 var bitmap = new RenderTargetBitmap((int)visual.ActualWidth, (int)visual.ActualHeight, 96, 96, PixelFormats.Pbgra32);
@@ -204,12 +213,12 @@ public static class Program
                 SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Settings.Load(root); }
             };
             window.Closed += (_, _) => closed = true;
-            window.Show(); await Until(() => Footer(window).Text.Contains("就绪 · 官服优先下载"));
+            window.Show(); await Until(() => Footer(window).Text.Contains("就绪"));
             Locations(window).IsExpanded = true; window.UpdateLayout(); Click(Button(window, "保存目录"));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             input = false; await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
             Assert("Configuration I/O stays off the UI thread", input && saveThread != uiThread);
-            await Until(() => Footer(window).Text.Contains("等待当前步骤响应"));
+            await Until(() => Footer(window).Text.Contains("已等待"));
             Assert("Silent steps show elapsed waiting rather than fake progress", !Footer(window).Text.Contains("100%"));
             window.Close(); Assert("Closing waits for atomic configuration writes", !closed); saveGate.Set();
             await Until(() => closed); Assert("The window closes automatically after safe completion", closed);
@@ -218,10 +227,10 @@ public static class Program
             window = new MainWindow(root)
             {
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
-                OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); }
+                OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); return null; }
             };
             window.Closed += (_, _) => closed = true;
-            window.Show(); await Until(() => Footer(window).Text.Contains("就绪 · 官服优先下载"));
+            window.Show(); await Until(() => Footer(window).Text.Contains("就绪"));
             var running = window.Operate("usage"); await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             window.Close(); await running; await Until(() => closed);
             Assert("Closing running maintenance cancels and exits without a second click", closed);
@@ -244,7 +253,7 @@ public static class Program
         var settings = Settings.Create(Path.Combine(Path.GetTempPath(), "MessageFixture"), "genshin", [new("cn", Path.Combine(Path.GetTempPath(), "MessageFixture", "CN"))]);
         var checkedFiles = new { clients = new[] { new { region = "cn", verified_files = 12, failed_files = new[] { "a.blk", "b.blk", "c.blk", "d.blk" } } }, pending_transaction = true, state = new { internal_detail = "not for the UI" } };
         string summary = string.Join('\n', ResultSummary.Format(settings, "check", checkedFiles));
-        Assert("File summaries report failures and repair guidance without raw JSON", summary.Contains("异常 4") && summary.Contains("进行修复") && !summary.Contains("verified_files") && !summary.Contains("internal_detail"));
+        Assert("File summaries report failures and repair guidance without raw JSON", summary.Contains("异常 4") && summary.Contains("修复异常文件") && !summary.Contains("verified_files") && !summary.Contains("internal_detail"));
         Assert("Pending updates remain visible in user summaries", summary.Contains("未完成的更新"));
         Assert("Long failure lists stay concise", summary.Contains("另有 1") && !summary.Contains("d.blk"));
         string missing = string.Join('\n', ResultSummary.Format(settings, "check", new { clients = new[] { new { region = "cn", status = "internal" } } }));

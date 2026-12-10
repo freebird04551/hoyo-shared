@@ -7,15 +7,13 @@ internal sealed class UiProgressSession : IDisposable
 {
     readonly ProgressBuffer buffer = new();
     readonly DispatcherTimer timer;
-    readonly Action<IEnumerable<string>> append;
     readonly Action<string> status;
     readonly Func<bool> active;
     readonly Stopwatch waiting = Stopwatch.StartNew();
     string latest;
     bool finished;
-    public UiProgressSession(Dispatcher dispatcher, string initial, Action<IEnumerable<string>> append, Action<string> status, Func<bool> active)
+    public UiProgressSession(Dispatcher dispatcher, string initial, Action<string> status, Func<bool> active)
     {
-        this.append = append;
         this.status = status;
         this.active = active;
         latest = initial;
@@ -26,15 +24,13 @@ internal sealed class UiProgressSession : IDisposable
     void Flush(bool finish = false)
     {
         var batch = buffer.Drain(finish);
-        if (batch.Lines.Length > 0)
-            append(batch.Lines);
-        if (batch.Latest != null)
+        if (batch != null)
         {
-            latest = batch.Latest;
+            latest = batch;
             waiting.Restart();
         }
         if (active())
-            status(latest + (waiting.Elapsed.TotalSeconds >= 3 ? $"（等待当前步骤响应 {waiting.Elapsed:hh\\:mm\\:ss}）" : ""));
+            status(latest + (waiting.Elapsed.TotalSeconds >= 3 ? $"（已等待 {waiting.Elapsed:hh\\:mm\\:ss}）" : ""));
     }
     public void Finish()
     {

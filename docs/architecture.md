@@ -21,8 +21,8 @@
 src/
   HoYoShared.App/
     MainWindow.cs             游戏选择、客户端目录、进度与任务取消
-    ProgressBuffer.cs         有界进度缓冲，防止逐文件消息淹没界面
-    UiProgressSession.cs      批量刷新、等待时长及操作结束隔离
+    ProgressBuffer.cs         只保留最新进度，限制状态文字长度
+    UiProgressSession.cs      定时刷新状态、等待时长及操作结束隔离
     AppOptions.cs             命令行参数校验
     CommandLine.cs            JSON 输出和操作调用
   HoYoShared.Core/
