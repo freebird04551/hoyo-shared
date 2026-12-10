@@ -11,7 +11,7 @@ namespace HoYoShared.App;
 public sealed class MainWindow : Window
 {
     internal const int LogLineLimit = 80, LogCharacterLimit = 16000;
-    readonly TextBox work = new(), log = new(); readonly TextBlock summary = new(), status = new(), sources = new();
+    readonly TextBox work = new(), log = new(); readonly TextBlock status = new(), sources = new();
     readonly Queue<string> logLines = [];
     readonly Dictionary<string, (string[] Lines, int Characters)> pageLogs = [];
     int logCharacters;
@@ -67,13 +67,11 @@ public sealed class MainWindow : Window
         all.Children.Add(games);
         var body = new StackPanel { Margin = new Thickness(10, 10, 10, 10) };
         scroll.Content = body;
-        summary.FontSize = 15;
-        summary.FontWeight = FontWeights.SemiBold;
-        summary.Margin = new Thickness(0, 0, 0, 8);
-        body.Children.Add(summary);
         var box = Card();
         body.Children.Add(box);
         box.Child = locations;
+        locations.Expanded += (_, _) => QueueHeightFit();
+        locations.Collapsed += (_, _) => QueueHeightFit();
         var setupFields = new StackPanel();
         locations.Content = setupFields;
         setupFields.Margin = new Thickness(0, 8, 0, 0);
@@ -123,7 +121,6 @@ public sealed class MainWindow : Window
                 previous.Content = null;
             page.Content = scroll;
             game = selected;
-            summary.Text = game.Name;
             sources.Text = work.Text = "";
             logLines.Clear();
             logCharacters = 0;
@@ -238,25 +235,29 @@ public sealed class MainWindow : Window
                     : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
             work.Text = detected.WorkRoot;
             locations.IsExpanded = true;
-            summary.Text = game.Name + (config != null ? " · 已配置" : " · 请确认游戏目录");
             sources.Text = versions;
             if (detected.Notes.Count > 0)
                 Append(string.Join(Environment.NewLine, detected.Notes));
             if (config == null) Append("请选择游戏目录并保存。");
             status.Text = config != null ? "就绪" : "请设置目录";
         });
-        FitExpandedHeight();
+        FitHeightToContent();
     }
-    void FitExpandedHeight()
+    void QueueHeightFit() => Dispatcher.BeginInvoke((Action)FitHeightToContent, System.Windows.Threading.DispatcherPriority.Loaded);
+    void FitHeightToContent()
     {
-        if (closeRequested || WindowState != WindowState.Normal) return;
-        UpdateLayout();
-        double missing = scroll.ExtentHeight - scroll.ViewportHeight;
-        if (missing <= 1) return;
+        if (!IsLoaded || closeRequested || WindowState != WindowState.Normal) return;
         var area = SystemParameters.WorkArea;
-        double target = Math.Min(Math.Ceiling(ActualHeight + missing) + 2, area.Height - 32);
-        if (target <= ActualHeight) return;
-        Height = target;
+        // A scrollbar changing visibility can change wrapping. Re-measure after
+        // resizing so both growth and shrinkage settle on the content height.
+        for (int pass = 0; pass < 3; pass++)
+        {
+            UpdateLayout();
+            double target = Math.Clamp(Math.Ceiling(ActualHeight + scroll.ExtentHeight - scroll.ViewportHeight) + 2,
+                MinHeight, Math.Max(MinHeight, area.Height - 32));
+            if (Math.Abs(target - ActualHeight) < 1) break;
+            Height = target;
+        }
         if (area.Contains(new Point(Left + ActualWidth / 2, Top)))
             Top = Math.Max(area.Top + 16, Math.Min(Top, area.Bottom - Height - 16));
         UpdateLayout();
@@ -276,7 +277,6 @@ public sealed class MainWindow : Window
             foreach (var pair in clientPaths)
                 pair.Value.Text = config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
             work.Text = config.Root;
-            summary.Text = game.Name + " · 已配置";
             status.Text = "已保存";
             Append("目录已保存。");
         });

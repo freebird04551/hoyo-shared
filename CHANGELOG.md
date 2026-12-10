@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0-preview.12
+
+- Shrink as well as grow the window when changing game pages or collapsing/expanding directory settings, while keeping the full log visible when screen space permits.
+- Re-measure wrapping after scrollbar changes to avoid excess height or clipped content.
+- Remove the duplicate game/configuration heading beneath the game tabs.
+
 ## 0.6.0-preview.11
 
 - Replace the game dropdown with named tabs, retaining separate log histories for each game and blocking page switches while a task runs.

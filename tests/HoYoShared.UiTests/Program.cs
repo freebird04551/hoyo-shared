@@ -190,13 +190,22 @@ public static class Program
             picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "honkai3");
             await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled));
             Assert("Longer client lists grow the window or scroll within the available screen", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
+            double longerPageHeight = window.Height;
             Locations(window).IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
             Assert("Game pages keep their logs separate", !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
             picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "genshin");
             await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled) && Footer(window).Text.Contains("就绪"));
+            Assert("Returning to a shorter game page shrinks excess height", window.Height < longerPageHeight || contentScroll.ScrollableHeight > 1);
             Assert("Returning to a game restores its completed results", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
+            double expandedHeight = window.Height;
             Locations(window).IsExpanded = false;
+            await Until(() => window.Height < expandedHeight || expandedHeight <= window.MinHeight + 1);
+            Assert("Collapsing settings reclaims the empty window area", window.Height < expandedHeight || expandedHeight <= window.MinHeight + 1);
+            Locations(window).IsExpanded = true;
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            Assert("Expanding settings restores space for actions and the complete log", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             if (Environment.GetEnvironmentVariable("GENSHIN_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
                 Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "";
