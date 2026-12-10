@@ -54,7 +54,7 @@ HoYoShared/
     StarRail/...
 ~~~
 
-游戏和工作区可保留原位置。游戏库索引位于 %LOCALAPPDATA%\HoYoShared\library.json，客户端配置位于工作区 Data/settings.json。不同游戏可使用不同磁盘；同一工作区中的客户端、资源池、缓存及备份须在同一 NTFS 分区，目录不能相互包含。
+游戏和工作区可保留原位置。游戏库索引位于 %LOCALAPPDATA%\HoYoShared\library.json，客户端配置位于工作区 Data/settings.json。不同游戏可使用不同磁盘；同一工作区中的客户端、资源池、缓存及备份须在同一 NTFS 分区，目录不能相互包含。旧配置中的启动器程序路径已不再使用；识别仍会读取官方安装记录以定位游戏目录。
 
 - 只在同一游戏内，对大小、MD5 完全一致且符合规则的静态资源建立硬链接。
 - 程序、配置、登录 SDK、反作弊和运行数据独立，不跨游戏共享。

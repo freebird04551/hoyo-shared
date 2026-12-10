@@ -34,9 +34,6 @@ public sealed record Settings
     public string CacheDir { get; init; } = "";
     public string BackupDir { get; init; } = "";
     public string DataDir { get; init; } = "";
-    public string GlobalLauncher { get; init; } = "";
-    public string CnLauncher { get; init; } = "";
-    public string BiliLauncher { get; init; } = "";
     public string ResourceDownloadSource { get; init; } = "cn";
     public string[] Languages { get; init; } = ["zh-cn"];
     public int LayoutVersion { get; init; } = 2;
@@ -45,10 +42,10 @@ public sealed record Settings
     [JsonIgnore] public string ScopeName => ClientsInOrder.Count switch { 0 => "无管理客户端", 1 => "客户端", 2 => "两服", 3 => "三服", int count => count + "个客户端" };
     [JsonIgnore]
     public IReadOnlyList<ClientInstall> ClientsInOrder => Clients.Count > 0
-        ? Clients.Select(x => new ClientInstall(Game.Client(x.Id), x.Directory, x.Launcher)).ToArray()
+        ? Clients.Select(x => new ClientInstall(Game.Client(x.Id), x.Directory)).ToArray()
         : GameId == "genshin" ? BiliDir.Length == 0
-            ? [new(Game.Client("global"), GlobalDir, GlobalLauncher), new(Game.Client("cn"), CnDir, CnLauncher)]
-            : [new(Game.Client("global"), GlobalDir, GlobalLauncher), new(Game.Client("cn"), CnDir, CnLauncher), new(Game.Client("bili"), BiliDir, BiliLauncher)]
+            ? [new(Game.Client("global"), GlobalDir), new(Game.Client("cn"), CnDir)]
+            : [new(Game.Client("global"), GlobalDir), new(Game.Client("cn"), CnDir), new(Game.Client("bili"), BiliDir)]
         : [];
     public static Settings Load(string root)
     {
@@ -80,9 +77,10 @@ public sealed record Settings
     };
     public void Validate()
     {
-        if (ClientsInOrder.Count == 0 || ClientsInOrder.Select(x => x.Info.Id).Distinct().Count() != ClientsInOrder.Count)
+        var clients = ClientsInOrder;
+        if (clients.Count == 0 || clients.Select(x => x.Info.Id).Distinct().Count() != clients.Count)
             throw new IOException("请至少配置一个客户端，渠道不能重复。");
-        string[] leaves = [.. ClientsInOrder.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
+        string[] leaves = [.. clients.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
         foreach (string p in leaves)
         {
             if (string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p) || Paths.Equal(p, Path.GetPathRoot(p)!))
@@ -207,8 +205,6 @@ public static class Paths
         }
         return "";
     }
-    public static string Normalize(string n) => GameCatalog.Get("genshin").Normalize(n);
-    public static bool Static(Entry e) => GameCatalog.Get("genshin").CanShare(e);
 }
 
 public sealed class Hashes : IDisposable

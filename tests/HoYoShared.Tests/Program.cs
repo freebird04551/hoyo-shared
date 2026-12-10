@@ -23,6 +23,7 @@ byte[] Map(params (string, byte[]?)[] entries)
 byte[] Value(string s) { byte[] b = Encoding.UTF8.GetBytes(s); return Cat(V((ulong)b.Length), b); }
 
 string root = Path.Combine(Path.GetTempPath(), "HoYoSharedTests-" + Guid.NewGuid().ToString("N"));
+var genshin = GameCatalog.Get("genshin");
 Directory.CreateDirectory(root);
 try
 {
@@ -50,13 +51,13 @@ try
     Test("Reject uncovered file", () => Throws(() => ManifestParser.Validate(entry with { Size = bytes.Length + 1 })));
     Test("Reject overlapping chunks", () => Throws(() => ManifestParser.Validate(entry with { Chunks = [chunk, chunk] })));
     Test("Reject oversized chunks", () => Throws(() => ManifestParser.Validate(entry with { Chunks = [chunk with { Size = 70 * 1024 * 1024 }] })));
-    Test("Static assets only", () => Assert(Paths.Static(entry) && !Paths.Static(entry with { Name = "GenshinImpact.exe" }) && !Paths.Static(entry with { Name = "GenshinImpact_Data/Persistent/a.blk" })));
+    Test("Static assets only", () => Assert(genshin.CanShare(entry) && !genshin.CanShare(entry with { Name = "GenshinImpact.exe" }) && !genshin.CanShare(entry with { Name = "GenshinImpact_Data/Persistent/a.blk" })));
     var national = entry with
     {
         Name = entry.Name.Replace("GenshinImpact_Data", "YuanShen_Data"),
         Chunks = [chunk with { Id = "cn-id" }]
     };
-    var catalog = new Dictionary<string, Entry> { { Paths.Normalize(national.Name), national } };
+    var catalog = new Dictionary<string, Entry> { { genshin.Normalize(national.Name), national } };
     Test("CN whole file uses actual CN chunk boundaries", () => Assert(Engine.Preferred(entry, catalog)!.Chunks[0].Id == "cn-id"));
     Test("Different file hash cannot reuse whole file", () => Assert(Engine.Preferred(entry with { Md5 = new string('0', 32) }, catalog) == null));
     Test("CN chunk provider identity", () => Assert(Engine.Providers(new() { Entries = [national] })[(md5, bytes.Length)].Item2.Id == "cn-id"));
@@ -235,7 +236,7 @@ try
     var tripleData = new Dictionary<string, byte[]> { { md5, bytes }, { Hashes.Digest(executable), executable }, { sdkInfo.Md5 + ".zip", sdkBytes } };
     Test("Optional Bili directory validates on the shared volume", triple.Validate);
     Test("Bili directory cannot overlap another client", () => Throws(() => (triple with { BiliDir = triple.CnDir }).Validate()));
-    Test("Partial Bili install is identified by its own channel", () => Assert(Discovery.IsBili(triple.BiliDir) && !Discovery.ValidClient(triple.BiliDir, "cn")));
+    Test("Partial Bili install is identified by its own channel", () => Assert(Discovery.IsChannel(triple.BiliDir, genshin.Client("bili"), true) && !Discovery.IsChannel(triple.BiliDir, genshin.Client("cn"))));
     string sdkPath = Path.Combine(triple.BiliDir, "YuanShen_Data", "Plugins", "PCGameSDK.dll");
     using (var updateThree = new Engine(triple, _ => { }, source: new FixtureOfficial(cnFiles, glFiles, tripleData, biliFiles)) { IdleCheck = () => { } })
     {
@@ -273,7 +274,7 @@ try
         Json.Write(Path.Combine(triple.DataDir, "csharp-transaction.json"), new Transaction(tripleId, "switching", "2.0.0", tripleItems));
         Test("Interrupted three-client switch restores every old client", () => { updateThree.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
     }
-    Test("Channel SDK resources never enter the static pool", () => Assert(!Paths.Static(entry with { Category = "channel-sdk" })));
+    Test("Channel SDK resources never enter the static pool", () => Assert(!genshin.CanShare(entry with { Category = "channel-sdk" })));
     foreach (var invalid in new[] { SdkArchive("../outside.dll", login), SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login, false) })
     {
         var package = Package(invalid);

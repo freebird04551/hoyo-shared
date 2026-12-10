@@ -35,10 +35,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         catch { f.Dispose(); throw new IOException("另一个管理器正在工作，请稍后重试。"); }
     }
-    public static void EnsureIdle() => EnsureIdle(null);
-    static void EnsureIdle(GameDefinition? game)
+    static void EnsureIdle(GameDefinition game)
     {
-        var names = (game == null ? GameCatalog.All : [game]).SelectMany(profile => profile.Clients).Select(x => Path.GetFileNameWithoutExtension(x.Executable)).Concat(["launcher", "HYP"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var names = game.Clients.Select(x => Path.GetFileNameWithoutExtension(x.Executable)).Concat(["launcher", "HYP"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         EnsureProcessesIdle(names, "请先退出各服游戏和官方启动器（包括托盘）：");
     }
     static void EnsureProcessesIdle(IEnumerable<string> names, string message)
@@ -679,6 +678,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public object Usage()
     {
         using var guard = Lock(c);
+        Settings.EnsureCurrent(c);
         var seen = new HashSet<string>();
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;

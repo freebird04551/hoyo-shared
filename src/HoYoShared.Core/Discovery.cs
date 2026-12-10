@@ -5,17 +5,11 @@ using Microsoft.Win32;
 
 namespace HoYoShared.Core;
 
-public sealed record Candidate(string Region, string Path, string Version, string Source, string Launcher);
-public sealed record DiscoveryResult(string WorkRoot, string GlobalDir, string CnDir, bool ExistingProfile, List<Candidate> Candidates, List<string> Notes)
-{
-    public string BiliDir { get; init; } = "";
-    public string GameId { get; init; } = "genshin";
-    public Dictionary<string, string> ClientDirectories { get; init; } = [];
-}
+public sealed record Candidate(string Region, string Path, string Version, string Source);
+public sealed record DiscoveryResult(string GameId, string WorkRoot, bool ExistingProfile, Dictionary<string, string> ClientDirectories, List<Candidate> Candidates, List<string> Notes);
 
 public static class Discovery
 {
-    public static string ProfilePath => Library.LegacyProfilePath;
     static ReadOnlySpan<byte> Blob(ReadOnlySpan<byte> bytes, ref int pos)
     {
         int n = checked((int)BinaryData.Varint(bytes, ref pos));
@@ -53,8 +47,6 @@ public static class Discovery
             throw new InvalidDataException("启动器记录格式变化。");
         return JsonDocument.Parse(json.ToArray());
     }
-    public static bool IsBili(string path) => IsChannel(path, GameCatalog.Get("genshin").Client("bili"), true);
-
     public static bool IsChannel(string path, ClientInfo client, bool partial = false)
     {
         if (!Directory.Exists(path))
@@ -77,8 +69,6 @@ public static class Discovery
         return biz.Length == 0 || biz == client.RecordBiz;
     }
 
-    public static bool ValidClient(string path, string region) => IsChannel(path, Clients.Get(region));
-
     public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -93,7 +83,7 @@ public static class Discovery
             gameId = Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId;
         var game = GameCatalog.Get(gameId ?? library.SelectedGame);
         // An explicitly opened workspace must not be replaced with a fresh
-        // discovery suggestion when its durable repair pause is unreadable.
+        // discovery suggestion when its saved configuration is unreadable.
         if (explicitRoot != null && Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId == game.Id)
             _ = Settings.Load(explicitRoot);
         void Root(string? path)
@@ -110,7 +100,7 @@ public static class Discovery
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or System.ComponentModel.Win32Exception)
             { notes.Add("工作目录不可用：" + e.Message); }
         }
-        void Add(ClientInfo client, string? path, string source, string launcher = "")
+        void Add(ClientInfo client, string? path, string source)
         {
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(path))
@@ -120,17 +110,14 @@ public static class Discovery
                 path = Paths.Canonical(path);
                 if (IsChannel(path, client, true))
                 {
-                    int index = candidates.FindIndex(x => x.Region == client.Id && Paths.Equal(x.Path, path));
-                    if (index < 0)
-                        candidates.Add(new(client.Id, path, Paths.Version(path), source, launcher));
-                    else if (!File.Exists(candidates[index].Launcher) && File.Exists(launcher))
-                        candidates[index] = candidates[index] with { Launcher = launcher };
+                    if (!candidates.Any(x => x.Region == client.Id && Paths.Equal(x.Path, path)))
+                        candidates.Add(new(client.Id, path, Paths.Version(path), source));
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
             { notes.Add(source + "：无法检查目录。"); }
         }
-        void AddAll(string path, string source, string launcher = "")
+        void AddAll(string path, string source)
         {
             foreach (var client in game.Clients)
             {
@@ -140,7 +127,7 @@ public static class Discovery
                     continue;
                 if (game.Id == "honkai3" && client.Id == "global" && Paths.ConfigValue(path, "game_biz") is { Length: > 0 } local && local != client.RecordBiz)
                     continue;
-                Add(client, path, source, launcher);
+                Add(client, path, source);
             }
         }
         Root(explicitRoot);
@@ -186,7 +173,6 @@ public static class Discovery
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OverflowException or UnauthorizedAccessException)
             { notes.Add(client.Name + "启动器安装记录无法解析。"); }
         }
-        List<string> launchers = [];
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
             foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
             {
@@ -205,12 +191,9 @@ public static class Discovery
                             continue;
                         if (item?.GetValue("InstallLocation") is not string location || !Directory.Exists(location))
                             continue;
-                        string launcher = Path.Combine(location, "launcher.exe");
-                        if (File.Exists(launcher))
-                            launchers.Add(launcher);
-                        AddAll(location, "启动器注册表", launcher);
+                        AddAll(location, "启动器注册表");
                         foreach (string folder in game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase))
-                            AddAll(Path.Combine(location, "games", folder), "启动器注册表", launcher);
+                            AddAll(Path.Combine(location, "games", folder), "启动器注册表");
                     }
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException)
@@ -236,15 +219,13 @@ public static class Discovery
                     Add(client, Path.Combine(location, client.Id switch { "cn" => "CN", "global" => "Global", "bili" => "Bili", _ => client.Id }), "常用安装目录");
                     AddAll(Path.Combine(location, "games", client.InstallationDirectory), "常用安装目录");
                 }
-                if (File.Exists(Path.Combine(location, "launcher.exe")))
-                    launchers.Add(Path.Combine(location, "launcher.exe"));
             }
         }
         foreach (var candidate in candidates.ToArray())
             Root(Path.GetDirectoryName(candidate.Path));
         foreach (var profile in profiles)
             foreach (var client in profile.ClientsInOrder)
-                Add(client.Info, client.Directory, "现有工作目录", client.Launcher);
+                Add(client.Info, client.Directory, "现有工作目录");
         var config = profiles.FirstOrDefault();
         string work = config?.Root ?? "";
         if (work.Length == 0 && candidates.FirstOrDefault() is { } anchor)
@@ -257,49 +238,23 @@ public static class Discovery
         }
         var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ClientsInOrder.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
             ?? candidates.FirstOrDefault(c => c.Region == x.Id)?.Path ?? "");
-        for (int i = 0; i < candidates.Count; i++)
-        {
-            var candidate = candidates[i];
-            if (File.Exists(candidate.Launcher))
-                continue;
-            var client = game.Client(candidate.Region);
-            string launcher = launchers.Distinct(StringComparer.OrdinalIgnoreCase).FirstOrDefault(path =>
-                client.NeedsChannelSdk
-                    ? Paths.ConfigValue(Path.GetDirectoryName(path)!, "primary_game", "hyp") == client.Biz
-                        && Paths.ConfigValue(Path.GetDirectoryName(path)!, "channel", "hyp") == client.Channel
-                    : path.Contains(client.Overseas ? "HoYoPlay" : "miHoYo", StringComparison.OrdinalIgnoreCase)) ?? "";
-            candidates[i] = candidate with { Launcher = launcher };
-        }
         if (candidates.Count == 0)
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");
-        return new(work, paths.GetValueOrDefault("global", ""), paths.GetValueOrDefault("cn", ""), config != null, candidates, notes.Distinct().ToList())
-        {
-            BiliDir = paths.GetValueOrDefault("bili", ""), GameId = game.Id, ClientDirectories = paths
-        };
+        return new(game.Id, work, config != null, paths, candidates, notes.Distinct().ToList());
     }
 
-    public static Settings Use(DiscoveryResult result, string work, string global, string cn, string? bili = null)
-    {
-        var clients = new List<ClientPath> { new("global", global), new("cn", cn) };
-        if (!string.IsNullOrEmpty(bili))
-            clients.Add(new("bili", bili));
-        else if (bili == null && File.Exists(Path.Combine(work, "Data", "settings.json")))
-            clients.AddRange(Settings.Load(work).ClientsInOrder.Where(x => x.Info.Id == "bili").Select(x => new ClientPath("bili", x.Directory, x.Launcher)));
-        return Use(result, work, clients);
-    }
 
-    public static Settings Use(DiscoveryResult result, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
+    public static Settings Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var game = GameCatalog.Get(result.GameId);
+        var game = GameCatalog.Get(gameId);
         work = Paths.Canonical(work);
         var clients = selected.Where(x => !string.IsNullOrWhiteSpace(x.Directory)).Select(x =>
         {
             token.ThrowIfCancellationRequested();
             _ = game.Client(x.Id);
             string path = Paths.Canonical(x.Directory);
-            string launcher = File.Exists(x.Launcher) ? x.Launcher : result.Candidates.FirstOrDefault(c => c.Region == x.Id && Paths.Equal(c.Path, path))?.Launcher ?? "";
-            return x with { Directory = path, Launcher = launcher };
+            return x with { Directory = path };
         }).ToList();
         Settings settings;
         string file = Path.Combine(work, "Data", "settings.json");
@@ -309,8 +264,6 @@ public static class Discovery
             var existing = Settings.Load(work);
             if (existing.GameId != game.Id)
                 throw new IOException("此工作目录属于另一款游戏。");
-            clients = clients.Select(x => !File.Exists(x.Launcher) && existing.ClientsInOrder.FirstOrDefault(old => old.Info.Id == x.Id && Paths.Equal(old.Directory, x.Directory)) is { } previous
-                ? x with { Launcher = previous.Launcher } : x).ToList();
             bool changed = !existing.ClientsInOrder.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
                 .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
             if (changed && (File.Exists(new WorkspaceLayout(existing).TransactionFile) || File.Exists(Path.Combine(existing.DataDir, "auto-transaction.json"))))
@@ -319,16 +272,13 @@ public static class Discovery
                 if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
                     throw new IOException("已有客户端路径与配置不一致，请先完成目录迁移。");
             settings = existing with { Clients = clients };
-            // Keep the original fields usable by the installed Genshin edition.
+            // Keep the directory fields used by existing Genshin workspaces.
             if (existing.LayoutVersion < 3)
                 settings = settings with
                 {
                     CnDir = clients.FirstOrDefault(x => x.Id == "cn")?.Directory ?? "",
                     GlobalDir = clients.FirstOrDefault(x => x.Id == "global")?.Directory ?? "",
-                    BiliDir = clients.FirstOrDefault(x => x.Id == "bili")?.Directory ?? "",
-                    CnLauncher = clients.FirstOrDefault(x => x.Id == "cn")?.Launcher ?? "",
-                    GlobalLauncher = clients.FirstOrDefault(x => x.Id == "global")?.Launcher ?? "",
-                    BiliLauncher = clients.FirstOrDefault(x => x.Id == "bili")?.Launcher ?? ""
+                    BiliDir = clients.FirstOrDefault(x => x.Id == "bili")?.Directory ?? ""
                 };
         }
         else

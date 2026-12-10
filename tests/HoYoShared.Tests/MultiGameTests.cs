@@ -143,7 +143,7 @@ internal static class MultiGameTests
         var rail = GameCatalog.Get("starrail");
         string singleRoot = Path.Combine(temporaryRoot, "SingleClient");
         var single = Settings.Create(singleRoot, rail.Id, [new("global", Path.Combine(singleRoot, "Global"))]);
-        Directory.CreateDirectory(single.GlobalDir.Length > 0 ? single.GlobalDir : single.Clients[0].Directory);
+        Directory.CreateDirectory(single.Clients[0].Directory);
         var railFile = FileEntry("StarRail_Data/StreamingAssets/single.unity3d", resource, true);
         var singleCn = new Manifest { Version = "2.0.0", Entries = [railFile, FileEntry("StarRail.exe", executable, true)] };
         using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable }))

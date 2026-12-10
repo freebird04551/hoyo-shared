@@ -83,8 +83,8 @@ E:\Games\HoYoShared\
 {
   "game_id": "starrail",
   "clients": [
-    { "id": "cn", "directory": "E:\\Games\\HoYoShared\\Games\\StarRail\\CN", "launcher": "" },
-    { "id": "global", "directory": "E:\\Games\\HoYoShared\\Games\\StarRail\\Global", "launcher": "" }
+    { "id": "cn", "directory": "E:\\Games\\HoYoShared\\Games\\StarRail\\CN" },
+    { "id": "global", "directory": "E:\\Games\\HoYoShared\\Games\\StarRail\\Global" }
   ],
   "shared_dir": "E:\\Games\\HoYoShared\\Games\\StarRail\\Shared",
   "data_dir": "E:\\Games\\HoYoShared\\Games\\StarRail\\Data",

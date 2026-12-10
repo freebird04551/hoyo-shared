@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0-preview.2
+
+- Remove unused launcher-executable discovery, persisted launcher paths, Genshin-only discovery/result wrappers and test-only policy facades left after game-management removal.
+- Use one game-aware client-directory map and one configuration-save API; ignore obsolete launcher metadata in existing files without changing their game paths.
+- Share the desktop task lifecycle for discovery, configuration and resource operations, retaining bounded progress, cancellation and automatic close behavior.
+- Avoid duplicate configuration validation and directory projection; perform the usage snapshot check under the workspace lock.
+
 ## 0.6.0-preview.1
 
 - Focus the application on resource sharing, updates, verification, disk accounting and download-cache cleanup.

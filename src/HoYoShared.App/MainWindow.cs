@@ -23,11 +23,10 @@ public sealed class MainWindow : Window
     readonly Expander locations = new() { Header = "安装位置与工作目录", IsExpanded = true };
     bool busy, closeRequested;
     readonly string? explicitRoot;
-    DiscoveryResult? detected;
     Settings? config;
     CancellationTokenSource? cancellation;
     internal Func<Settings, string, Action<string>, CancellationToken, Task> OperationExecutor { get; init; } = ExecuteOperation;
-    internal Func<DiscoveryResult, string, ClientPath[], CancellationToken, Settings> SettingsSaver { get; init; } = (found, root, clients, token) => Discovery.Use(found, root, clients, token);
+    internal Func<string, string, ClientPath[], CancellationToken, Settings> SettingsSaver { get; init; } = (gameId, root, clients, token) => Discovery.Use(gameId, root, clients, token);
     public MainWindow(string? root = null, string? gameId = null)
     {
         explicitRoot = root;
@@ -201,7 +200,7 @@ public sealed class MainWindow : Window
         DiscoveryResult? found = null;
         Settings? saved = null;
         string versions = "";
-        await Auxiliary("正在读取官方安装记录…", async (_, token) =>
+        await RunTask("正在读取官方安装记录…", async (_, token) =>
         {
             await Task.Run(() =>
             {
@@ -212,7 +211,7 @@ public sealed class MainWindow : Window
             }, token);
         }, () =>
         {
-            detected = found!;
+            var detected = found!;
             config = saved;
             foreach (var pair in clientPaths)
                 pair.Value.Text = config != null && !suggestNewClients
@@ -235,13 +234,13 @@ public sealed class MainWindow : Window
     }
     async Task Use()
     {
-        var found = detected ?? new("", "", "", false, [], []) { GameId = game.Id };
+        string gameId = game.Id;
         string root = work.Text;
         var clients = clientPaths.Select(x => new ClientPath(x.Key, x.Value.Text)).ToArray();
         Settings? saved = null;
-        await Auxiliary("正在核对并保存目录配置；写入完成后响应取消…", async (_, token) =>
+        await RunTask("正在核对并保存目录配置；写入完成后响应取消…", async (_, token) =>
         {
-            saved = await Task.Run(() => SettingsSaver(found, root, clients, token), token);
+            saved = await Task.Run(() => SettingsSaver(gameId, root, clients, token), token);
         }, () =>
         {
             config = saved!;
@@ -254,7 +253,7 @@ public sealed class MainWindow : Window
             Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");
         });
     }
-    async Task Auxiliary(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete)
+    async Task RunTask(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete, string cancelledMessage = "已取消，已完成的写入和现存客户端保留。")
     {
         if (busy) return;
         var operation = cancellation = new CancellationTokenSource();
@@ -268,7 +267,7 @@ public sealed class MainWindow : Window
             progress.Finish();
             complete();
         }
-        catch (OperationCanceledException) { progress.Finish(); status.Text = "任务已取消"; Append("已取消，已完成的写入和现存客户端保留。"); }
+        catch (OperationCanceledException) { progress.Finish(); status.Text = "任务已取消"; Append(cancelledMessage); }
         catch { progress.Finish(); status.Text = "操作未完成 · 详情见日志"; throw; }
         finally
         {
@@ -329,37 +328,19 @@ public sealed class MainWindow : Window
         }
         if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || clientPaths.Any(ClientChanged))
             throw new IOException("界面路径已修改，请先点击“使用这些目录”。");
-        var operation = cancellation = new();
-        SetBusy(true);
         string scope = selected.ScopeName;
-        status.Text = action == "update" ? $"正在检查{scope}资源…" : "正在处理…";
-        using var progress = new UiProgressSession(Dispatcher, status.Text, AppendLines, value => status.Text = value,
-            () => ReferenceEquals(cancellation, operation) && !operation.IsCancellationRequested);
-        try
-        {
-            var token = cancellation.Token;
-            await Task.Run(() => OperationExecutor(selected, action, progress.Report, token));
-            progress.Finish();
-            status.Text = action switch
-                {
-                    "update" => $"检查完成 · {scope}资源已就绪",
-                    "check" => "本地检查完成 · 详情见日志",
-                    "verify" => "完整校验完成 · 详情见日志",
-                    "usage" => "磁盘占用统计完成",
-                    "clear-cache" => "下载缓存清理完成",
-                    _ => "操作完成"
-                };
-        }
-        catch (OperationCanceledException) { progress.Finish(); Append("已取消。已完成的校验与现存客户端保留；未完成更新在下次检查时恢复或继续。"); status.Text = "任务已取消"; }
-        catch { progress.Finish(); status.Text = "操作未完成 · 详情见日志"; throw; }
-        finally
-        {
-            progress.Finish();
-            operation.Dispose();
-            cancellation = null;
-            SetBusy(false);
-            if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
-        }
+        await RunTask(action == "update" ? $"正在检查{scope}资源…" : "正在处理…",
+            (report, token) => Task.Run(() => OperationExecutor(selected, action, report, token)),
+            () => status.Text = action switch
+            {
+                "update" => $"检查完成 · {scope}资源已就绪",
+                "check" => "本地检查完成 · 详情见日志",
+                "verify" => "完整校验完成 · 详情见日志",
+                "usage" => "磁盘占用统计完成",
+                "clear-cache" => "下载缓存清理完成",
+                _ => "操作完成"
+            },
+            "已取消。已完成的校验与现存客户端保留；未完成更新在下次检查时恢复或继续。");
     }
     void SetBusy(bool busy)
     {

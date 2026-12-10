@@ -10,7 +10,6 @@ public static class ManagerActions
         if (!Supports(action))
             throw new ArgumentException("未知操作：" + action, nameof(action));
         token.ThrowIfCancellationRequested();
-        Settings.EnsureCurrent(settings);
         using var engine = new Engine(settings, report, token);
         switch (action)
         {

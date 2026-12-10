@@ -10,13 +10,5 @@ public sealed record ClientInfo(string Id, string Name, string Executable, strin
         : Path.Combine(Overseas ? "Cognosphere" : "miHoYo", "HYP", Overseas ? "1_0" : "1_1", "data", "gamedata.dat");
 }
 
-public sealed record ClientInstall(ClientInfo Info, string Directory, string Launcher);
-public sealed record ClientPath(string Id, string Directory, string Launcher = "");
-
-public static class Clients
-{
-    public static ClientInfo Cn => Get("cn");
-    public static ClientInfo Global => Get("global");
-    public static ClientInfo Bili => Get("bili");
-    public static ClientInfo Get(string id) => GameCatalog.Get("genshin").Client(id);
-}
+public sealed record ClientInstall(ClientInfo Info, string Directory);
+public sealed record ClientPath(string Id, string Directory);
