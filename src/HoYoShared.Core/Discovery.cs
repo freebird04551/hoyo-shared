@@ -99,7 +99,7 @@ public static class Discovery
                     profiles.Add(settings);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or System.ComponentModel.Win32Exception)
-            { notes.Add("工作目录不可用：" + e.Message); }
+            { notes.Add("资源目录不可用：" + e.Message); }
         }
         void Add(ClientInfo client, string? path, string source)
         {
@@ -227,7 +227,7 @@ public static class Discovery
             Root(Path.GetDirectoryName(candidate.Path));
         foreach (var profile in profiles)
             foreach (var client in profile.ClientsInOrder)
-                Add(client.Info, client.Directory, "现有工作目录");
+                Add(client.Info, client.Directory, "现有资源目录");
         var config = profiles.FirstOrDefault();
         string work = config?.Root ?? "";
         if (work.Length == 0 && candidates.FirstOrDefault() is { } anchor)
@@ -261,14 +261,14 @@ public static class Discovery
         {
             var existing = Settings.Load(work);
             if (existing.GameId != game.Id)
-                throw new IOException("此工作目录属于另一款游戏。");
+                throw new IOException("此资源目录属于另一款游戏。");
             bool changed = !existing.ClientsInOrder.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
                 .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
             if (changed && (File.Exists(new WorkspaceLayout(existing).TransactionFile) || File.Exists(Path.Combine(existing.DataDir, "auto-transaction.json"))))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
             foreach (var old in existing.ClientsInOrder)
                 if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
-                    throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的工作目录。");
+                    throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的资源目录。");
             settings = existing with { Clients = clients };
             // Keep the directory fields used by existing Genshin workspaces.
             if (existing.LayoutVersion < 3)
@@ -299,7 +299,7 @@ public static class Discovery
         if (!File.Exists(file))
             foreach (string directory in management)
                 if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
-                    throw new IOException("所选工作目录已包含其他文件，请选择空文件夹或此前使用的工作目录。");
+                    throw new IOException("所选资源目录已包含其他文件，请选择空文件夹或此前使用的资源目录。");
         foreach (string directory in management)
             Directory.CreateDirectory(directory);
         Json.Write(file, settings);

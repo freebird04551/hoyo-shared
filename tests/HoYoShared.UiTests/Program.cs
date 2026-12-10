@@ -42,7 +42,7 @@ public static class Program
         }
     }
     static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
-    static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与工作目录"));
+    static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     static TextBlock Footer(Window w) => ((Border)((DockPanel)w.Content).Children[1]).Child as TextBlock ?? throw new Exception("Missing footer");
     static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     static async Task Until(Func<bool> ready)

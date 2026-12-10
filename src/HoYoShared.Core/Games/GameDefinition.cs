@@ -1,6 +1,6 @@
 namespace HoYoShared.Core;
 
-public sealed record GameDefinition(string Id, string Name, string DirectoryName, IReadOnlyList<ClientInfo> Clients, bool HasAudioPackages = true, bool Experimental = true, string AudioScanPath = "", string CategoryRecordPath = "", string ScenarioPath = "", string BlacklistPath = "", string[]? AdditionalSharedExtensions = null)
+public sealed record GameDefinition(string Id, string Name, string DirectoryName, IReadOnlyList<ClientInfo> Clients, bool HasAudioPackages = true, string AudioScanPath = "", string CategoryRecordPath = "", string ScenarioPath = "", string BlacklistPath = "", string[]? AdditionalSharedExtensions = null)
 {
     public ClientInfo Client(string id) => Clients.SingleOrDefault(x => x.Id == id)
         ?? throw new ArgumentException($"{Name}不支持此渠道：{id}");

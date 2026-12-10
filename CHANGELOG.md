@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.6.0-preview.5
+## 0.6.0-preview.6
 
-- Use “工作目录” consistently in the desktop setup, status and error messages, README and related documentation; preserve all existing paths and per-game layouts.
+- Use “资源目录” consistently in the desktop setup, status and error messages, README and related documentation; preserve all existing paths and per-game layouts.
+- Remove the compatibility banner and its unused presentation metadata; refresh the README screenshot.
 
 ## 0.6.0-preview.4
 

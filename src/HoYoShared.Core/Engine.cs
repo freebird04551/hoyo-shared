@@ -178,7 +178,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (File.Exists(marker))
         {
             if (Json.Read<PoolMarker>(marker) is not { } owned || owned.Tool is not ("GenshinSharedPool" or "HoYoSharedPool") || owned.GameId != c.GameId)
-                throw new IOException("共享资源目录与当前游戏不匹配，请确认工作目录是否正确。");
+                throw new IOException("共享资源目录与当前游戏不匹配，请确认资源目录是否正确。");
         }
         else
         {
@@ -262,7 +262,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         foreach (var x in t.Items)
         {
             if (!Paths.Equal(x.Root, ClientRoot(x.Region)) || !Paths.Equal(x.Stage, StagePath(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
-                throw new IOException("更新记录中的目录与当前设置不一致，请确认工作目录。");
+                throw new IOException("更新记录中的目录与当前设置不一致，请确认资源目录。");
             foreach (var p in new[] { x.Root, x.Stage, x.Backup })
                 if (!Paths.Equal(p, Paths.Canonical(p)))
                     throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");

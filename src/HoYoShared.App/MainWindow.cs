@@ -19,7 +19,7 @@ public sealed class MainWindow : Window
     readonly Button update;
     GameDefinition game;
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
-    readonly Expander locations = new() { Header = "游戏与工作目录", IsExpanded = true };
+    readonly Expander locations = new() { Header = "游戏与资源目录", IsExpanded = true };
     bool busy, closeRequested;
     readonly string? explicitRoot;
     Settings? config;
@@ -31,7 +31,7 @@ public sealed class MainWindow : Window
         explicitRoot = root;
         string? configuredGame = root != null ? Json.Read<Settings>(Path.Combine(root, "Data", "settings.json"))?.GameId : null;
         if (gameId != null && configuredGame != null && gameId != configuredGame)
-            throw new IOException("工作目录与所选游戏不匹配。");
+            throw new IOException("资源目录与所选游戏不匹配。");
         game = GameCatalog.Get(gameId ?? configuredGame ?? Library.Load().SelectedGame);
         Title = "HoYo Shared · 米游资源管理器";
         var workArea = SystemParameters.WorkArea;
@@ -96,7 +96,7 @@ public sealed class MainWindow : Window
         locations.Content = setupFields;
         setupFields.Margin = new Thickness(0, 10, 0, 0);
         setupFields.Children.Add(fields);
-        AddField(setupFields, "工作目录", work);
+        AddField(setupFields, "资源目录", work);
         sources.TextWrapping = TextWrapping.Wrap;
         sources.Foreground = Brush("#526176");
         sources.FontSize = 12;
@@ -106,7 +106,7 @@ public sealed class MainWindow : Window
         setupFields.Children.Add(setup);
         setup.Children.Add(Button("重新识别", () => Detect(true)));
         setup.Children.Add(Button("保存目录", Use));
-        var help = new TextBlock { Text = "工作目录用于保存本工具的共享资源、下载缓存和校验记录，请选择与游戏位于同一 NTFS 分区的独立文件夹。公共资源优先从官服下载。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
+        var help = new TextBlock { Text = "资源目录用于保存本工具的共享资源、下载缓存和校验记录，请选择与游戏位于同一 NTFS 分区的独立文件夹。公共资源优先从官服下载。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
         setupFields.Children.Add(help);
         var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
         body.Children.Add(actions);
@@ -179,7 +179,7 @@ public sealed class MainWindow : Window
             if (work.Text.Length == 0 && !ReferenceEquals(text, work))
             {
                 string gameId = game.Id, directory = dialog.FolderName, suggested = "";
-                await RunTask("正在选择工作目录…", async (_, token) =>
+                await RunTask("正在选择资源目录…", async (_, token) =>
                 {
                     suggested = await Task.Run(() => WorkspaceLayout.SuggestRoot(gameId, directory, token), token);
                 }, () => work.Text = suggested);
@@ -235,15 +235,13 @@ public sealed class MainWindow : Window
             locations.IsExpanded = config == null || suggestNewClients;
             summary.Text = game.Name + (config != null ? " · 已配置" : " · 请确认游戏目录");
             sources.Text = versions;
-            if (game.Experimental)
-                sources.Text += (sources.Text.Length > 0 ? Environment.NewLine : "") + "兼容性提示：该游戏的部分渠道仍在验证中。";
             if (detected.Notes.Count > 0)
                 Append(string.Join(Environment.NewLine, detected.Notes));
             if (config != null)
                 Append("游戏目录已载入。");
             else
                 Append("请选择游戏目录，保存后即可检查更新和共享资源。");
-            status.Text = config != null ? "就绪 · 官服优先下载" : "请设置游戏与工作目录";
+            status.Text = config != null ? "就绪 · 官服优先下载" : "请设置游戏与资源目录";
         });
     }
     async Task Use()
@@ -337,7 +335,7 @@ public sealed class MainWindow : Window
             await Use();
             if (config == null || closeRequested) return;
         }
-        var selected = config ?? throw new IOException("请先设置游戏与工作目录。");
+        var selected = config ?? throw new IOException("请先设置游戏与资源目录。");
         bool ClientChanged(KeyValuePair<string, TextBox> field)
         {
             string path = selected.ClientsInOrder.FirstOrDefault(x => x.Info.Id == field.Key)?.Directory ?? "";

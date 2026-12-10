@@ -18,7 +18,7 @@ public static class GameCatalog
             China("YuanShen.exe", "YuanShen_Data", "1Z8W5NHUQb", "hk4e_cn", "Genshin Impact Game"),
             Global("GenshinImpact.exe", "GenshinImpact_Data", "gopR6Cufr3", "hk4e_global", "Genshin Impact game"),
             Bili("YuanShen.exe", "YuanShen_Data", "umfgRO5gh5", "T2S0Gz4Dr2", "hk4e_cn", "Genshin Impact Game")
-        ], Experimental: false, AudioScanPath: "Persistent/audio_lang_14", BlacklistPath: "CutsceneBlockList.jsonl"),
+        ], AudioScanPath: "Persistent/audio_lang_14", BlacklistPath: "CutsceneBlockList.jsonl"),
         new("starrail", "崩坏：星穹铁道", "StarRail",
         [
             China("StarRail.exe", "StarRail_Data", "64kMb5iAWu", "hkrpg_cn", "Star Rail Game"),
