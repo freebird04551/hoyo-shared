@@ -37,6 +37,7 @@ public sealed record Settings
     public string[] Languages { get; init; } = ["zh-cn"];
     public int LayoutVersion { get; init; } = 2;
     [JsonIgnore] public string Root => Path.GetDirectoryName(DataDir)!;
+    [JsonIgnore] public string ScopeName => BiliDir.Length > 0 ? "三服" : "两服";
     [JsonIgnore]
     public IReadOnlyList<ClientInstall> ClientsInOrder => BiliDir.Length == 0
         ? [new(Clients.Global, GlobalDir, GlobalLauncher), new(Clients.Cn, CnDir, CnLauncher)]

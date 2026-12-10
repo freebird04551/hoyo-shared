@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-beta.3
+
+- Consolidate client launch dispatch, launcher lookup, directory setup and client-count labels.
+- Move Windows shortcut creation out of the window class; retain each client's existing icon selection.
+- Reject unsaved Bilibili directory changes; keep optional-client suggestions separate from saved startup paths.
+- Remove redundant async forwarding and temporary tuples; derive the download user-agent version from the assembly.
+- Update general documentation and status messages for all configured clients.
+
 ## 0.3.0-beta.2
 
 - Use the Bilibili launcher's channel-badged icon for Bilibili desktop shortcuts instead of the shared base game's icon.

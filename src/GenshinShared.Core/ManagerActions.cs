@@ -14,14 +14,8 @@ public static class ManagerActions
         using var engine = new Engine(settings, report, token);
         switch (action)
         {
-            case "launch-cn":
-                await engine.Update("cn");
-                return null;
-            case "launch-global":
-                await engine.Update("global");
-                return null;
-            case "launch-bili":
-                await engine.Update("bili");
+            case "launch-cn" or "launch-global" or "launch-bili":
+                await engine.Update(action["launch-".Length..]);
                 return null;
             case "update":
                 await engine.Update();

@@ -8,7 +8,7 @@ public class Official : IDisposable
     readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
     public Official()
     {
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("GenshinShared/0.2.0");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"GenshinShared/{typeof(Official).Assembly.GetName().Version!.ToString(3)}");
     }
     public static void ValidateUrl(Uri uri)
     {

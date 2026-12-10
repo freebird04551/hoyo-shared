@@ -129,6 +129,13 @@ public static class Program
             locations.IsExpanded = true;
             window.UpdateLayout();
             Assert("Existing profile loads", Descendants<TextBox>(window).Any(t => t.Text == settings.CnDir));
+            var biliField = Descendants<DockPanel>(window).Single(p => p.Children.OfType<TextBlock>().Any(t => t.Text == "B服客户端")).Children.OfType<TextBox>().Single();
+            biliField.Text = Path.Combine(root, "Bili");
+            bool unsavedRejected = false;
+            try { await window.Operate("update"); }
+            catch (IOException e) when (e.Message.Contains("使用这些目录")) { unsavedRejected = true; }
+            Assert("Unsaved Bili addition cannot update the old client profile", unsavedRejected && lateProgress == null && !Button(window, "取消任务").IsEnabled);
+            biliField.Text = "";
             locations.IsExpanded = false;
             Click(Button(window, "启动国服"));
             await Until(() => lateProgress != null);
@@ -194,6 +201,16 @@ public static class Program
             window.Show();
             await Until(() => Footer(window).Text.Contains("已连接工作目录"));
             Assert("Configured Bili client exposes a third launch action", Button(window, "启动B服").IsEnabled && Button(window, "检查并更新三服").IsEnabled);
+            Descendants<Expander>(window).Single().IsExpanded = true;
+            window.UpdateLayout();
+            biliField = Descendants<TextBox>(window).Single(t => t.Text == three.BiliDir);
+            biliField.Text = "";
+            unsavedRejected = false;
+            try { await window.Operate("launch-bili"); }
+            catch (IOException e) when (e.Message.Contains("使用这些目录")) { unsavedRejected = true; }
+            Assert("Unsaved Bili removal cannot launch the old client", unsavedRejected && requested == null && !Button(window, "取消任务").IsEnabled);
+            biliField.Text = three.BiliDir;
+            Descendants<Expander>(window).Single().IsExpanded = false;
             Click(Button(window, "启动B服"));
             await Until(() => !Button(window, "取消任务").IsEnabled);
             Assert("Bili launch reports its own completion", requested == "launch-bili" && Footer(window).Text == "B服启动请求已提交");

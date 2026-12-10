@@ -216,6 +216,7 @@ public static class Discovery
         cn = Paths.Canonical(cn);
         if (bili != null && bili.Length > 0)
             bili = Paths.Canonical(bili);
+        string Launcher(string region, string path) => path.Length == 0 ? "" : result.Candidates.FirstOrDefault(x => x.Region == region && Paths.Equal(x.Path, path))?.Launcher ?? "";
         if (File.Exists(Path.Combine(work, "Data", "settings.json")))
         {
             var existing = Settings.Load(work);
@@ -227,10 +228,10 @@ public static class Discovery
                     throw new IOException("请先完成已有更新，再修改 B服配置。");
                 if (existing.BiliDir.Length > 0 && bili.Length > 0)
                     throw new IOException("B服已有配置，请先通过启动器完成目录迁移。");
-                string path = bili.Length == 0 ? "" : Paths.Canonical(bili);
+                string path = bili;
                 if (path.Length > 0 && Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any() && !IsBili(path))
                     throw new IOException("所选目录不是 B服安装目录。");
-                existing = existing with { BiliDir = path, BiliLauncher = result.Candidates.FirstOrDefault(x => x.Region == "bili" && Paths.Equal(x.Path, path))?.Launcher ?? "" };
+                existing = existing with { BiliDir = path, BiliLauncher = Launcher("bili", path) };
                 existing.Validate();
                 Json.Write(Path.Combine(existing.DataDir, "settings.json"), existing);
             }
@@ -247,18 +248,19 @@ public static class Discovery
                 throw new IOException("未安装的一服目标目录必须为空。");
         var c = Settings.Create(work, global, cn) with
         {
-            BiliDir = string.IsNullOrEmpty(bili) ? "" : Paths.Canonical(bili),
-            BiliLauncher = result.Candidates.FirstOrDefault(x => x.Region == "bili" && bili != null && bili.Length > 0 && Paths.Equal(x.Path, bili))?.Launcher ?? "",
-            CnLauncher = result.Candidates.FirstOrDefault(x => x.Region == "cn" && Paths.Equal(x.Path, cn))?.Launcher ?? "",
-            GlobalLauncher = result.Candidates.FirstOrDefault(x => x.Region == "global" && Paths.Equal(x.Path, global))?.Launcher ?? ""
+            BiliDir = bili ?? "",
+            BiliLauncher = Launcher("bili", bili ?? ""),
+            CnLauncher = Launcher("cn", cn),
+            GlobalLauncher = Launcher("global", global)
         };
         c.Validate();
         if (c.BiliDir.Length > 0 && Directory.Exists(c.BiliDir) && Directory.EnumerateFileSystemEntries(c.BiliDir).Any() && !IsBili(c.BiliDir))
             throw new IOException("所选目录不是 B服安装目录。");
-        foreach (var p in new[] { c.SharedDir, c.DataDir, c.CacheDir, c.BackupDir, Path.Combine(work, "Manager") })
+        string[] managementDirectories = [c.SharedDir, c.DataDir, c.CacheDir, c.BackupDir, Path.Combine(work, "Manager")];
+        foreach (var p in managementDirectories)
             if (Directory.Exists(p) && Directory.EnumerateFileSystemEntries(p).Any())
                 throw new IOException("管理目录含未知文件，请选择空目录或导入已有配置。");
-        foreach (var p in new[] { c.SharedDir, c.DataDir, c.CacheDir, c.BackupDir, Path.Combine(work, "Manager") })
+        foreach (var p in managementDirectories)
             Directory.CreateDirectory(p);
         Json.Write(Path.Combine(c.DataDir, "settings.json"), c);
         Json.Write(ProfilePath, new

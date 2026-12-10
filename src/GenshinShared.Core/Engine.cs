@@ -18,7 +18,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     string MetaPath(string region) => Path.Combine(c.DataDir, "manifests", "installed-" + region + "-manifest.json");
     string ClientRoot(string region) => c.ClientsInOrder.Single(x => x.Info.Id == region).Directory;
     string StagePath(string region) => Path.Combine(c.CacheDir, "staging", region switch { "global" => "CSharpGlobal", "cn" => "CSharpCN", "bili" => "CSharpBili", _ => throw new IOException("未知客户端。") });
-    string ScopeName => c.ClientsInOrder.Count == 3 ? "三服" : "两服";
     void Log(string s)
     {
         ct.ThrowIfCancellationRequested();
@@ -52,7 +51,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
         }
         if (active.Count > 0)
-            throw new IOException("请先退出两服游戏和官方启动器（包括托盘）：" + string.Join("、", active.Distinct()));
+            throw new IOException("请先退出各服游戏和官方启动器（包括托盘）：" + string.Join("、", active.Distinct()));
     }
     public static Entry? Preferred(Entry e, IReadOnlyDictionary<string, Entry> cn) => cn.TryGetValue(Paths.Normalize(e.Name), out var other) && e.Size == other.Size && e.Md5 == other.Md5 ? other : null;
     public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn)
@@ -264,7 +263,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (t.Phase == "switching")
         {
             emit("正在恢复上次中断的目录切换…");
-            // Roll back both clients. Inspect per-directory transaction markers to
+            // Roll back participating clients. Inspect per-directory transaction markers to
             // handle a crash between rename and journal write, without guessing.
             foreach (var x in t.Items.AsEnumerable().Reverse())
             {
@@ -381,7 +380,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")) || (Json.Read<JsonElement?>(Path.Combine(c.DataDir, "state.json")) is { } legacy && legacy.TryGetProperty("reason", out var reason) && reason.GetString() == "committing"))
             throw new IOException("旧版管理器有未完成的更新，请先使用旧版恢复后再接管。");
         Recover();
-        Log($"获取{ScopeName}官方正式版本及国服下载清单…");
+        Log($"获取{c.ScopeName}官方正式版本及国服下载清单…");
         var metadata = await ReadManifests();
         if (metadata.Values.Select(m => m.Version).Distinct().Count() != 1)
             throw new IOException("各服正式版本尚未同步，已保留当前客户端，稍后重试。");
@@ -456,7 +455,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             tx = tx with { Phase = "committed" };
             Json.Write(TransactionFile, tx);
         }
-        Log($"整理{ScopeName}共享资源关系…");
+        Log($"整理{c.ScopeName}共享资源关系…");
         var groups = c.ClientsInOrder.SelectMany(client => metadata[client.Info.Id].Files.Where(Paths.Static).Select(entry => (Client: client, Entry: entry)))
             .GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Select(x => x.Client.Info.Id).Distinct().Count() > 1);
         int shared = 0;
@@ -483,7 +482,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (tx != null)
             Cleanup(tx);
         CollectPool();
-        Log($"{ScopeName}已就绪：{version}，共用 {shared} 个资源对象（{bytes / 1073741824.0:F2} GiB）。");
+        Log($"{c.ScopeName}已就绪：{version}，共用 {shared} 个资源对象（{bytes / 1073741824.0:F2} GiB）。");
         if (launch != null)
             StartGame(launch);
     }
@@ -539,14 +538,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         List<object> results = [];
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
         {
-            var pair = (client.Info.Id, client.Directory);
-            var meta = Json.Read<Manifest>(MetaPath(pair.Item1));
+            var meta = Json.Read<Manifest>(MetaPath(client.Info.Id));
             if (meta == null)
             {
                 results.Add(new
                 {
-                    region = pair.Item1,
-                    version = Paths.Version(pair.Item2),
+                    region = client.Info.Id,
+                    version = Paths.Version(client.Directory),
                     status = "尚未建立官方清单，请先检查更新"
                 });
                 continue;
@@ -557,17 +555,17 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var e in files)
             {
                 ct.ThrowIfCancellationRequested();
-                if (hashes.Matches(Paths.Safe(pair.Item2, e.Name), e, full))
+                if (hashes.Matches(Paths.Safe(client.Directory, e.Name), e, full))
                     ok++;
                 else
                     failed.Add(e.Name);
                 if (++processed % 200 == 0)
-                    Log($"校验 {pair.Item1}：{processed}/{files.Count}");
+                    Log($"校验 {client.Info.Id}：{processed}/{files.Count}");
             }
             results.Add(new
             {
-                region = pair.Item1,
-                version = Paths.Version(pair.Item2),
+                region = client.Info.Id,
+                version = Paths.Version(client.Directory),
                 manifest_version = meta.Version,
                 verified_files = ok,
                 failed_files = failed

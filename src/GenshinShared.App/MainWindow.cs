@@ -1,6 +1,4 @@
 using System.IO;
-using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -94,7 +92,7 @@ public sealed class MainWindow : Window
         fields.Children.Add(sources);
         var setup = new WrapPanel();
         fields.Children.Add(setup);
-        setup.Children.Add(Button("重新识别", async () => await Detect()));
+        setup.Children.Add(Button("重新识别", () => Detect(true)));
         setup.Children.Add(Button("使用这些目录", Use));
         var help = new TextBlock { Text = "工作目录保存 Shared、Cache、Data、Backups 和 Manager；游戏可留在原位置。共享内容优先从国服下载，仅国际服独有内容使用国际服下载源。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
         fields.Children.Add(help);
@@ -161,22 +159,22 @@ public sealed class MainWindow : Window
         text.BorderBrush = Brush("#CAD5E2");
         row.Children.Add(text);
     }
-    async Task Detect()
+    async Task Detect(bool suggestNewClients = false)
     {
         status.Text = "正在读取官方安装记录…";
         detected = await Task.Run(() => Discovery.Find(explicitRoot));
+        config = detected.ExistingProfile ? Settings.Load(detected.WorkRoot) : null;
         cn.Text = detected.CnDir;
         global.Text = detected.GlobalDir;
-        bili.Text = detected.BiliDir;
+        bili.Text = config != null && !suggestNewClients ? config.BiliDir : detected.BiliDir;
         work.Text = detected.WorkRoot;
-        config = detected.ExistingProfile ? Settings.Load(detected.WorkRoot) : null;
-        locations.IsExpanded = config == null;
+        locations.IsExpanded = config == null || (suggestNewClients && bili.Text != config.BiliDir);
         summary.Text = config != null ? "已找到现有共享配置" : "已识别安装位置，请确认目录";
         sources.Text = string.Join("；", detected.Candidates.Select(x => $"{Clients.Get(x.Region).Name} {(x.Version.Length == 0 ? "未下载完成" : x.Version)} · {x.Source}"));
         if (detected.Notes.Count > 0)
             Append(string.Join(Environment.NewLine, detected.Notes));
         if (config != null)
-            Append($"已读取现有配置。国服 {Paths.Version(config.CnDir)}，国际服 {Paths.Version(config.GlobalDir)}。识别过程未修改游戏。");
+            Append("已读取现有配置。" + string.Join("，", config.ClientsInOrder.Select(x => $"{x.Info.Name} {Paths.Version(x.Directory)}")) + "。识别过程未修改游戏。");
         else
             Append("路径可以手动调整；点击“使用这些目录”只创建配置，资源处理在检查更新时执行。");
         status.Text = config != null ? "已连接工作目录 · 国服优先下载" : "等待确认目录";
@@ -218,19 +216,20 @@ public sealed class MainWindow : Window
             catch (IOException) { }
         MessageBox.Show(this, e.Message, "Genshin Shared", MessageBoxButton.OK, MessageBoxImage.Information);
     }
-    async Task Operate(string action)
+    internal async Task Operate(string action)
     {
         if (cancellation != null)
             return;
         if (config == null)
             await Use();
         var selected = config ?? throw new IOException("请先配置工作目录。");
-        if (!Paths.Equal(selected.Root, work.Text) || !Paths.Equal(selected.CnDir, cn.Text) || !Paths.Equal(selected.GlobalDir, global.Text) || (selected.BiliDir.Length > 0 && !Paths.Equal(selected.BiliDir, bili.Text)))
+        bool biliChanged = selected.BiliDir.Length == 0 ? bili.Text.Length > 0 : bili.Text.Length == 0 || !Paths.Equal(selected.BiliDir, bili.Text);
+        if (!Paths.Equal(selected.Root, work.Text) || !Paths.Equal(selected.CnDir, cn.Text) || !Paths.Equal(selected.GlobalDir, global.Text) || biliChanged)
             throw new IOException("界面路径已修改，请先点击“使用这些目录”。");
         var operation = cancellation = new();
         SetBusy(true);
         bool closeAfterSuccess = false;
-        string scope = selected.BiliDir.Length > 0 ? "三服" : "两服";
+        string scope = selected.ScopeName;
         status.Text = action.StartsWith("launch-", StringComparison.Ordinal) || action == "update" ? $"正在检查{scope}资源…" : "正在处理…";
         void Progress(string message)
         {
@@ -289,40 +288,9 @@ public sealed class MainWindow : Window
     }
     Task Shortcuts()
     {
-        if (config == null)
-            throw new IOException("请先保存配置。");
-#pragma warning disable IL3000 // Intentional deployment-mode check, not path discovery.
-        if (!string.IsNullOrEmpty(Assembly.GetExecutingAssembly().Location))
-            throw new IOException("请使用 Release 中的独立 EXE 创建快捷方式。");
-#pragma warning restore IL3000
-        string installed = Path.Combine(config.Root, "Manager", "GenshinShared.exe"), exe = Environment.ProcessPath!;
-        if (!Paths.Equal(installed, exe))
-            Native.Copy(exe, installed);
-        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        Type type = Type.GetTypeFromProgID("WScript.Shell") ?? throw new IOException("Windows 快捷方式服务不可用。");
-        dynamic shell = Activator.CreateInstance(type)!;
-        try
-        {
-            foreach (var client in config.ClientsInOrder)
-            {
-                var r = client.Info.Id;
-                string name = r switch { "cn" => config.BiliDir.Length > 0 ? "原神（官服）" : "原神", "bili" => "原神（B服）", _ => "Genshin Impact" };
-                dynamic link = shell.CreateShortcut(Path.Combine(desktop, name + ".lnk"));
-                try
-                {
-                    link.TargetPath = installed;
-                    link.Arguments = "--root \"" + config.Root + "\" launch-" + r;
-                    link.WorkingDirectory = Path.GetDirectoryName(installed);
-                    string icon = client.Info.Id == "bili" && File.Exists(client.Launcher)
-                        ? client.Launcher : Path.Combine(client.Directory, client.Info.Executable);
-                    link.IconLocation = icon + ",0";
-                    link.Save();
-                }
-                finally { Marshal.FinalReleaseComObject(link); }
-            }
-        }
-        finally { Marshal.FinalReleaseComObject(shell); }
-        Append(config.BiliDir.Length > 0 ? "已创建三服桌面快捷方式，启动前自动检查并更新。" : "已创建两服桌面快捷方式，启动前自动检查并更新。");
+        var selected = config ?? throw new IOException("请先保存配置。");
+        DesktopShortcuts.Create(selected);
+        Append($"已创建{selected.ScopeName}桌面快捷方式，启动前自动检查并更新。");
         return Task.CompletedTask;
     }
 }
