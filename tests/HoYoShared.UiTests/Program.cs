@@ -94,6 +94,7 @@ public static class Program
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Action<string>? lateProgress = null;
         string mode = "launch";
+        var floodProduced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
             var originalError = Console.Error;
@@ -125,6 +126,13 @@ public static class Program
                     }
                     else if (mode == "cancel")
                         await Task.Delay(Timeout.Infinite, token);
+                    else if (mode == "flood")
+                    {
+                        for (int i = 1; i <= 30000; i++)
+                            report($"准备国际服 {i}/30000：StarRail_Data/StreamingAssets/large-resource-{i}.block");
+                        floodProduced.SetResult();
+                        await Task.Delay(Timeout.Infinite, token);
+                    }
                 }
             };
             window.Show();
@@ -143,7 +151,7 @@ public static class Program
             locations.IsExpanded = false;
             Click(Button(window, "启动官服"));
             await Until(() => lateProgress != null);
-            await Task.Delay(80);
+            await Until(() => Footer(window).Text.Contains("正在启动官服"));
             Assert("Pending OS launch is labelled explicitly", Footer(window).Text.Contains("正在启动官服"));
             Assert("Launch remains busy until request returns", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新两服").IsEnabled);
             gate.SetResult();
@@ -158,6 +166,30 @@ public static class Program
             Click(Button(window, "检查并更新两服"));
             await Until(() => !Button(window, "取消任务").IsEnabled);
             Assert("Update-only completion clears processing label", Footer(window).Text.Contains("检查完成") && Footer(window).Text.Contains("两服资源已就绪"));
+
+            mode = "flood";
+            var floodedAt = System.Diagnostics.Stopwatch.StartNew();
+            Click(Button(window, "检查并更新两服"));
+            await floodProduced.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            bool inputRan = false;
+            await window.Dispatcher.InvokeAsync(() => inputRan = true, System.Windows.Threading.DispatcherPriority.Input).Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(() => Footer(window).Text.Contains("30000/30000"));
+            Assert("Thirty thousand file reports cannot starve UI input or leave an obsolete footer", inputRan && floodedAt.Elapsed < TimeSpan.FromSeconds(10));
+            string visibleLog = Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text;
+            Assert("Progress floods retain bounded log lines and characters", visibleLog.Split('\n').Length <= ProgressBuffer.Capacity + 1 && visibleLog.Length <= ProgressBuffer.CharacterLimit);
+            Click(Button(window, "取消任务"));
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("Cancellation remains usable after a large progress burst", Footer(window).Text == "任务已取消");
+
+            var buffered = new ProgressBuffer();
+            await Task.WhenAll(Enumerable.Range(0, 4).Select(worker => Task.Run(() => { for (int i = 0; i < 5000; i++) buffered.Report($"worker {worker}: {i}"); })));
+            var drained = buffered.Drain(true);
+            buffered.Report("late report after completion");
+            Assert("Concurrent reporting stays bounded and finished buffers reject late callbacks", drained.Lines.Length == ProgressBuffer.Capacity && drained.Lines[^1].EndsWith(drained.Latest!) && buffered.Drain().Lines.Length == 0);
+            var oversized = new ProgressBuffer();
+            for (int i = 0; i < 1000; i++) oversized.Report(i + new string('x', 5000));
+            var bounded = oversized.Drain(true);
+            Assert("Oversized messages cannot turn the bounded log into a huge layout", string.Join(Environment.NewLine, bounded.Lines).Length <= ProgressBuffer.CharacterLimit && bounded.Latest!.Length < 1100);
 
             mode = "cancel";
             var previousProgress = lateProgress;

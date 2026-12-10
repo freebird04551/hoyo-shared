@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using HoYoShared.Core;
 using Microsoft.Win32;
 
@@ -12,6 +13,8 @@ namespace HoYoShared.App;
 public sealed class MainWindow : Window
 {
     readonly TextBox work = new(), log = new(); readonly TextBlock summary = new(), status = new(), sources = new();
+    readonly Queue<string> logLines = [];
+    int logCharacters;
     readonly Dictionary<string, TextBox> clientPaths = [];
     readonly Dictionary<string, Button> launchButtons = [];
     readonly StackPanel fields = new();
@@ -287,13 +290,20 @@ public sealed class MainWindow : Window
     void Append(string message)
     {
         if (!Dispatcher.CheckAccess())
+            throw new InvalidOperationException("界面日志必须从界面线程写入。");
+        AppendLines(message.Split('\n').Select(line => DateTime.Now.ToString("HH:mm:ss ") + line.TrimEnd('\r')));
+    }
+    void AppendLines(IEnumerable<string> lines)
+    {
+        foreach (string line in lines)
         {
-            Dispatcher.BeginInvoke(() => Append(message));
-            return;
+            string text = line.Length > 1020 ? line[..1020] + "…" : line;
+            logLines.Enqueue(text);
+            logCharacters += text.Length + Environment.NewLine.Length;
+            while (logLines.Count > ProgressBuffer.Capacity || logCharacters > ProgressBuffer.CharacterLimit)
+                logCharacters -= logLines.Dequeue().Length + Environment.NewLine.Length;
         }
-        if (log.LineCount > 350)
-            log.Text = string.Join(Environment.NewLine, log.Text.Split('\n').TakeLast(180));
-        log.AppendText(DateTime.Now.ToString("HH:mm:ss ") + message + Environment.NewLine);
+        log.Text = string.Join(Environment.NewLine, logLines) + Environment.NewLine;
         log.ScrollToEnd();
     }
     void Error(Exception e)
@@ -329,21 +339,23 @@ public sealed class MainWindow : Window
         bool closeAfterSuccess = false;
         string scope = selected.ScopeName;
         status.Text = action.StartsWith("launch-", StringComparison.Ordinal) || action == "update" ? $"正在检查{scope}资源…" : "正在处理…";
-        void Progress(string message)
+        var progress = new ProgressBuffer();
+        void FlushProgress(bool finish = false)
         {
-            Dispatcher.BeginInvoke(() =>
-            {
-                Append(message);
-                // Queued progress can arrive after completion or cancellation.
-                // Only the still-active operation may change the footer.
-                if (ReferenceEquals(cancellation, operation))
-                    status.Text = message.Contains('\n') ? message[..message.IndexOf('\n')] : message;
-            });
+            var batch = progress.Drain(finish);
+            if (batch.Lines.Length > 0)
+                AppendLines(batch.Lines);
+            if (ReferenceEquals(cancellation, operation) && batch.Latest != null)
+                status.Text = batch.Latest;
         }
+        var progressTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
+        progressTimer.Tick += (_, _) => FlushProgress();
+        progressTimer.Start();
         try
         {
             var token = cancellation.Token;
-            await Task.Run(() => OperationExecutor(selected, action, Progress, token));
+            await Task.Run(() => OperationExecutor(selected, action, progress.Report, token));
+            FlushProgress(true);
             status.Text = action.StartsWith("launch-", StringComparison.Ordinal)
                 ? game.Client(action["launch-".Length..]).Name + "启动请求已提交"
                 : action switch
@@ -357,10 +369,12 @@ public sealed class MainWindow : Window
                 };
             closeAfterSuccess = launch != null && action.StartsWith("launch-", StringComparison.Ordinal);
         }
-        catch (OperationCanceledException) { Append("已取消。暂存与旧客户端保留，下次更新可继续。"); status.Text = "任务已取消"; }
-        catch { status.Text = "操作未完成 · 详情见日志"; throw; }
+        catch (OperationCanceledException) { FlushProgress(true); Append("已取消。暂存与旧客户端保留，下次更新可继续。"); status.Text = "任务已取消"; }
+        catch { FlushProgress(true); status.Text = "操作未完成 · 详情见日志"; throw; }
         finally
         {
+            progressTimer.Stop();
+            progress.Drain(true);
             operation.Dispose();
             cancellation = null;
             SetBusy(false);

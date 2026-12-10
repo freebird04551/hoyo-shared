@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-preview.3
+
+- Replace per-file Dispatcher callbacks with a thread-safe bounded progress buffer drained every 200 ms at background priority, keeping UI input responsive during large update bursts.
+- Bound displayed logs by stored lines and characters rather than the WPF layout-dependent LineCount, and batch text updates instead of repeatedly forcing layout for each file.
+- Flush and close each operation's progress buffer before showing completion or cancellation, so old progress cannot hide the final result.
+- Add 30,000-message UI stress, input responsiveness, cancellation and concurrent-reporting regression coverage.
+
 ## 0.5.0-preview.2
 
 - Show per-client file counts, checked capacity and percentage during readiness checks and staging-space scans, including within a single large file.
