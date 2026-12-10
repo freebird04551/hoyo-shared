@@ -13,11 +13,12 @@ public sealed class MainWindow : Window
     internal const int LogLineLimit = 80, LogCharacterLimit = 16000;
     readonly TextBox work = new(), log = new(); readonly TextBlock summary = new(), status = new(), sources = new();
     readonly Queue<string> logLines = [];
+    readonly Dictionary<string, (string[] Lines, int Characters)> pageLogs = [];
     int logCharacters;
     readonly Dictionary<string, TextBox> clientPaths = [];
     readonly StackPanel fields = new();
     readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-    readonly ComboBox games = new() { DisplayMemberPath = "Name", MinWidth = 210 };
+    readonly TabControl games = new() { Margin = new Thickness(8, 8, 8, 0), BorderThickness = new Thickness(0), Padding = new Thickness(0) };
     readonly Button update;
     GameDefinition game;
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
@@ -57,19 +58,19 @@ public sealed class MainWindow : Window
         footer.Child = status;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.Text = "正在查找游戏…";
-        all.Children.Add(scroll);
-        var body = new StackPanel { Margin = new Thickness(14, 10, 14, 10) };
+        games.Background = Background;
+        foreach (var item in GameCatalog.All)
+            games.Items.Add(new TabItem { Header = item.Name, Tag = item });
+        var initialPage = games.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == game.Id);
+        initialPage.Content = scroll;
+        games.SelectedItem = initialPage;
+        all.Children.Add(games);
+        var body = new StackPanel { Margin = new Thickness(10, 10, 10, 10) };
         scroll.Content = body;
         summary.FontSize = 15;
         summary.FontWeight = FontWeights.SemiBold;
         summary.Margin = new Thickness(0, 0, 0, 8);
         body.Children.Add(summary);
-        var libraryRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        libraryRow.Children.Add(new TextBlock { Text = "游戏", Width = 44, VerticalAlignment = VerticalAlignment.Center });
-        games.ItemsSource = GameCatalog.All;
-        games.SelectedItem = game;
-        libraryRow.Children.Add(games);
-        body.Children.Add(libraryRow);
         var box = Card();
         body.Children.Add(box);
         box.Child = locations;
@@ -113,11 +114,26 @@ public sealed class MainWindow : Window
         log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         lb.Child = log;
         BuildClientFields();
-        games.SelectionChanged += async (_, _) =>
+        games.SelectionChanged += async (_, e) =>
         {
-            if (games.SelectedItem is not GameDefinition selected || selected.Id == game.Id)
+            if (e.Source != games || games.SelectedItem is not TabItem { Tag: GameDefinition selected } page || selected.Id == game.Id)
                 return;
+            pageLogs[game.Id] = (logLines.ToArray(), logCharacters);
+            foreach (var previous in games.Items.OfType<TabItem>().Where(x => ReferenceEquals(x.Content, scroll)))
+                previous.Content = null;
+            page.Content = scroll;
             game = selected;
+            summary.Text = game.Name;
+            sources.Text = work.Text = "";
+            logLines.Clear();
+            logCharacters = 0;
+            if (pageLogs.TryGetValue(game.Id, out var history))
+            {
+                foreach (string line in history.Lines) logLines.Enqueue(line);
+                logCharacters = history.Characters;
+            }
+            RenderLog();
+            scroll.ScrollToTop();
             config = null;
             BuildClientFields();
             try { await Detect(); } catch (Exception error) { Error(error); }
@@ -306,7 +322,11 @@ public sealed class MainWindow : Window
             while (logLines.Count > LogLineLimit || logCharacters > LogCharacterLimit)
                 logCharacters -= logLines.Dequeue().Length + Environment.NewLine.Length;
         }
-        log.Text = string.Join(Environment.NewLine, logLines) + Environment.NewLine;
+        RenderLog();
+    }
+    void RenderLog()
+    {
+        log.Text = logLines.Count == 0 ? "" : string.Join(Environment.NewLine, logLines) + Environment.NewLine;
         log.ScrollToEnd();
     }
     void Error(Exception e)
@@ -369,7 +389,9 @@ public sealed class MainWindow : Window
         cancel.IsEnabled = cancellation != null;
         update.Content = config?.ClientsInOrder.Count == 0 ? "请先设置游戏目录" : "检查并更新" + (config?.ScopeName ?? "已选区服");
         update.IsEnabled = !busy && (config == null || config.ClientsInOrder.Count > 0);
-        work.IsEnabled = games.IsEnabled = !busy;
+        work.IsEnabled = !busy;
+        foreach (var page in games.Items.OfType<TabItem>())
+            page.IsEnabled = !busy || ReferenceEquals(page, games.SelectedItem);
         foreach (var pair in clientPaths)
             pair.Value.IsEnabled = !busy;
     }

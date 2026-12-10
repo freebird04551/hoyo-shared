@@ -129,7 +129,7 @@ public static class Program
             };
             window.Show();
             await Until(() => Footer(window).Text.Contains("就绪"));
-            var contentScroll = ((DockPanel)window.Content).Children.OfType<ScrollViewer>().Single();
+            var contentScroll = Descendants<ScrollViewer>(window).Single(x => x.Content is StackPanel);
             Assert("Expanded setup, actions and the complete log fit when the screen permits", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             Assert("The interface has no game launch, uninstall or shortcut actions", !Descendants<Button>(window).Any(x => x.Content is string s && (s.StartsWith("启动") || s.Contains("卸载") || s.Contains("快捷方式"))));
             Assert("Maintenance, verification, usage and cache controls remain", Button(window, "检查并更新三服").IsEnabled && Button(window, "完整校验").IsEnabled && Button(window, "实际磁盘占用").IsEnabled && Button(window, "清理下载缓存").IsEnabled);
@@ -143,6 +143,7 @@ public static class Program
             Click(Button(window, "检查并更新三服"));
             await Until(() => Footer(window).Text.Contains("核对官服"));
             Assert("Maintenance remains busy while work is pending", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新三服").IsEnabled);
+            Assert("Running tasks block other game pages without disabling cancellation", Descendants<TabControl>(window).Single().Items.OfType<TabItem>().Where(x => !x.IsSelected).All(x => !x.IsEnabled) && Button(window, "取消任务").IsEnabled);
             gate.SetResult();
             await Until(() => !Button(window, "取消任务").IsEnabled);
             Assert("Completion clears the processing footer and leaves the manager open", Footer(window).Text == "检查更新完成" && window.IsVisible);
@@ -184,15 +185,17 @@ public static class Program
             var oversized = new ProgressBuffer();
             for (int i = 0; i < 1000; i++) oversized.Report(i + new string('x', 5000));
             Assert("Oversized progress messages have bounded layout cost", oversized.Drain(true)!.Length <= ProgressBuffer.MaxLineLength + 1);
-            var picker = Descendants<ComboBox>(window).Single();
+            var picker = Descendants<TabControl>(window).Single();
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
-            picker.SelectedItem = GameCatalog.Get("honkai3");
-            await Until(() => picker.IsEnabled);
+            picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "honkai3");
+            await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled));
             Assert("Longer client lists grow the window or scroll within the available screen", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             Locations(window).IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
-            picker.SelectedItem = GameCatalog.Get("genshin");
-            await Until(() => picker.IsEnabled && Footer(window).Text.Contains("就绪"));
+            Assert("Game pages keep their logs separate", !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
+            picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "genshin");
+            await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled) && Footer(window).Text.Contains("就绪"));
+            Assert("Returning to a game restores its completed results", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
             Locations(window).IsExpanded = false;
             if (Environment.GetEnvironmentVariable("GENSHIN_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
