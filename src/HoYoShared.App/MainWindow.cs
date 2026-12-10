@@ -35,7 +35,7 @@ public sealed class MainWindow : Window
         string? configuredGame = root != null ? Json.Read<Settings>(Path.Combine(root, "Data", "settings.json"))?.GameId : null;
         if (gameId != null && configuredGame != null && gameId != configuredGame)
             throw new IOException("资源目录与所选游戏不匹配。");
-        game = GameCatalog.Get(gameId ?? configuredGame ?? Library.Load().SelectedGame);
+        game = GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id);
         Title = "HoYo Shared · 米游资源管理器";
         var workArea = SystemParameters.WorkArea;
         Width = Math.Min(640, Math.Max(1, workArea.Width - 32));

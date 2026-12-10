@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0-preview.13
+
+- Open the first game tab on normal startup instead of restoring the library's selected game; preserve explicit game/workspace arguments.
+
 ## 0.6.0-preview.12
 
 - Shrink as well as grow the window when changing game pages or collapsing/expanding directory settings, while keeping the full log visible when screen space permits.
