@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HoYoShared.App/HoYoShared.App.csproj" />
+    <Project Path="src/HoYoShared.Core/HoYoShared.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HoYoShared.Tests/HoYoShared.Tests.csproj" />
+    <Project Path="tests/HoYoShared.UiTests/HoYoShared.UiTests.csproj" />
+  </Folder>
+</Solution>

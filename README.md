@@ -1,112 +1,124 @@
-# Genshin Shared · 原神多服资源管理器
+# HoYo Shared · 米游资源管理器
 
-管理原神官服、国际服和 B 服的共享资源，减少重复占用。**国服优先下载，启动前自动检查已配置客户端的更新。** 下载后即可运行，无需额外安装运行环境。
+管理米家 Windows 游戏的多个区服和渠道客户端，复用相同资源，减少重复磁盘占用。**优先使用国服下载源，启动前检查更新，不常驻后台。**
 
-这是社区工具，与米哈游、HoYoverse 无隶属关系。仓库不包含游戏文件、账号数据或下载凭据。
+由 Genshin Shared 扩展而来，保留已有原神共享配置与资源池。社区工具，与米哈游、HoYoverse 无隶属关系；不包含游戏资源、账号数据或下载凭据。
 
 ![程序界面](assets/setup.png)
 
+## 游戏与验证状态
+
+| 游戏 | 已登记渠道 | 验证范围 |
+| --- | --- | --- |
+| 原神 | 官服、国际服、B服 | 三服文件检查；官服、国际服已实测启动，B服登录待验证 |
+| 崩坏：星穹铁道 | 官服、国际服、B服 | 官方清单与离线更新、共享测试；待实机验证 |
+| 绝区零 | 官服、国际服、B服 | 官方分类清单与离线更新、共享测试；待实机验证 |
+| 崩坏3 | 官服、国际服、日服、韩服、东南亚服、繁中服 | 官方清单、区服错峰与离线事务测试；待实机验证 |
+| 星布谷地 | 官服、国际服 | 已公开 Windows 清单适配、离线测试；待实机验证 |
+
+清单验证不代表已经实际登录或实测未来更新。新增游戏在界面中明确显示待实机验证。当前范围是官方已公开提供 Windows 资源的游戏，移动端、云游戏和未公开客户端的作品不套用这套资源共享模型。
+
 ## 下载与使用
 
-从 [Releases](https://github.com/freebird04551/genshin-shared/releases) 下载 Windows x64 压缩包，解压后运行 `GenshinShared.exe`。
+从 [Releases](https://github.com/freebird04551/hoyo-shared/releases) 下载 Windows x64 压缩包，解压并运行 `HoYoShared.exe`，无需另装 .NET。
 
-1. 程序读取启动器的本地安装记录，自动识别官服、国际服、B 服及已有共享工作目录。B 服尚未下载完成也可识别；旧安装路径为目录联接时，会显示真实目录。
-2. 核对路径，点击「使用这些目录」。已有配置直接接续；新配置仅创建管理目录，不会搬动游戏或重写官方安装记录。
-3. 退出各服游戏及启动器，包括托盘，点击「检查并更新两服／三服」。也可以直接点击「启动国服 / 国际服 / B服」：先检查更新，完成后启动游戏。
-4. 点击「创建桌面快捷方式」。独立 EXE 会复制到工作目录的 `Manager`，快捷方式指向这个稳定位置，下载目录之后可以移动。
+1. 在游戏列表中选择游戏，查看识别到的客户端与工作区。
+2. 核对路径。仅管理填写目录的渠道；留空的渠道不会安装或更新。新工作区至少需要一份完整客户端，其他渠道可补齐。
+3. 点击「使用这些目录」保存配置，不会移动游戏或重写官方启动器记录。
+4. 退出当前游戏和官方启动器，包括托盘，执行检查更新或对应渠道的启动操作。
+5. 「创建桌面快捷方式」使用稳定管理器位置，分别指定游戏、渠道和图标。B服优先使用带角标的启动器图标。
 
-窗口默认采用紧凑布局，按屏幕可用区域居中显示。按住顶部深色区域或系统标题栏可拖动窗口，双击顶部可最大化或还原，也可拖动边框调整大小。已有配置时，安装目录默认折叠，点击「安装位置与工作目录」可展开调整。
+桌面游戏入口先检查对应工作区，提交游戏启动请求后关闭窗口。直接打开管理器可切换游戏、本地检查、完整校验、统计占用和清理已校验下载块。
 
-「两服／三服已就绪」表示资源检查完成。通过桌面图标启动时，管理器接着调用 Windows 启动对应游戏；这期间底部显示对应客户端的启动状态，如出现 Windows 权限提示请确认。启动请求提交后，桌面入口的进度窗口自动关闭。单独检查更新结束时显示「检查完成 · 两服／三服资源已就绪」。
+窗口支持正常拖动和缩放，顶部深色区域也可拖动，双击最大化或还原。已有配置时安装目录默认折叠。后来安装了新渠道，可点击「重新识别」查看建议路径，确认后保存。
 
-## B 服
+## 工作区结构
 
-B 服目录可选，留空时继续管理原有两服。已有配置启动时沿用已保存目录；后来安装 B 服，可点击「重新识别」，确认建议路径并保存，即可启用「启动B服」和三服更新。旧配置无需重建。B 服可以留在启动器原来的游戏目录，同样使用现有共享池，不必新增目录联接。
+每款游戏使用独立工作区，推荐布局：
 
-管理器使用 B 服独立的官方 Sophon 清单和渠道 SDK 接口。只复用经过大小及 MD5 校验的相同资源，B 站登录 SDK、程序文件、配置及运行数据独立保留；配置保持 `channel=14`、`cps=bilibili`。渠道 SDK 压缩包及内部 `sdk_pkg_version` 清单都会校验，缓存位于 `Cache/packages`。
+~~~text
+HoYoShared/
+  Manager/HoYoShared.exe
+  Games/
+    Genshin/
+      CN/
+      Global/
+      Bili/
+      Shared/objects/
+      Data/
+      Cache/chunks/
+      Cache/packages/
+      Cache/staging/
+      Backups/
+    StarRail/...
+    ZenlessZoneZero/...
+    HonkaiImpact3rd/...
+    PetitPlanet/...
+~~~
 
-首次接管未下载完成的 B 服时，复用已安装客户端和共享池，补齐缺少的官方文件与登录组件；完成后保存 B 服清单，后续更新与其他客户端一起暂存、校验、切换，并支持中断恢复。启用 B 服后，快捷方式分别为「原神（官服）」「原神（B服）」和「Genshin Impact」。
+已有游戏和工作区可以保留原位置，由游戏库登记真实路径，不强制搬迁或新增目录联接。不同游戏可位于不同磁盘；同一工作区中的客户端、共享池、缓存和备份须在同一 NTFS 分区，且不能相互包含。
 
-至少需要一服完整安装的客户端。另一服未安装时，程序建议在工作目录中创建对应目录并补齐资源。需要官方启动器识别新客户端时，在官方启动器中选择查找/定位游戏，指向对应客户端目录。
+游戏库索引位于 `%LOCALAPPDATA%\HoYoShared\library.json`。每个工作区的 `Data/settings.json` 记录游戏及其客户端数组。对象关系、配置示例与兼容规则见 [架构说明](docs/architecture.md)。
 
-## 自动识别与目录
+## 共享与更新
 
-识别过程只读，不访问账号数据库。按以下线索检查：命令行 `--root`、程序旁已有配置、当前用户记住的配置、HoYoPlay / 米哈游启动器 `gamedata.dat` 安装记录、Windows 安装注册表、固定磁盘上的少量常用目录。不会递归扫描整个磁盘。
+- 仅在**同一游戏**内，对官方清单中大小、MD5 一致且符合适配器规则的静态资源创建 NTFS 硬链接。
+- 程序、配置、登录 SDK、反作弊和运行数据独立；默认不跨游戏共享资源。读取硬链接不需要后台服务。
+- 优先复用本地及校验通过的缓存；公共内容使用国服的实际下载块布局，海外独有内容使用对应区服源。
+- 根据官方完整资源分类及已选语音组合清单，包括绝区零章节分类和崩坏3独立资源包。尊重已声明的基础包、删除分类和资源黑名单；不能通过这些记录跳过程序或核心文件。
+- B服使用对应游戏自己的清单和渠道 SDK，验证压缩包、内部清单和文件内容，缓存相互隔离。
+- 仅为需要更新的客户端构建暂存目录，校验后记录事务并切换。中断时恢复，成功后清理本次备份和失去引用的共享对象。
+- 新工作区允许区服版本错峰，各自使用正式版本，只共享内容确实一致的文件。旧原神布局保留原有的版本同步策略。
 
-已有两服目录共同上级存在 `Data/settings.json` 时，自动沿用该工作目录。新用户优先使用游戏所在分区的 `Games/GenshinShared`；遇到已有未知内容则推荐新的目录名。路径均可手动调整。不同分区的两服需要先通过官方启动器迁移到同一 NTFS 分区，软件不会自动移动整个安装。
+工作区分别使用独立互斥锁。没有常驻后台监控，不会自动升级管理器自身。网络、清单或校验失败时停止，不跳过错误启动游戏。
 
-推荐布局如下，游戏也可以放在该分区上的其他独立目录：
+官方更新器可能原地修改硬链接文件，或替换文件而打断共享。直接使用官方启动器更新后，应退出启动器，再用管理器校验和检查更新以恢复共享。
 
-```text
-工作目录/
-  Global/             国际服程序、差异资源、运行数据
-  CN/                 国服程序、差异资源、运行数据
-  Bili/               可选；B 服也可保留在启动器原目录
-  Shared/objects/     按内容 MD5 存储的共享资源
-  Manager/            固定位置的管理器 EXE
-  Data/               配置、官方清单、校验缓存、事务日志
-  Cache/chunks/       已校验下载块，失败后可复用
-  Cache/packages/     已校验的 B 服登录组件包及解压缓存
-  Cache/staging/      更新暂存目录
-  Backups/            目录切换时短暂保留的旧客户端
-```
+## 原神旧版兼容
 
-程序可放在任意位置；共享池、各服客户端、缓存和备份需位于同一 NTFS 分区。它们不能相互包含。为保留启动器兼容性，软件不删除现有的安装目录联接，不修改启动器注册信息。
+读取旧版记住的工作目录和 `Data/settings.json`，继续使用现有 `CN`、`Global`、`Bili` 及共享池。软件改名不会自动迁移游戏、重新下载资源或删除官方启动器兼容联接。
 
-## 共享和更新原理
+旧布局的事务标记、安装清单、校验缓存和互斥锁保持兼容，存在未完成事务时先恢复。原有 `--root ... launch-cn` 等命令仍可使用。新快捷方式额外指定 `--game genshin`。
 
-只对至少两套客户端官方清单中 **大小、MD5 均一致** 的 `StreamingAssets` 下 `.blk / .pck / .usm / .chroma` 文件创建 NTFS 硬链接。启用三服时，共享池与三个客户端可通过四个文件名访问同一份数据。程序、登录组件、配置、反作弊组件和运行数据各自独立。正常读取性能与普通文件相同。
+## 占用与缓存
 
-更新使用官方 Sophon 正式版本清单与下载块：
+资源管理器可能按多个文件名重复累加硬链接大小。「实际磁盘占用」按分区标识和 128 位文件 ID 去重，包含所选工作区、客户端和现存缓存／暂存／备份。
 
-- 所有已配置客户端的正式版本一致时才切换，版本错峰时保留旧客户端并报告。
-- 优先复用本地校验通过的资源块；其次使用已校验缓存；缺少的公共内容使用国服清单中的真实下载地址和块边界。国际服独有的内容才使用国际服下载源。
-- 若两服整个文件相同但块划分不同，使用国服文件的完整块布局。单块复用须同时匹配解压后的 MD5 和大小，不会简单替换 CDN 域名。
-- 压缩块、解压块及重建文件分别校验；HTTPS 下载和重定向仅允许官方域名。按批次限制并发与内存。
-- 新文件在暂存目录完整构建，所有客户端准备好后再切换目录；此工具不原地覆盖共享数据。切换中断会通过事务标记恢复旧目录。成功后仅清理本次事务的旧目录及失去引用的共享对象，清理只读旧文件时保留其他硬链接的只读属性。
-- 支持接续旧 Python 工具的 `Data/settings.json`、已安装清单及校验缓存。两版共用同一互斥锁；旧版存在未完成事务时，先用旧版恢复。
-
-自动更新指 **通过本工具或其快捷方式启动游戏前检查并处理更新**，没有常驻后台服务，也不会自动升级管理器自身。网络故障、各服版本未同步或校验失败时会停止并显示原因，不会跳过失败后启动。
-
-官方启动器仍可以定位客户端，但官方更新器可能原地修改硬链接文件，或替换文件导致共享失效。因此日常更新应通过本工具；如果曾直接用官方启动器更新，请退出启动器后用本工具完整校验并检查更新。未来游戏更新尚未发布，不能把测试用例当作对所有未来版本的保证。
-
-## 磁盘占用
-
-资源管理器的「大小」可能按每个文件名重复累加硬链接。「实际磁盘占用」按分区标识和 128 位文件 ID 去重，统计已分配空间，包括配置所指向的所有客户端与整个工作目录。包含缓存、管理器和暂存/备份（如有）。完整校验会重新读取文件；普通检查可复用文件 ID、大小、写入时间一致的校验缓存。
-
-「清理下载缓存」仅删除工具认可的校验块，存在未完成事务时禁止清理；不会删除未知文件和已有其他备份。
+普通检查可复用文件 ID、大小和写入时间一致的校验缓存；完整校验重新读取文件。缓存清理仅删除识别出的已校验块，未完成更新时禁止清理，不删除未知文件及其他备份。SDK 缓存用于后续校验和修复。
 
 ## 命令行
 
-```powershell
-GenshinShared.exe --detect --output detection.json
-GenshinShared.exe --root "D:\Games\Genshin" probe --output official.json
-GenshinShared.exe --root "D:\Games\Genshin" check --output check.json
-GenshinShared.exe --root "D:\Games\Genshin" verify --output verify.json
-GenshinShared.exe --root "D:\Games\Genshin" usage --output usage.json
-GenshinShared.exe --root "D:\Games\Genshin" update
-GenshinShared.exe --root "D:\Games\Genshin" launch-cn
-GenshinShared.exe --root "D:\Games\Genshin" launch-global
-GenshinShared.exe --root "D:\Games\Genshin" launch-bili
-```
+游戏标识：`genshin`、`starrail`、`zzz`、`honkai3`、`petitplanet`。
 
-`probe` 读取已配置客户端的在线正式清单并缓存元数据，不改变客户端。`check` 按已保存清单检查，`verify` 强制重新计算文件 MD5。控制台自动化建议指定 `--output` 获取 JSON；失败返回非零退出码。
+~~~powershell
+HoYoShared.exe --game starrail --detect --output detection.json
+HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" probe --output official.json
+HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" check --output check.json
+HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" verify --output verify.json
+HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" usage --output usage.json
+HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" update
+HoYoShared.exe --root "D:\Games\Genshin" --game genshin launch-bili
+~~~
 
-每次只接受一个操作。路径参数中的值不会被当成操作名称；未知参数、重复参数和缺失的参数值会明确报错。
+从工作区配置判断游戏；显式指定 `--game` 时必须匹配。启动命令为 `launch-` 加渠道标识，如 `cn`、`global`、`bili`，崩坏3还提供 `jp`、`kr`、`sea`、`tw`，仅支持已配置渠道。
+
+`probe` 获取在线清单和缓存元数据；`check` 按安装清单检查，`verify` 强制计算 MD5。每次只接受一个操作，未知或冲突参数明确报错。命令行自动化建议使用 `--output` 获取 JSON，失败返回非零退出码。
 
 ## 从源码构建
 
-Windows 10/11 x64，.NET 10 SDK 或兼容的后续 SDK：
+Windows 10/11 x64，.NET 10 SDK 或兼容后续 SDK：
 
-```powershell
-dotnet run --project tests/GenshinShared.Tests -c Release
+~~~powershell
+dotnet build HoYoShared.slnx -c Release
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
-```
+~~~
 
-生成 `dist/GenshinShared.exe`、分发 ZIP 和 SHA256 校验文件。独立发行包自带 .NET，首次运行会解压 WPF 所需运行库到 Windows 用户临时目录；无需管理员服务。EXE 尚未做代码签名。
+脚本执行核心及界面回归测试，再生成独立 EXE、分发 ZIP 和 SHA256 校验文件。源码分为 App、Core、游戏适配定义与测试。独立包自带运行库，首次运行在用户临时目录解压 WPF 组件，无需管理员后台服务。EXE 尚未签名。
 
-测试使用临时 NTFS 目录及离线清单，覆盖安装记录解析、路径与 URL 校验、压缩解压、国服源选择、真实硬链接、独立文件、双服事务切换、故障恢复、损坏下载和缓存清理。在线接口另行人工验证。可选的 Windows 构建流程模板位于 `ci/windows.yml`，复制到 `.github/workflows/` 后启用。
+测试覆盖真实 NTFS 硬链接、多游戏隔离、单客户端、版本错峰、官方分类与本地资源选择、渠道 SDK、下载边界、事务恢复，以及界面进度、路径检查和实际 Windows 快捷方式。离线测试不等同于实机游戏测试。
 
 ## 许可
 
-项目源码与自制图标采用 [MIT](LICENSE)。依赖及运行库见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 `licenses/`。欢迎通过 Issues 报告问题；日志、配置和路径可能包含个人目录信息，公开提交前请自行检查。
+源码及自制几何图标采用 [MIT](LICENSE)。依赖、运行库和第三方许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `licenses/`。
+
+协议线索参考 [Starward](https://github.com/Scighost/Starward) 和 [SophonDownloader](https://github.com/DangoRepo/SophonDownloader)，运行时仅使用验证过的官方 HTTPS 接口与 CDN，不分发游戏资源。公开反馈日志前请检查个人路径。

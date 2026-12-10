@@ -1,0 +1,44 @@
+namespace HoYoShared.Core;
+
+public sealed record GameDefinition(string Id, string Name, string DirectoryName, IReadOnlyList<ClientInfo> Clients, bool HasAudioPackages = true, bool Experimental = true, string AudioScanPath = "", string CategoryRecordPath = "", string ScenarioPath = "", string BlacklistPath = "", string[]? AdditionalSharedExtensions = null)
+{
+    public ClientInfo Client(string id) => Clients.SingleOrDefault(x => x.Id == id)
+        ?? throw new ArgumentException($"{Name}不支持此渠道：{id}");
+
+    public string Normalize(string path)
+    {
+        path = path.Replace('\\', '/');
+        foreach (string directory in Clients.Select(x => x.DataDirectory).Distinct(StringComparer.OrdinalIgnoreCase))
+            if (path.StartsWith(directory + "/", StringComparison.OrdinalIgnoreCase))
+                return "DATA/" + path[(directory.Length + 1)..];
+        return path;
+    }
+
+    public bool CanShare(Entry file)
+    {
+        if (file.Category == "channel-sdk")
+            return false;
+        string path = Normalize(file.Name);
+        if (!path.StartsWith("DATA/StreamingAssets/", StringComparison.OrdinalIgnoreCase) || path.StartsWith("DATA/StreamingAssets/MiHoYoSDKRes/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        return extension is ".blk" or ".pck" or ".usm" or ".chroma" or ".unity3d" or ".bundle" or ".bank" or ".bnk" or ".wem" or ".wmv" or ".awb" or ".acb"
+            || AdditionalSharedExtensions?.Contains(extension) == true;
+    }
+
+    public void WriteAudioRecord(string stage, ClientInfo client, IEnumerable<Entry> files, string[] languages)
+    {
+        if (!HasAudioPackages || AudioScanPath.Length == 0)
+            return;
+        string relative = client.DataDirectory + "/" + AudioScanPath;
+        if (files.Any(x => x.Name.Equals(relative, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("语音记录已成为官方资源文件，请更新此游戏的适配规则。");
+        string path = Paths.Safe(stage, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllLines(path, languages.Select(language => language switch
+        {
+            "zh-cn" => "Chinese", "en-us" => "English(US)", "ja-jp" => "Japanese", "ko-kr" => "Korean",
+            _ => throw new IOException("不支持的语音语言。")
+        }), new System.Text.UTF8Encoding(false));
+    }
+}

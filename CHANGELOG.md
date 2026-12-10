@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0-preview.1
+
+- Rename the application and projects to HoYo Shared and add a multi-game library.
+- Add game/channel definitions for Genshin Impact, Honkai: Star Rail, Zenless Zone Zero, Honkai Impact 3rd regional clients and Petit Planet's published Windows packages.
+- Support arbitrary configured channel counts, isolated game workspaces, independent versions, domestic download preference and legacy Genshin layouts.
+- Select complete Sophon resource categories and chapter audio; preserve base-package choices, category deletions and story-resource blacklists.
+- Isolate game-specific channel SDK roots and caches; create game-aware shortcuts with the correct icons.
+- Decode small Zstandard frames into bounded declared-size buffers, including frames without a content-size header.
+- Mark non-Genshin adapters as pending real-client validation; retain existing game directories and avoid background monitoring.
+
 ## 0.3.0-beta.3
 
 - Consolidate client launch dispatch, launcher lookup, directory setup and client-count labels.

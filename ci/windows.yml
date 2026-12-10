@@ -16,8 +16,8 @@ jobs:
         run: ./scripts/build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: GenshinShared-windows-x64
+          name: HoYoShared-windows-x64
           path: |
-            dist/GenshinShared.exe
+            dist/HoYoShared.exe
             dist/*.zip
             dist/SHA256SUMS.txt
