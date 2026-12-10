@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0-preview.8
+
+- Remove the download-source hint from directory setup and use neutral resource-list progress text; keep download-source selection unchanged.
+
 ## 0.6.0-preview.7
 
 - Keep live file progress in the status bar and record only task starts, results, cancellations and errors in the desktop log.

@@ -420,7 +420,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             throw new IOException("检测到尚未完成的更新，请先用此前使用的版本完成恢复。为保护文件，本次操作已停止。");
         Recover();
         official.Progress = progress.Transfer;
-        Log($"获取{c.ScopeName}官方正式版本及官服下载清单…");
+        Log($"获取{c.ScopeName}资源清单…");
         var metadata = await ReadManifests();
         if (layout.Legacy && metadata.Values.Select(m => m.Version).Distinct().Count() != 1)
             throw new IOException("各服正式版本尚未同步，已保留当前客户端，稍后重试。");

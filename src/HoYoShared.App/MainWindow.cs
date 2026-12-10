@@ -107,7 +107,7 @@ public sealed class MainWindow : Window
         setupFields.Children.Add(setup);
         setup.Children.Add(Button("重新识别", () => Detect(true)));
         setup.Children.Add(Button("保存目录", Use));
-        var help = new TextBlock { Text = "存放共享资源、缓存和校验记录，须与游戏位于同一 NTFS 分区。优先从官服下载。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
+        var help = new TextBlock { Text = "存放共享资源、缓存和校验记录，须与游戏位于同一 NTFS 分区。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
         setupFields.Children.Add(help);
         var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
         body.Children.Add(actions);
