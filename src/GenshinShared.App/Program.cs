@@ -78,6 +78,7 @@ public sealed class MainWindow : Window
     readonly TextBox work = new(), cn = new(), global = new(), log = new(); readonly TextBlock summary = new(), status = new(), sources = new();
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
     readonly string? explicitRoot, launch, preview; readonly bool smoke; DiscoveryResult? detected; Settings? config; CancellationTokenSource? cancellation;
+    internal Func<Settings, string, Action<string>, CancellationToken, Task> OperationExecutor { get; init; } = ExecuteOperation;
     public MainWindow(string? root, string? autoLaunch, string? render, bool smokeTest, bool demo)
     {
         explicitRoot = root;
@@ -109,7 +110,7 @@ public sealed class MainWindow : Window
         var hp = new StackPanel();
         header.Child = hp;
         hp.Children.Add(new TextBlock { Text = "GENSHIN  SHARED", FontSize = 29, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
-        hp.Children.Add(new TextBlock { Text = "原神双服资源管理器  /  C# 版 0.2.0 beta", Foreground = Brush("#BDD0E7"), Margin = new Thickness(0, 6, 0, 0) });
+        hp.Children.Add(new TextBlock { Text = "原神双服资源管理器  /  C# 版 0.2.0 beta 2", Foreground = Brush("#BDD0E7"), Margin = new Thickness(0, 6, 0, 0) });
         var footer = new Border { Padding = new Thickness(28, 12, 28, 12), Background = Brushes.White };
         DockPanel.SetDock(footer, Dock.Bottom);
         all.Children.Add(footer);
@@ -280,57 +281,47 @@ public sealed class MainWindow : Window
     }
     async Task Operate(string action)
     {
+        if (cancellation != null)
+            return;
         if (config == null)
             await Use();
         if (config == null)
             return;
         if (!Paths.Equal(config.Root, work.Text) || !Paths.Equal(config.CnDir, cn.Text) || !Paths.Equal(config.GlobalDir, global.Text))
             throw new IOException("界面路径已修改，请先点击“使用这些目录”。");
-        cancellation = new();
+        var operation = cancellation = new();
         foreach (var b in controls)
             b.IsEnabled = false;
         cancel.IsEnabled = true;
         work.IsEnabled = cn.IsEnabled = global.IsEnabled = false;
-        status.Text = "正在处理…";
+        status.Text = action is "launch-cn" or "launch-global" or "update" ? "正在检查两服资源…" : "正在处理…";
+        void Progress(string message)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                Append(message);
+                // Queued progress can arrive after completion or cancellation.
+                // Only the still-active operation may change the footer.
+                if (ReferenceEquals(cancellation, operation))
+                    status.Text = message.Contains('\n') ? message[..message.IndexOf('\n')] : message;
+            });
+        }
         try
         {
             var token = cancellation.Token;
             var selected = config;
-            await Task.Run(async () =>
+            await Task.Run(() => OperationExecutor(selected, action, Progress, token));
+            status.Text = action switch
             {
-                using var engine = new Engine(selected, Append, token);
-                object? result = null;
-                switch (action)
-                {
-                    case "launch-cn":
-                        await engine.Update("cn");
-                        break;
-                    case "launch-global":
-                        await engine.Update("global");
-                        break;
-                    case "update":
-                        await engine.Update();
-                        break;
-                    case "check":
-                        result = engine.Check();
-                        break;
-                    case "verify":
-                        result = engine.Check(true);
-                        break;
-                    case "usage":
-                        result = engine.Usage();
-                        break;
-                    case "clear-cache":
-                        result = new
-                        {
-                            removed_bytes = engine.ClearCache()
-                        };
-                        break;
-                }
-                if (result != null)
-                    Append(JsonSerializer.Serialize(result, Json.Options));
-            });
-            status.Text = "操作完成";
+                "launch-cn" => "国服启动请求已提交",
+                "launch-global" => "国际服启动请求已提交",
+                "update" => "检查完成 · 两服资源已就绪",
+                "check" => "本地检查完成 · 详情见日志",
+                "verify" => "完整校验完成 · 详情见日志",
+                "usage" => "磁盘占用统计完成",
+                "clear-cache" => "下载缓存清理完成",
+                _ => "操作完成"
+            };
             if (launch != null && action.StartsWith("launch-"))
             {
                 cancellation.Dispose();
@@ -339,7 +330,42 @@ public sealed class MainWindow : Window
             }
         }
         catch (OperationCanceledException) { Append("已取消。暂存与旧客户端保留，下次更新可继续。"); status.Text = "任务已取消"; }
+        catch { status.Text = "操作未完成 · 详情见日志"; throw; }
         finally { cancellation?.Dispose(); cancellation = null; foreach (var b in controls) b.IsEnabled = true; cancel.IsEnabled = false; work.IsEnabled = cn.IsEnabled = global.IsEnabled = true; }
+    }
+    static async Task ExecuteOperation(Settings selected, string action, Action<string> report, CancellationToken token)
+    {
+        using var engine = new Engine(selected, report, token);
+        object? result = null;
+        switch (action)
+        {
+            case "launch-cn":
+                await engine.Update("cn");
+                break;
+            case "launch-global":
+                await engine.Update("global");
+                break;
+            case "update":
+                await engine.Update();
+                break;
+            case "check":
+                result = engine.Check();
+                break;
+            case "verify":
+                result = engine.Check(true);
+                break;
+            case "usage":
+                result = engine.Usage();
+                break;
+            case "clear-cache":
+                result = new
+                {
+                    removed_bytes = engine.ClearCache()
+                };
+                break;
+        }
+        if (result != null)
+            report(JsonSerializer.Serialize(result, Json.Options));
     }
     Task Shortcuts()
     {

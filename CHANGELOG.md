@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-beta.2
+
+- Show the current operation stage in the footer, including the wait for Windows to submit a game launch after resource verification finishes.
+- Show distinct completion messages for update-only, launch, checks, disk usage and cache cleanup; ignore late progress after completion or cancellation.
+- Add WPF UI regression tests for pending launches, completion, cancellation and stale progress, plus launch-request reporting tests.
+
 ## 0.2.0-beta.1
 
 - Reimplemented the manager in C# / WPF with a self-contained Windows x64 executable.

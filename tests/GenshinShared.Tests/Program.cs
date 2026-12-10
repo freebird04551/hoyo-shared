@@ -144,6 +144,38 @@ try
         int requests = fake.Requests.Count;
         Test("Up-to-date launch preparation requires no download", () => { updater.Update().GetAwaiter().GetResult(); Assert(fake.Requests.Count == requests); });
     }
+    var launchMessages = new List<string>();
+    bool requested = false;
+    using (var launcher = new Engine(setup, launchMessages.Add)
+    {
+        ProcessLauncher = info =>
+        {
+            Assert(launchMessages.Last().Contains("正在启动国服"));
+            Assert(info.FileName == Path.Combine(setup.CnDir, "YuanShen.exe") && info.WorkingDirectory == setup.CnDir && info.UseShellExecute);
+            requested = true;
+        }
+    })
+    {
+        Test("Launch stage is reported before calling Windows", () => { launcher.StartGame("cn"); Assert(requested); });
+        Test("Submitted request is distinguished from game readiness", () => Assert(launchMessages.Last() == "国服启动请求已提交。"));
+    }
+    launchMessages.Clear();
+    using (var launcher = new Engine(setup, launchMessages.Add)
+    {
+        ProcessLauncher = _ => throw new System.ComponentModel.Win32Exception(1223)
+    })
+    {
+        Test("Cancelled Windows launch cannot report a successful request", () =>
+        {
+            bool rejected = false;
+            try
+            {
+                launcher.StartGame("global");
+            }
+            catch (System.ComponentModel.Win32Exception) { rejected = true; }
+            Assert(rejected && launchMessages.Count == 1 && launchMessages[0].Contains("正在启动国际服"));
+        });
+    }
     var broken = cnFiles with
     {
         Version = "3.0.0",

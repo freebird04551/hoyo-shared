@@ -1,0 +1,161 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using GenshinShared.App;
+using GenshinShared.Core;
+
+namespace GenshinShared.UiTests;
+
+public static class Program
+{
+    static int passed;
+    [STAThread]
+    public static int Main()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        int result = 1;
+        app.Startup += async (_, _) =>
+        {
+            try
+            {
+                await Run();
+                result = 0;
+            }
+            catch (Exception e) { Console.Error.WriteLine(e); }
+            finally { app.Shutdown(); }
+        };
+        app.Run();
+        return result;
+    }
+
+    static IEnumerable<T> Descendants<T>(DependencyObject element) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+        {
+            var child = VisualTreeHelper.GetChild(element, i);
+            if (child is T item)
+                yield return item;
+            foreach (var nested in Descendants<T>(child))
+                yield return nested;
+        }
+    }
+    static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
+    static TextBlock Footer(Window w) => ((Border)((DockPanel)w.Content).Children[1]).Child as TextBlock ?? throw new Exception("Missing footer");
+    static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    static async Task Until(Func<bool> ready)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!ready())
+        {
+            if (DateTime.UtcNow > deadline)
+                throw new TimeoutException("UI did not reach expected state");
+            await Task.Delay(15);
+        }
+    }
+    static void Assert(string name, bool ok)
+    {
+        if (!ok)
+            throw new Exception(name);
+        passed++;
+        Console.WriteLine("PASS " + name);
+    }
+    static async Task Run()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "GenshinSharedUiTests-" + Guid.NewGuid().ToString("N"));
+        var settings = Settings.Create(root, Path.Combine(root, "Global"), Path.Combine(root, "CN"));
+        Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
+        MainWindow? window = null;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<string>? lateProgress = null;
+        string mode = "launch";
+        try
+        {
+            window = new MainWindow(root, null, null, false, false)
+            {
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                OperationExecutor = async (_, action, report, token) =>
+                {
+                    lateProgress = report;
+                    report("两服已就绪：测试版本，共用资源检查完成。");
+                    if (mode == "launch")
+                    {
+                        report("资源已就绪，正在启动国服；如有 Windows 权限提示，请确认。");
+                        await gate.Task.WaitAsync(token);
+                        report("国服启动请求已提交。");
+                    }
+                    else if (mode == "cancel")
+                        await Task.Delay(Timeout.Infinite, token);
+                }
+            };
+            window.Show();
+            await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            Assert("Existing profile loads", Descendants<TextBox>(window).Any(t => t.Text == settings.CnDir));
+            Click(Button(window, "启动国服"));
+            await Until(() => lateProgress != null);
+            await Task.Delay(80);
+            Assert("Pending OS launch is labelled explicitly", Footer(window).Text.Contains("正在启动国服"));
+            Assert("Launch remains busy until request returns", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新两服").IsEnabled);
+            gate.SetResult();
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("Launch completion clears busy state", Footer(window).Text.Contains("国服启动请求已提交") && Button(window, "启动国服").IsEnabled);
+            string completed = Footer(window).Text;
+            lateProgress!("过期的进度消息");
+            await Task.Delay(80);
+            Assert("Late progress cannot overwrite completion", Footer(window).Text == completed);
+
+            mode = "update";
+            Click(Button(window, "检查并更新两服"));
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("Update-only completion clears processing label", Footer(window).Text.Contains("检查完成") && Footer(window).Text.Contains("两服资源已就绪"));
+
+            mode = "cancel";
+            var previousProgress = lateProgress;
+            Click(Button(window, "检查并更新两服"));
+            await Until(() => Button(window, "取消任务").IsEnabled);
+            previousProgress!("前一次任务迟到的消息");
+            await Task.Delay(80);
+            Assert("Previous operation cannot overwrite current progress", !Footer(window).Text.Contains("前一次任务"));
+            Click(Button(window, "取消任务"));
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("Cancellation clears busy state", Footer(window).Text == "任务已取消" && Button(window, "检查并更新两服").IsEnabled);
+            lateProgress!("取消后到达的过期消息");
+            await Task.Delay(80);
+            Assert("Late progress cannot overwrite cancellation", Footer(window).Text == "任务已取消");
+
+            window.Close();
+            var launchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool closed = false;
+            window = new MainWindow(root, "launch-global", null, false, false)
+            {
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                OperationExecutor = async (_, action, report, token) =>
+                {
+                    report("资源已就绪，正在启动国际服；如有 Windows 权限提示，请确认。");
+                    await launchGate.Task.WaitAsync(token);
+                    report("国际服启动请求已提交。");
+                }
+            };
+            window.Closed += (_, _) => closed = true;
+            window.Show();
+            await Until(() => Footer(window).Text.Contains("正在启动国际服"));
+            Assert("Desktop entry shows launch stage after resource check", !closed && Button(window, "取消任务").IsEnabled);
+            launchGate.SetResult();
+            await Until(() => closed);
+            Assert("Desktop entry closes after submitting launch", Footer(window).Text == "国际服启动请求已提交");
+            Console.WriteLine($"{passed} UI regression tests passed.");
+        }
+        finally
+        {
+            window?.Close();
+            if (Path.GetFileName(root).StartsWith("GenshinSharedUiTests-"))
+                Paths.DeleteTree(root, Path.GetTempPath());
+        }
+    }
+}

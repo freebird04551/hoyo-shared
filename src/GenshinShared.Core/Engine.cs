@@ -13,6 +13,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
 {
     readonly Settings c = settings; readonly Action<string> emit = report; readonly CancellationToken ct = token; readonly Official official = source ?? new();
     internal Action IdleCheck { get; init; } = EnsureIdle;
+    internal Action<ProcessStartInfo> ProcessLauncher { get; init; } = info => Process.Start(info);
     string TransactionFile => Path.Combine(c.DataDir, "csharp-transaction.json");
     string MetaPath(string region) => Path.Combine(c.DataDir, "manifests", "installed-" + region + "-manifest.json");
     void Log(string s)
@@ -55,8 +56,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         var providers = new Dictionary<(string, int), (Entry, Chunk)>();
         foreach (var e in cn.Entries)
-        foreach (var ch in e.Chunks)
-            providers.TryAdd((ch.Md5, ch.Size), (e, ch));
+            foreach (var ch in e.Chunks)
+                providers.TryAdd((ch.Md5, ch.Size), (e, ch));
         return providers;
     }
     public static void AddIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest? meta, string root)
@@ -238,8 +239,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             if (x.Region is not "cn" and not "global" || !Paths.Equal(x.Root, x.Region == "cn" ? c.CnDir : c.GlobalDir) || !Paths.Equal(x.Stage, Path.Combine(c.CacheDir, "staging", x.Region == "cn" ? "CSharpCN" : "CSharpGlobal")) || !Paths.Equal(x.Backup, Path.Combine(c.BackupDir, "csharp-" + t.Id + "-" + x.Region)))
                 throw new IOException("更新恢复路径不匹配。");
             foreach (var p in new[] { x.Root, x.Stage, x.Backup })
-            if (!Paths.Equal(p, Paths.Canonical(p)))
-                throw new IOException("更新目录被链接替换。");
+                if (!Paths.Equal(p, Paths.Canonical(p)))
+                    throw new IOException("更新目录被链接替换。");
         }
     }
     bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, ".genshin-csharp-stage.json")) is { Tool: "GenshinShared.CSharp" } m && m.Transaction == t.Id && m.Region == region;
@@ -402,11 +403,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 var tracked = (Json.Read<Manifest>(MetaPath(pair.Item3))?.Entries ?? []).Concat(pair.Item1.Entries).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (var e in pair.Item1.Entries)
-                if (!hashes.Matches(Paths.Safe(pair.Item2, e.Name), e) || !Paths.Static(e))
-                    need = checked(need + e.Size);
+                    if (!hashes.Matches(Paths.Safe(pair.Item2, e.Name), e) || !Paths.Static(e))
+                        need = checked(need + e.Size);
                 foreach (var f in Paths.Files(pair.Item2))
-                if (!tracked.Contains(Path.GetRelativePath(pair.Item2, f).Replace('\\', '/')))
-                    need = checked(need + new FileInfo(f).Length);
+                    if (!tracked.Contains(Path.GetRelativePath(pair.Item2, f).Replace('\\', '/')))
+                        need = checked(need + new FileInfo(f).Length);
             }
             if (new DriveInfo(Path.GetPathRoot(c.CacheDir)!).AvailableFreeSpace < need + 2L * 1024 * 1024 * 1024)
                 throw new IOException($"暂存空间不足，建议至少留出 {need / 1073741824.0 + 2:F1} GiB。");
@@ -568,18 +569,18 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var roots = new[] { c.GlobalDir, c.CnDir, c.Root }.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
         foreach (var root in top)
-        foreach (var path in Paths.Files(root))
-        {
-            ct.ThrowIfCancellationRequested();
-            var info = Native.Stat(path);
-            logical += info.Length;
-            files++;
-            if (seen.Add(info.Id))
+            foreach (var path in Paths.Files(root))
             {
-                unique += info.Length;
-                allocation += info.Allocation;
+                ct.ThrowIfCancellationRequested();
+                var info = Native.Stat(path);
+                logical += info.Length;
+                files++;
+                if (seen.Add(info.Id))
+                {
+                    unique += info.Length;
+                    allocation += info.Allocation;
+                }
             }
-        }
         return new
         {
             files,
@@ -598,24 +599,31 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         long size = 0;
         string dir = Paths.Safe(c.CacheDir, "chunks");
         if (Directory.Exists(dir))
-        foreach (var f in Directory.EnumerateFiles(dir))
-        {
-            ct.ThrowIfCancellationRequested();
-            string name = Path.GetFileName(f);
-            if (name.Length == 38 && name.EndsWith(".chunk") && Proto.Md5(name[..32]))
+            foreach (var f in Directory.EnumerateFiles(dir))
             {
-                _ = Paths.Safe(dir, name);
-                size += new FileInfo(f).Length;
-                File.Delete(f);
+                ct.ThrowIfCancellationRequested();
+                string name = Path.GetFileName(f);
+                if (name.Length == 38 && name.EndsWith(".chunk") && Proto.Md5(name[..32]))
+                {
+                    _ = Paths.Safe(dir, name);
+                    size += new FileInfo(f).Length;
+                    File.Delete(f);
+                }
             }
-        }
         return size;
     }
     public void StartGame(string region)
     {
         ct.ThrowIfCancellationRequested();
+        if (region is not "cn" and not "global")
+            throw new ArgumentException("游戏区域无效。", nameof(region));
         string root = region == "cn" ? c.CnDir : c.GlobalDir;
-        Process.Start(new ProcessStartInfo(Path.Combine(root, region == "cn" ? "YuanShen.exe" : "GenshinImpact.exe")) { WorkingDirectory = root, UseShellExecute = true });
+        string name = region == "cn" ? "国服" : "国际服";
+        Log($"资源已就绪，正在启动{name}；如有 Windows 权限提示，请确认。");
+        ProcessLauncher(new ProcessStartInfo(Path.Combine(root, region == "cn" ? "YuanShen.exe" : "GenshinImpact.exe")) { WorkingDirectory = root, UseShellExecute = true });
+        // Once ShellExecute returns the request has been submitted. This is not
+        // a claim that the game has reached its login screen.
+        emit($"{name}启动请求已提交。");
     }
     public void Dispose() => official.Dispose();
 }
