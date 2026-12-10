@@ -36,9 +36,14 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         catch { f.Dispose(); throw new IOException("另一个管理器正在工作，请稍后重试。"); }
     }
     public static void EnsureIdle() => EnsureIdle(null);
+    public static void EnsureGameIdle(GameDefinition game) => EnsureProcessesIdle(game.Clients.Select(x => Path.GetFileNameWithoutExtension(x.Executable)), "请先退出此游戏的所有客户端：");
     static void EnsureIdle(GameDefinition? game)
     {
         var names = (game == null ? GameCatalog.All : [game]).SelectMany(profile => profile.Clients).Select(x => Path.GetFileNameWithoutExtension(x.Executable)).Concat(["launcher", "HYP"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        EnsureProcessesIdle(names, "请先退出各服游戏和官方启动器（包括托盘）：");
+    }
+    static void EnsureProcessesIdle(IEnumerable<string> names, string message)
+    {
         List<string> active = [];
         foreach (var p in Process.GetProcesses())
         {
@@ -53,7 +58,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
         }
         if (active.Count > 0)
-            throw new IOException("请先退出各服游戏和官方启动器（包括托盘）：" + string.Join("、", active.Distinct()));
+            throw new IOException(message + string.Join("、", active.Distinct()));
     }
     public static Entry? Preferred(Entry e, IReadOnlyDictionary<string, Entry> cn, GameDefinition? game = null) => cn.TryGetValue((game ?? GameCatalog.Get("genshin")).Normalize(e.Name), out var other) && e.Size == other.Size && e.Md5 == other.Md5 ? other : null;
     public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn)
@@ -382,6 +387,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         c.Validate();
         using var guard = Lock(c);
+        ClientManagement.EnsureCurrent(c);
+        if (c.ClientsInOrder.Count == 0 || (launch != null && c.Management.IsDisabled(launch)))
+            throw new IOException("目标客户端已暂停或停止管理，请在“官方卸载”中恢复管理后再检查更新。");
         IdleCheck();
         if (File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")) || (Json.Read<JsonElement?>(Path.Combine(c.DataDir, "state.json")) is { } legacy && legacy.TryGetProperty("reason", out var reason) && reason.GetString() == "committing"))
             throw new IOException("旧版管理器有未完成的更新，请先使用旧版恢复后再接管。");
@@ -509,6 +517,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public async Task<object> Probe()
     {
         using var guard = Lock(c);
+        ClientManagement.EnsureCurrent(c);
+        if (c.ClientsInOrder.Count == 0)
+            throw new IOException("没有正在管理的客户端，请先恢复管理。");
         var metadata = await ReadManifests();
         var cn = metadata["cn"];
         var global = metadata.GetValueOrDefault("global");
@@ -544,6 +555,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public object Check(bool full = false)
     {
         using var guard = Lock(c);
+        ClientManagement.EnsureCurrent(c);
         var hashes = new Hashes(c.DataDir, layout.HashCacheName);
         List<object> results = [];
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
@@ -585,6 +597,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         return new
         {
             clients = results,
+            management = c.Management,
             pending_transaction = File.Exists(TransactionFile),
             state = Json.Read<JsonElement?>(layout.StateFile)
         };
@@ -595,7 +608,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var seen = new HashSet<string>();
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;
-        var roots = c.ClientsInOrder.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var roots = c.ConfiguredClients.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
         foreach (var root in top)
             foreach (var path in Paths.Files(root))
@@ -623,6 +636,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public long ClearCache()
     {
         using var guard = Lock(c);
+        ClientManagement.EnsureCurrent(c);
+        if (c.Management.Entries.Any(x => x.Phase == "pending"))
+            throw new IOException("请先确认或取消官方卸载，再清理缓存。");
         if (File.Exists(TransactionFile) || File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")))
             throw new IOException("有未完成的更新，请先继续更新。");
         long size = 0;
@@ -644,6 +660,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public void StartGame(string region)
     {
         ct.ThrowIfCancellationRequested();
+        ClientManagement.EnsureCurrent(c);
         var client = c.ClientsInOrder.SingleOrDefault(x => x.Info.Id == region) ?? throw new ArgumentException("该客户端尚未配置。", nameof(region));
         string root = client.Directory;
         string name = client.Info.Name;

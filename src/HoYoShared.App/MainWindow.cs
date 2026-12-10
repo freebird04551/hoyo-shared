@@ -21,11 +21,19 @@ public sealed class MainWindow : Window
     GameDefinition game;
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
     readonly Expander locations = new() { Header = "安装位置与工作目录", IsExpanded = true };
+    readonly Expander uninstall = new() { Header = "官方卸载", Margin = new Thickness(0, 0, 0, 10) };
+    readonly ComboBox uninstallClients = new() { DisplayMemberPath = "Label", MinWidth = 180, Margin = new Thickness(0, 8, 0, 8) };
+    readonly TextBlock uninstallInfo = new() { TextWrapping = TextWrapping.Wrap };
+    readonly Button beginUninstall, completeUninstall, resumeManagement;
+    bool busy, maintenanceBusy;
     readonly string? explicitRoot, launch;
     DiscoveryResult? detected;
     Settings? config;
     CancellationTokenSource? cancellation;
     internal Func<Settings, string, Action<string>, CancellationToken, Task> OperationExecutor { get; init; } = ExecuteOperation;
+    internal Func<Settings, OfficialUninstall> UninstallFactory { get; init; } = settings => new(settings);
+    internal Func<string, bool>? ConfirmResume { get; init; }
+    sealed record UninstallChoice(string Id, string Label);
     public MainWindow(string? root = null, string? autoLaunch = null, string? gameId = null)
     {
         explicitRoot = root;
@@ -123,6 +131,21 @@ public sealed class MainWindow : Window
         cancel.Padding = new Thickness(11, 7, 11, 7);
         cancel.Click += (_, _) => cancellation?.Cancel();
         actions.Children.Add(cancel);
+        body.Children.Add(uninstall);
+        var maintenance = new StackPanel { Margin = new Thickness(10, 4, 10, 0) };
+        uninstall.Content = maintenance;
+        maintenance.Children.Add(new TextBlock { Text = "先暂停此客户端的自动修复，再打开对应官方启动器。请在官方界面选择下方游戏与渠道并卸载；结束后回到这里确认。", TextWrapping = TextWrapping.Wrap });
+        maintenance.Children.Add(uninstallClients);
+        maintenance.Children.Add(uninstallInfo);
+        var uninstallActions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        maintenance.Children.Add(uninstallActions);
+        beginUninstall = Button("打开官方启动器卸载", () => ManageUninstall("begin"));
+        completeUninstall = Button("卸载已完成", () => ManageUninstall("complete"));
+        resumeManagement = Button("取消卸载／恢复管理", () => ManageUninstall("resume"));
+        uninstallActions.Children.Add(beginUninstall);
+        uninstallActions.Children.Add(completeUninstall);
+        uninstallActions.Children.Add(resumeManagement);
+        uninstallClients.SelectionChanged += (_, _) => RefreshUninstall();
         var lb = Card();
         body.Children.Add(lb);
         log.IsReadOnly = true;
@@ -146,11 +169,28 @@ public sealed class MainWindow : Window
         };
         Loaded += async (_, _) =>
         {
-            await Detect();
-            if (launch != null)
-                await Operate(launch);
+            try
+            {
+                await Detect();
+                if (launch != null)
+                {
+                    if (config?.Management.IsDisabled(launch["launch-".Length..]) == true)
+                    {
+                        uninstall.IsExpanded = true;
+                        uninstallClients.SelectedItem = uninstallClients.Items.Cast<UninstallChoice>().FirstOrDefault(x => x.Id == launch["launch-".Length..]);
+                        status.Text = "此客户端已暂停或停止管理；需要时可在“官方卸载”中恢复。";
+                    }
+                    else
+                        await Operate(launch);
+                }
+            }
+            catch (Exception error) { Error(error); }
         };
-        Closing += (_, e) => { if (cancellation != null) { cancellation.Cancel(); e.Cancel = true; status.Text = "正在停止任务，请等待当前文件处理完成后关闭。"; } };
+        Closing += (_, e) =>
+        {
+            if (maintenanceBusy) { e.Cancel = true; status.Text = "正在保存管理状态或打开官方启动器，请稍后关闭。"; }
+            else if (cancellation != null) { cancellation.Cancel(); e.Cancel = true; status.Text = "正在停止任务，请等待当前文件处理完成后关闭。"; }
+        };
     }
     static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
     static Border Card() => new() { Background = Brushes.White, CornerRadius = new CornerRadius(10), Padding = new Thickness(14), BorderBrush = Brush("#E1E7EE"), BorderThickness = new Thickness(1) };
@@ -210,7 +250,7 @@ public sealed class MainWindow : Window
             config = detected.ExistingProfile ? Settings.Load(detected.WorkRoot) : null;
             foreach (var pair in clientPaths)
                 pair.Value.Text = config != null && !suggestNewClients
-                    ? config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? ""
+                    ? config.ConfiguredClients.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? ""
                     : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
             work.Text = detected.WorkRoot;
             locations.IsExpanded = config == null || suggestNewClients;
@@ -225,6 +265,7 @@ public sealed class MainWindow : Window
             else
                 Append("仅管理填写了目录的渠道；保存配置不会迁移游戏，资源处理在检查更新时执行。");
             status.Text = config != null ? "已连接工作目录 · 官服优先下载" : "等待确认目录";
+            LoadUninstall();
         }
         finally { SetBusy(false); }
     }
@@ -233,12 +274,13 @@ public sealed class MainWindow : Window
         config = Discovery.Use(detected ?? new("", "", "", false, [], []) { GameId = game.Id }, work.Text,
             clientPaths.Select(x => new ClientPath(x.Key, x.Value.Text)));
         foreach (var pair in clientPaths)
-            pair.Value.Text = config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
+            pair.Value.Text = config.ConfiguredClients.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
         work.Text = config.Root;
         locations.IsExpanded = false;
         summary.Text = game.Name + " · 配置已就绪";
         status.Text = "已连接工作目录 · 官服优先下载";
         Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");
+        LoadUninstall();
         SetBusy(false);
         return Task.CompletedTask;
     }
@@ -270,14 +312,14 @@ public sealed class MainWindow : Window
     }
     internal async Task Operate(string action)
     {
-        if (cancellation != null)
+        if (busy)
             return;
         if (config == null)
             await Use();
         var selected = config ?? throw new IOException("请先配置工作目录。");
         bool ClientChanged(KeyValuePair<string, TextBox> field)
         {
-            string path = selected.ClientsInOrder.FirstOrDefault(x => x.Info.Id == field.Key)?.Directory ?? "";
+            string path = selected.ConfiguredClients.FirstOrDefault(x => x.Info.Id == field.Key)?.Directory ?? "";
             return path.Length == 0 ? field.Value.Text.Length > 0 : field.Value.Text.Length == 0 || !Paths.Equal(path, field.Value.Text);
         }
         if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || clientPaths.Any(ClientChanged))
@@ -328,17 +370,96 @@ public sealed class MainWindow : Window
     }
     void SetBusy(bool busy)
     {
+        this.busy = busy;
         foreach (var control in controls)
             control.IsEnabled = !busy;
-        cancel.IsEnabled = busy;
+        cancel.IsEnabled = cancellation != null;
         foreach (var pair in launchButtons)
             pair.Value.IsEnabled = !busy && (config == null
                 ? clientPaths[pair.Key].Text.Length > 0
                 : config.ClientsInOrder.Any(x => x.Info.Id == pair.Key));
-        update.Content = "检查并更新" + (config?.ScopeName ?? "已选客户端");
+        update.Content = config?.ClientsInOrder.Count == 0 ? "暂无管理客户端" : "检查并更新" + (config?.ScopeName ?? "已选客户端");
+        update.IsEnabled = !busy && (config == null || config.ClientsInOrder.Count > 0);
         work.IsEnabled = games.IsEnabled = !busy;
-        foreach (var path in clientPaths.Values)
-            path.IsEnabled = !busy;
+        foreach (var pair in clientPaths)
+            pair.Value.IsEnabled = !busy && config?.Management.IsDisabled(pair.Key) != true;
+        RefreshUninstall();
+    }
+    void LoadUninstall()
+    {
+        string? selected = (uninstallClients.SelectedItem as UninstallChoice)?.Id;
+        uninstallClients.ItemsSource = config?.ConfiguredClients.Select(x => new UninstallChoice(x.Info.Id,
+            game.Name + " · " + x.Info.Name + " · " + (config.Management.Find(x.Info.Id)?.Phase switch { "pending" => "等待卸载确认", "stopped" => "已停止管理", _ => "管理中" }))).ToArray();
+        uninstallClients.SelectedItem = uninstallClients.Items.Cast<UninstallChoice>().FirstOrDefault(x => x.Id == selected)
+            ?? uninstallClients.Items.Cast<UninstallChoice>().FirstOrDefault(x => config!.Management.IsDisabled(x.Id))
+            ?? uninstallClients.Items.Cast<UninstallChoice>().FirstOrDefault();
+        if (config?.Management.Entries.Any(x => x.Phase == "pending") == true || config?.ClientsInOrder.Count == 0)
+            uninstall.IsExpanded = true;
+        RefreshUninstall();
+    }
+    void RefreshUninstall()
+    {
+        var choice = uninstallClients.SelectedItem as UninstallChoice;
+        var entry = choice == null ? null : config?.Management.Find(choice.Id);
+        uninstallClients.IsEnabled = !busy && config != null;
+        beginUninstall.IsEnabled = !busy && choice != null && entry?.Phase != "stopped";
+        beginUninstall.Content = entry?.Phase == "pending" ? "重新打开官方启动器" : "打开官方启动器卸载";
+        completeUninstall.IsEnabled = !busy && entry?.Phase == "pending";
+        resumeManagement.IsEnabled = !busy && entry != null;
+        string detail = entry?.Phase switch
+        {
+            "pending" => "自动修复已暂停，重开软件仍然有效。请在官方启动器完成卸载后点“卸载已完成”；若未卸载，请取消并恢复管理。",
+            "stopped" => "已停止管理，不会自动补回此客户端。共享池、缓存及官方卸载后的残留文件均保留；可显式恢复管理。",
+            _ => "卸载由官方启动器执行。管理器只保存暂停／停止管理状态，不删除游戏文件、共享池或目录联接。"
+        };
+        string? directory = config?.ConfiguredClients.FirstOrDefault(x => x.Info.Id == choice?.Id)?.Directory;
+        uninstallInfo.Text = directory == null ? detail : "目标目录：" + directory + Environment.NewLine + detail;
+    }
+    internal async Task ManageUninstall(string action)
+    {
+        if (busy)
+            return;
+        var selected = config ?? throw new IOException("请先保存配置。");
+        var choice = uninstallClients.SelectedItem as UninstallChoice ?? throw new IOException("请选择客户端。");
+        var entry = selected.Management.Find(choice.Id);
+        if (action == "resume")
+        {
+            string message = "恢复" + game.Name + " · " + game.Client(choice.Id).Name + "的自动检查和修复？如果已经卸载，后续更新或启动可能重新下载此客户端。";
+            if (!(ConfirmResume?.Invoke(message) ?? (MessageBox.Show(this, message, "恢复管理", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)))
+                return;
+        }
+        maintenanceBusy = true;
+        SetBusy(true);
+        status.Text = action == "begin" ? "正在暂停自动修复并打开官方启动器…" : "正在保存客户端管理状态…";
+        try
+        {
+            var service = UninstallFactory(selected);
+            await Task.Run(() => action switch
+            {
+                "begin" => service.Begin(choice.Id),
+                "complete" => service.Complete(choice.Id, entry?.Session ?? ""),
+                "resume" => service.Resume(choice.Id, entry?.Session ?? ""),
+                _ => throw new ArgumentException("未知卸载操作。", nameof(action))
+            });
+            status.Text = action switch
+            {
+                "begin" => "自动修复已暂停 · 请在官方启动器卸载后回到这里确认",
+                "complete" => "已停止管理此客户端 · 不会自动补回",
+                _ => "已恢复管理 · 后续更新可能重新下载已卸载的客户端"
+            };
+            Append(game.Client(choice.Id).Name + "：" + status.Text);
+            if (action == "complete" && Directory.Exists(selected.ConfiguredClients.Single(x => x.Info.Id == choice.Id).Directory))
+                Append("客户端目录仍存在，可能包含官方保留的文件；管理器未删除它。共享池与缓存也保留。");
+        }
+        finally
+        {
+            try
+            {
+                config = Settings.Load(selected.Root);
+                LoadUninstall();
+            }
+            finally { maintenanceBusy = false; SetBusy(false); }
+        }
     }
     static async Task ExecuteOperation(Settings selected, string action, Action<string> report, CancellationToken token)
     {

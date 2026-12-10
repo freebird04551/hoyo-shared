@@ -43,6 +43,7 @@ public static class Program
         }
     }
     static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
+    static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "安装位置与工作目录"));
     static TextBlock Footer(Window w) => ((Border)((DockPanel)w.Content).Children[1]).Child as TextBlock ?? throw new Exception("Missing footer");
     static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     static async Task Until(Func<bool> ready)
@@ -128,7 +129,7 @@ public static class Program
             };
             window.Show();
             await Until(() => Footer(window).Text.Contains("已连接工作目录"));
-            var locations = Descendants<Expander>(window).Single();
+            var locations = Locations(window);
             locations.IsExpanded = true;
             window.UpdateLayout();
             Assert("Existing profile loads", Descendants<TextBox>(window).Any(t => t.Text == settings.CnDir));
@@ -196,15 +197,27 @@ public static class Program
             await Until(() => closed);
             Assert("Desktop entry closes after submitting launch", Footer(window).Text == "国际服启动请求已提交");
             var three = settings with { BiliDir = Path.Combine(root, "Bili") };
+            string launcher = Path.Combine(root, "Launcher", "launcher.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(launcher)!);
+            File.WriteAllText(launcher, "UI test fixture; never execute");
+            File.WriteAllText(Path.Combine(root, "Launcher", "config.ini"), "[hyp]\nchannel=1\ncps=gw_PC\n");
+            three = three with { CnLauncher = launcher };
             Directory.CreateDirectory(three.BiliDir);
             File.WriteAllText(Path.Combine(three.BiliDir, "config.ini"), "[General]\nchannel=14\ngame_version=\n");
             Json.Write(Path.Combine(three.DataDir, "settings.json"), three);
             string? requested = null;
-            window = new MainWindow(root) { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, OperationExecutor = (_, action, report, token) => { requested = action; report("三服已就绪"); return Task.CompletedTask; } };
+            bool officialOpened = false;
+            window = new MainWindow(root)
+            {
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
+                OperationExecutor = (_, action, report, token) => { requested = action; report("三服已就绪"); return Task.CompletedTask; },
+                UninstallFactory = current => new(current) { IdleCheck = () => { }, ProcessLauncher = info => officialOpened = info.FileName == launcher && info.Arguments == "" },
+                ConfirmResume = _ => true
+            };
             window.Show();
             await Until(() => Footer(window).Text.Contains("已连接工作目录"));
             Assert("Configured Bili client exposes a third launch action", Button(window, "启动B服").IsEnabled && Button(window, "检查并更新三服").IsEnabled);
-            Descendants<Expander>(window).Single().IsExpanded = true;
+            Locations(window).IsExpanded = true;
             window.UpdateLayout();
             biliField = Descendants<TextBox>(window).Single(t => t.Text == three.BiliDir);
             biliField.Text = "";
@@ -213,7 +226,7 @@ public static class Program
             catch (IOException e) when (e.Message.Contains("使用这些目录")) { unsavedRejected = true; }
             Assert("Unsaved Bili removal cannot launch the old client", unsavedRejected && requested == null && !Button(window, "取消任务").IsEnabled);
             biliField.Text = three.BiliDir;
-            Descendants<Expander>(window).Single().IsExpanded = false;
+            Locations(window).IsExpanded = false;
             Click(Button(window, "启动B服"));
             await Until(() => !Button(window, "取消任务").IsEnabled);
             Assert("Bili launch reports its own completion", requested == "launch-bili" && Footer(window).Text == "B服启动请求已提交");
@@ -237,7 +250,30 @@ public static class Program
                 }
             }
             finally { Marshal.FinalReleaseComObject(shell); }
-            var picker = Descendants<ComboBox>(window).Single();
+            var maintenance = Descendants<Expander>(window).Single(x => Equals(x.Header, "官方卸载"));
+            maintenance.IsExpanded = true;
+            window.UpdateLayout();
+            var clientPicker = Descendants<ComboBox>(window).Single(x => x.DisplayMemberPath == "Label");
+            clientPicker.SelectedIndex = 1; // legacy profile order: global, cn, bili
+            await window.ManageUninstall("begin");
+            Assert("Official uninstall pauses only the selected client and opens its launcher", officialOpened && !Button(window, "启动官服").IsEnabled && Button(window, "启动国际服").IsEnabled && Footer(window).Text.Contains("自动修复已暂停"));
+            Assert("Pending uninstall exposes restart and completion controls", Button(window, "重新打开官方启动器").IsEnabled && Button(window, "卸载已完成").IsEnabled && !Button(window, "取消任务").IsEnabled);
+            await window.ManageUninstall("complete");
+            Assert("Official completion keeps the target stopped while other clients remain available", Footer(window).Text.Contains("已停止管理") && !Button(window, "启动官服").IsEnabled && !Button(window, "卸载已完成").IsEnabled);
+            window.Close();
+            requested = null;
+            window = new MainWindow(root, "launch-cn")
+            {
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
+                OperationExecutor = (_, action, _, _) => { requested = action; return Task.CompletedTask; },
+                ConfirmResume = _ => true
+            };
+            window.Show();
+            await Until(() => Footer(window).Text.Contains("此客户端已暂停或停止管理"));
+            Assert("A stopped desktop game entry opens recovery instead of downloading", requested == null && window.IsVisible && !Button(window, "启动官服").IsEnabled && Descendants<Expander>(window).Single(x => Equals(x.Header, "官方卸载")).IsExpanded);
+            await window.ManageUninstall("resume");
+            Assert("Explicit resume re-enables the correct client without starting an update", requested == null && Button(window, "启动官服").IsEnabled && Footer(window).Text.Contains("已恢复管理"));
+            var picker = Descendants<ComboBox>(window).Single(x => x.DisplayMemberPath == "Name");
             Assert("Library lists every configured game under the new brand", picker.Items.Count == GameCatalog.All.Count && window.Title == "HoYo Shared · 米游资源管理器");
             picker.SelectedItem = GameCatalog.Get("honkai3");
             await Until(() => picker.IsEnabled);
@@ -247,6 +283,7 @@ public static class Program
             Assert("Returning to Genshin reloads the existing three-client workspace", Button(window, "启动B服").IsEnabled && Button(window, "检查并更新三服").IsEnabled);
             if (Environment.GetEnvironmentVariable("GENSHIN_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
+                Descendants<Expander>(window).Single(x => Equals(x.Header, "官方卸载")).IsExpanded = false;
                 Descendants<TextBox>(window).Single(t => t.IsReadOnly).Text = "已识别官服、国际服与 B服配置。共用静态资源，登录组件独立。";
                 window.UpdateLayout();
                 var visual = (FrameworkElement)window.Content;
@@ -257,6 +294,20 @@ public static class Program
                 using var image = File.Create(Path.GetFullPath(preview));
                 encoder.Save(image);
             }
+            window.Close();
+            string singleRoot = Path.Combine(root, "SingleWorkspace");
+            var single = Settings.Create(singleRoot, "starrail", [new("cn", Path.Combine(singleRoot, "CN"), launcher)]);
+            Json.Write(Path.Combine(single.DataDir, "settings.json"), single);
+            var singleService = new OfficialUninstall(single) { IdleCheck = () => { }, ProcessLauncher = _ => { } };
+            var pending = singleService.Begin("cn");
+            singleService.Complete("cn", pending.Management.Entries[0].Session);
+            window = new MainWindow(singleRoot) { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, ConfirmResume = _ => true };
+            window.Show();
+            await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            window.UpdateLayout();
+            Assert("Stopping every client leaves the workspace and recovery controls usable", !Button(window, "暂无管理客户端").IsEnabled && !Button(window, "启动官服").IsEnabled && Button(window, "取消卸载／恢复管理").IsEnabled);
+            await window.ManageUninstall("resume");
+            Assert("Last-client restore returns normal update controls", Button(window, "检查并更新客户端").IsEnabled && Button(window, "启动官服").IsEnabled);
             Console.WriteLine($"{passed} UI regression tests passed.");
         }
         finally

@@ -30,8 +30,8 @@ public static class Library
             if (!File.Exists(Path.Combine(entry.Root, "Data", "settings.json")))
                 continue;
             var other = Settings.Load(entry.Root);
-            var owned = other.ClientsInOrder.Select(x => x.Directory).Concat([other.SharedDir, other.DataDir, other.CacheDir, other.BackupDir]);
-            var requested = settings.ClientsInOrder.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]);
+            var owned = other.ConfiguredClients.Select(x => x.Directory).Concat([other.SharedDir, other.DataDir, other.CacheDir, other.BackupDir]);
+            var requested = settings.ConfiguredClients.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]);
             if (requested.Any(path => owned.Any(existing => Paths.Inside(path, existing) || Paths.Inside(existing, path))))
                 throw new IOException("目录已经由另一游戏工作区管理，请选择独立目录。");
         }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-preview.1
+
+- Add an official-launcher uninstall entry: persist a client repair pause before opening its validated launcher, then let the user confirm completion or restore management.
+- Retain pending/stopped states across restarts, directory rediscovery and desktop launches; reject stale-window updates and stale uninstall confirmations, including when every client has stopped.
+- Keep deletion in the official launcher. Preserve client files, junctions, pool and caches; disclose residual directories and leave unrelated clients managed.
+- Cover launcher failures, update locks, remaining-client repairs, real hardlink preservation and recovery UI using isolated fixtures without uninstalling real games.
+
 ## 0.4.0-preview.2
 
 - Use 官服 consistently in the interface, progress messages and documentation; derive client labels from the channel definition and refresh shortcut descriptions.

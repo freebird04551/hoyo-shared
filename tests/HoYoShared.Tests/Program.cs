@@ -316,6 +316,7 @@ try
         Test("Malformed SDK package is rejected before game mutation", () => Throws(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5)).Resolve(biliFiles with { Sdk = package }, _ => { }, default).GetAwaiter().GetResult()));
     }
     count += MultiGameTests.Run(root);
+    count += OfficialUninstallTests.Run(root);
     Console.WriteLine($"{count} tests passed.");
     return 0;
 }

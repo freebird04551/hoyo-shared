@@ -91,6 +91,10 @@ public static class Discovery
         if (gameId == null && explicitRoot != null && File.Exists(Path.Combine(explicitRoot, "Data", "settings.json")))
             gameId = Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId;
         var game = GameCatalog.Get(gameId ?? library.SelectedGame);
+        // An explicitly opened workspace must not be replaced with a fresh
+        // discovery suggestion when its durable repair pause is unreadable.
+        if (explicitRoot != null && Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId == game.Id)
+            _ = Settings.Load(explicitRoot);
         void Root(string? path)
         {
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(Path.Combine(path, "Data", "settings.json")))
@@ -234,7 +238,7 @@ public static class Discovery
         foreach (var candidate in candidates.ToArray())
             Root(Path.GetDirectoryName(candidate.Path));
         foreach (var profile in profiles)
-            foreach (var client in profile.ClientsInOrder)
+            foreach (var client in profile.ConfiguredClients)
                 Add(client.Info, client.Directory, "现有工作目录", client.Launcher);
         var config = profiles.FirstOrDefault();
         string work = config?.Root ?? "";
@@ -246,7 +250,7 @@ public static class Discovery
             while (Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())
                 work = proposed + "-" + number++;
         }
-        var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ClientsInOrder.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
+        var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ConfiguredClients.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
             ?? candidates.FirstOrDefault(c => c.Region == x.Id)?.Path ?? "");
         for (int i = 0; i < candidates.Count; i++)
         {
@@ -290,22 +294,22 @@ public static class Discovery
             string launcher = File.Exists(x.Launcher) ? x.Launcher : result.Candidates.FirstOrDefault(c => c.Region == x.Id && Paths.Equal(c.Path, path))?.Launcher ?? "";
             return x with { Directory = path, Launcher = launcher };
         }).ToList();
-        if (clients.Count == 0)
-            throw new IOException("请至少选择一个客户端。");
         Settings settings;
         string file = Path.Combine(work, "Data", "settings.json");
+        using var guard = File.Exists(file) ? Engine.Lock(Settings.Load(work)) : null;
         if (File.Exists(file))
         {
             var existing = Settings.Load(work);
             if (existing.GameId != game.Id)
                 throw new IOException("此工作目录属于另一款游戏。");
-            clients = clients.Select(x => !File.Exists(x.Launcher) && existing.ClientsInOrder.FirstOrDefault(old => old.Info.Id == x.Id && Paths.Equal(old.Directory, x.Directory)) is { } previous
+            clients = PreserveManagement(existing, clients);
+            clients = clients.Select(x => !File.Exists(x.Launcher) && existing.ConfiguredClients.FirstOrDefault(old => old.Info.Id == x.Id && Paths.Equal(old.Directory, x.Directory)) is { } previous
                 ? x with { Launcher = previous.Launcher } : x).ToList();
-            bool changed = !existing.ClientsInOrder.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
+            bool changed = !existing.ConfiguredClients.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
                 .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
             if (changed && (File.Exists(new WorkspaceLayout(existing).TransactionFile) || File.Exists(Path.Combine(existing.DataDir, "auto-transaction.json"))))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
-            foreach (var old in existing.ClientsInOrder)
+            foreach (var old in existing.ConfiguredClients)
                 if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
                     throw new IOException("已有客户端路径与配置不一致，请先完成目录迁移。");
             settings = existing with { Clients = clients };
@@ -323,13 +327,15 @@ public static class Discovery
         }
         else
         {
+            if (clients.Count == 0)
+                throw new IOException("请至少选择一个客户端。");
             if (!clients.Any(x => IsChannel(x.Directory, game.Client(x.Id))))
                 throw new IOException("至少需要一服完整安装的游戏。");
             settings = Settings.Create(work, game.Id, clients);
         }
         settings.Validate();
         Library.ValidateOwnership(settings);
-        foreach (var client in clients)
+        foreach (var client in clients.Where(x => !settings.Management.IsDisabled(x.Id)))
             if (Directory.Exists(client.Directory) && Directory.EnumerateFileSystemEntries(client.Directory).Any()
                 && !IsChannel(client.Directory, game.Client(client.Id), true))
                 throw new IOException("所选目录与游戏或渠道不匹配：" + client.Id);
@@ -343,5 +349,21 @@ public static class Discovery
         Json.Write(file, settings);
         Library.Remember(settings);
         return settings;
+    }
+
+    internal static List<ClientPath> PreserveManagement(Settings existing, List<ClientPath> selected)
+    {
+        var clients = selected.ToList();
+        foreach (var old in existing.ConfiguredClients.Where(x => existing.Management.IsDisabled(x.Info.Id)))
+        {
+            if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next)
+            {
+                if (!Paths.Equal(next.Directory, old.Directory))
+                    throw new IOException("此客户端已暂停或停止管理，请先在“官方卸载”中恢复管理再修改路径。");
+            }
+            else
+                clients.Add(new(old.Info.Id, old.Directory, old.Launcher));
+        }
+        return clients;
     }
 }
