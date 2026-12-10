@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0-preview.10
+
+- Open directory settings expanded on startup and game changes, and preserve their expansion state after saving.
+
 ## 0.6.0-preview.9
 
 - Remove the in-window title banner, retain the native Windows title bar and reduce the default window to 640×480 device-independent pixels.

@@ -213,7 +213,7 @@ public sealed class MainWindow : Window
                     ? config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? ""
                     : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
             work.Text = detected.WorkRoot;
-            locations.IsExpanded = config == null || suggestNewClients;
+            locations.IsExpanded = true;
             summary.Text = game.Name + (config != null ? " · 已配置" : " · 请确认游戏目录");
             sources.Text = versions;
             if (detected.Notes.Count > 0)
@@ -237,7 +237,6 @@ public sealed class MainWindow : Window
             foreach (var pair in clientPaths)
                 pair.Value.Text = config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
             work.Text = config.Root;
-            locations.IsExpanded = false;
             summary.Text = game.Name + " · 已配置";
             status.Text = "已保存";
             Append("目录已保存。");
