@@ -156,7 +156,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 await file.FlushAsync(ct);
                 file.Flush(true);
             }
-            if (Hashes.Digest(temp) != entry.Md5)
+            if (Hashes.Digest(temp, ct) != entry.Md5)
                 throw new InvalidDataException("重建文件校验失败：" + entry.Name);
             File.Move(temp, target, true);
         }
@@ -402,15 +402,31 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         foreach (string id in metadata.Keys.ToArray())
             metadata[id] = await sdkCache.Resolve(metadata[id], Log, ct);
         string version = metadata.Values.Select(x => x.Version).Distinct().Count() == 1 ? metadata["cn"].Version : "mixed";
-        var hashes = new Hashes(c.DataDir, layout.HashCacheName);
+        var verification = new VerificationProgress(Log);
+        using var hashes = new Hashes(c.DataDir, layout.HashCacheName, ct, verification.Read);
         Pool();
         bool Valid(ClientInstall client)
         {
             var manifest = metadata[client.Info.Id];
-            foreach (var e in manifest.Files)
-            { ct.ThrowIfCancellationRequested(); if (!hashes.Matches(Paths.Safe(client.Directory, e.Name), e)) return false; }
-            return Paths.Version(client.Directory) == manifest.Version && Paths.ConfigValue(client.Directory, "channel") == client.Info.Channel
-                && (manifest.Sdk == null || Paths.ConfigValue(client.Directory, "sdk_version") == manifest.Sdk.Version);
+            var files = manifest.Files.ToList();
+            verification.Start("核对" + client.Info.Name, files);
+            try
+            {
+                foreach (var e in files)
+                {
+                    verification.Begin(e);
+                    bool matches = hashes.Matches(Paths.Safe(client.Directory, e.Name), e);
+                    verification.Complete();
+                    if (!matches)
+                    {
+                        Log($"{client.Info.Name}需要补齐或修复：{e.Name}");
+                        return false;
+                    }
+                }
+                return Paths.Version(client.Directory) == manifest.Version && Paths.ConfigValue(client.Directory, "channel") == client.Info.Channel
+                    && (manifest.Sdk == null || Paths.ConfigValue(client.Directory, "sdk_version") == manifest.Sdk.Version);
+            }
+            finally { verification.End(); }
         }
         Log("核对本地资源与官方清单…");
         var readiness = c.ClientsInOrder.ToDictionary(client => client.Info.Id, Valid);
@@ -428,9 +444,18 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 var latest = metadata[client.Info.Id];
                 var tracked = (Json.Read<Manifest>(MetaPath(client.Info.Id))?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                foreach (var e in latest.Files)
-                    if (!hashes.Matches(Paths.Safe(client.Directory, e.Name), e) || !c.Game.CanShare(e))
-                        need = checked(need + e.Size);
+                verification.Start("核对暂存空间 · " + client.Info.Name, latest.Files.ToList());
+                try
+                {
+                    foreach (var e in latest.Files)
+                    {
+                        verification.Begin(e);
+                        if (!hashes.Matches(Paths.Safe(client.Directory, e.Name), e) || !c.Game.CanShare(e))
+                            need = checked(need + e.Size);
+                        verification.Complete();
+                    }
+                }
+                finally { verification.End(); }
                 foreach (var file in Paths.Files(client.Directory))
                     if (!tracked.Contains(Path.GetRelativePath(client.Directory, file).Replace('\\', '/')))
                         need = checked(need + new FileInfo(file).Length);
@@ -556,7 +581,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         using var guard = Lock(c);
         ClientManagement.EnsureCurrent(c);
-        var hashes = new Hashes(c.DataDir, layout.HashCacheName);
+        var verification = new VerificationProgress(Log);
+        using var hashes = new Hashes(c.DataDir, layout.HashCacheName, ct, verification.Read);
         List<object> results = [];
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
         {
@@ -571,19 +597,23 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 });
                 continue;
             }
-            int ok = 0, processed = 0;
+            int ok = 0;
             List<string> failed = [];
             var files = meta.Files.ToList();
-            foreach (var e in files)
+            verification.Start((full ? "完整校验" : "本地检查") + client.Info.Name, files);
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                if (hashes.Matches(Paths.Safe(client.Directory, e.Name), e, full))
-                    ok++;
-                else
-                    failed.Add(e.Name);
-                if (++processed % 200 == 0)
-                    Log($"校验 {client.Info.Id}：{processed}/{files.Count}");
+                foreach (var e in files)
+                {
+                    verification.Begin(e);
+                    if (hashes.Matches(Paths.Safe(client.Directory, e.Name), e, full))
+                        ok++;
+                    else
+                        failed.Add(e.Name);
+                    verification.Complete();
+                }
             }
+            finally { verification.End(); }
             results.Add(new
             {
                 region = client.Info.Id,

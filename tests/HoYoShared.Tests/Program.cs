@@ -210,7 +210,7 @@ try
         Test("Missing files do not flood verification progress", () =>
         {
             var result = System.Text.Json.JsonSerializer.SerializeToElement(checker.Check(), Json.Options);
-            Assert(progressMessages.Count == 1 && progressMessages[0].Contains("200/250") && result.GetProperty("clients")[0].GetProperty("failed_files").GetArrayLength() == 250);
+            Assert(progressMessages.Count <= 3 && progressMessages[0].Contains("0/250") && progressMessages[^1].Contains("250/250") && result.GetProperty("clients")[0].GetProperty("failed_files").GetArrayLength() == 250);
         });
     }
     var broken = cnFiles with
@@ -317,6 +317,7 @@ try
     }
     count += MultiGameTests.Run(root);
     count += OfficialUninstallTests.Run(root);
+    count += VerificationTests.Run(root);
     Console.WriteLine($"{count} tests passed.");
     return 0;
 }

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -186,24 +188,51 @@ public static class Paths
     public static bool Static(Entry e) => GameCatalog.Get("genshin").CanShare(e);
 }
 
-public sealed class Hashes
+public sealed class Hashes : IDisposable
 {
     public static bool IsDigest(string value) => value.Length == 32 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     readonly string path; readonly Dictionary<string, string> values; readonly Dictionary<string, string> legacy;
-    public Hashes(string data, string cacheName = "csharp-hash-cache.json")
+    readonly CancellationToken token;
+    readonly Action<Entry, long>? progress;
+    readonly Stopwatch checkpoint = Stopwatch.StartNew();
+    int unsaved;
+    public Hashes(string data, string cacheName = "csharp-hash-cache.json", CancellationToken token = default, Action<Entry, long>? progress = null)
     {
+        this.token = token;
+        this.progress = progress;
         path = Path.Combine(data, cacheName);
         values = Json.Read<Dictionary<string, string>>(path) ?? [];
         legacy = Json.Read<Dictionary<string, string>>(Path.Combine(data, "hash-cache.json")) ?? [];
     }
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
-    public static string Digest(string path)
+    public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null)
     {
-        using var f = File.OpenRead(path);
-        return Convert.ToHexStringLower(MD5.HashData(f));
+        token.ThrowIfCancellationRequested();
+        using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+        try
+        {
+            long read = 0;
+            progress?.Invoke(0);
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int count = f.Read(buffer, 0, buffer.Length);
+                if (count == 0)
+                    break;
+                hash.AppendData(buffer, 0, count);
+                read += count;
+                progress?.Invoke(read);
+            }
+            token.ThrowIfCancellationRequested();
+            return Convert.ToHexStringLower(hash.GetHashAndReset());
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
     public bool Matches(string p, Entry e, bool force = false)
     {
+        token.ThrowIfCancellationRequested();
         if (!File.Exists(p))
             return false;
         var before = Native.Stat(p);
@@ -213,14 +242,28 @@ public sealed class Hashes
             return cached == e.Md5;
         if (!force && legacy.TryGetValue(before.LegacyKey, out var imported))
         {
-            values[before.Fingerprint] = imported;
+            Remember(before.Fingerprint, imported);
             return imported == e.Md5;
         }
-        string digest = Digest(p);
+        string digest = Digest(p, token, progress == null ? null : read => progress(e, read));
         if (Native.Stat(p).Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);
-        values[before.Fingerprint] = digest;
+        Remember(before.Fingerprint, digest);
         return digest == e.Md5;
     }
-    public void Save() => Json.Write(path, values);
+    void Remember(string key, string digest)
+    {
+        values[key] = digest;
+        if (++unsaved >= 64 || checkpoint.Elapsed >= TimeSpan.FromSeconds(5))
+            Save();
+    }
+    public void Save()
+    {
+        if (unsaved == 0)
+            return;
+        Json.Write(path, values);
+        unsaved = 0;
+        checkpoint.Restart();
+    }
+    public void Dispose() => Save();
 }

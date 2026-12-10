@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0-preview.2
+
+- Show per-client file counts, checked capacity and percentage during readiness checks and staging-space scans, including within a single large file.
+- Hash files in pooled sequential buffers and honor cancellation between reads; apply the same progress to local/full verification.
+- Checkpoint completed hash results during long scans and save them on cancellation or failure, so the next run can reuse verified files without trusting a partial hash.
+
 ## 0.5.0-preview.1
 
 - Add an official-launcher uninstall entry: persist a client repair pause before opening its validated launcher, then let the user confirm completion or restore management.
