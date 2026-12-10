@@ -386,7 +386,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")) || (Json.Read<JsonElement?>(Path.Combine(c.DataDir, "state.json")) is { } legacy && legacy.TryGetProperty("reason", out var reason) && reason.GetString() == "committing"))
             throw new IOException("旧版管理器有未完成的更新，请先使用旧版恢复后再接管。");
         Recover();
-        Log($"获取{c.ScopeName}官方正式版本及国服下载清单…");
+        Log($"获取{c.ScopeName}官方正式版本及官服下载清单…");
         var metadata = await ReadManifests();
         if (layout.Legacy && metadata.Values.Select(m => m.Version).Distinct().Count() != 1)
             throw new IOException("各服正式版本尚未同步，已保留当前客户端，稍后重试。");
@@ -646,7 +646,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         ct.ThrowIfCancellationRequested();
         var client = c.ClientsInOrder.SingleOrDefault(x => x.Info.Id == region) ?? throw new ArgumentException("该客户端尚未配置。", nameof(region));
         string root = client.Directory;
-        string name = region == "cn" ? "国服" : client.Info.Name;
+        string name = client.Info.Name;
         Log($"资源已就绪，正在启动{name}；如有 Windows 权限提示，请确认。");
         ProcessLauncher(new ProcessStartInfo(Path.Combine(root, client.Info.Executable)) { WorkingDirectory = root, UseShellExecute = true });
         // Once ShellExecute returns the request has been submitted. This is not

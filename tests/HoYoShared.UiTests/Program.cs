@@ -118,9 +118,9 @@ public static class Program
                     report("两服已就绪：测试版本，共用资源检查完成。");
                     if (mode == "launch")
                     {
-                        report("资源已就绪，正在启动国服；如有 Windows 权限提示，请确认。");
+                        report("资源已就绪，正在启动官服；如有 Windows 权限提示，请确认。");
                         await gate.Task.WaitAsync(token);
-                        report("国服启动请求已提交。");
+                        report("官服启动请求已提交。");
                     }
                     else if (mode == "cancel")
                         await Task.Delay(Timeout.Infinite, token);
@@ -140,14 +140,14 @@ public static class Program
             Assert("Unsaved Bili addition cannot update the old client profile", unsavedRejected && lateProgress == null && !Button(window, "取消任务").IsEnabled);
             biliField.Text = "";
             locations.IsExpanded = false;
-            Click(Button(window, "启动国服"));
+            Click(Button(window, "启动官服"));
             await Until(() => lateProgress != null);
             await Task.Delay(80);
-            Assert("Pending OS launch is labelled explicitly", Footer(window).Text.Contains("正在启动国服"));
+            Assert("Pending OS launch is labelled explicitly", Footer(window).Text.Contains("正在启动官服"));
             Assert("Launch remains busy until request returns", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新两服").IsEnabled);
             gate.SetResult();
             await Until(() => !Button(window, "取消任务").IsEnabled);
-            Assert("Launch completion clears busy state", Footer(window).Text.Contains("国服启动请求已提交") && Button(window, "启动国服").IsEnabled);
+            Assert("Launch completion clears busy state", Footer(window).Text.Contains("官服启动请求已提交") && Button(window, "启动官服").IsEnabled);
             string completed = Footer(window).Text;
             lateProgress!("过期的进度消息");
             await Task.Delay(80);

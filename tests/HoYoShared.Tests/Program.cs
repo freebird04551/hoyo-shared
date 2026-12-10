@@ -166,14 +166,14 @@ try
     {
         ProcessLauncher = info =>
         {
-            Assert(launchMessages.Last().Contains("正在启动国服"));
+            Assert(launchMessages.Last().Contains("正在启动官服"));
             Assert(info.FileName == Path.Combine(setup.CnDir, "YuanShen.exe") && info.WorkingDirectory == setup.CnDir && info.UseShellExecute);
             requested = true;
         }
     })
     {
         Test("Launch stage is reported before calling Windows", () => { launcher.StartGame("cn"); Assert(requested); });
-        Test("Submitted request is distinguished from game readiness", () => Assert(launchMessages.Last() == "国服启动请求已提交。"));
+        Test("Submitted request is distinguished from game readiness", () => Assert(launchMessages.Last() == "官服启动请求已提交。"));
     }
     launchMessages.Clear();
     using (var launcher = new Engine(setup, launchMessages.Add)

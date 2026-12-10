@@ -37,6 +37,7 @@ internal static class DesktopShortcuts
                     link.TargetPath = installed;
                     link.Arguments = "--root \"" + config.Root + "\" --game " + config.GameId + " launch-" + region;
                     link.WorkingDirectory = Path.GetDirectoryName(installed);
+                    link.Description = "HoYo Shared：" + client.Info.Name + "，启动前自动检查更新";
                     string icon = region == "bili" && File.Exists(client.Launcher)
                         ? client.Launcher : Path.Combine(client.Directory, client.Info.Executable);
                     link.IconLocation = icon + ",0";

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0-preview.2
+
+- Use 官服 consistently in the interface, progress messages and documentation; derive client labels from the channel definition and refresh shortcut descriptions.
+
 ## 0.4.0-preview.1
 
 - Rename the application and projects to HoYo Shared and add a multi-game library.

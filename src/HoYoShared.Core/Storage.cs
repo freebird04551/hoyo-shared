@@ -84,7 +84,7 @@ public sealed record Settings
         if (volumes.Any(x => x.Serial != volumes[0].Serial || x.Format != "NTFS"))
             throw new IOException("各服及管理目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
         if (ResourceDownloadSource != "cn")
-            throw new IOException("此版本仅支持国服优先下载。");
+            throw new IOException("此版本仅支持官服优先下载。");
         if (Languages.Length == 0 || Languages.Any(x => !new[] { "zh-cn", "en-us", "ja-jp", "ko-kr" }.Contains(x)))
             throw new IOException("语音分类无效。");
     }

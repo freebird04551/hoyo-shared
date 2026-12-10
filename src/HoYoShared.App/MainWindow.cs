@@ -107,7 +107,7 @@ public sealed class MainWindow : Window
         setupFields.Children.Add(setup);
         setup.Children.Add(Button("重新识别", () => Detect(true)));
         setup.Children.Add(Button("使用这些目录", Use));
-        var help = new TextBlock { Text = "工作目录保存 Shared、Cache、Data、Backups 和 Manager；游戏可留在原位置。共享内容优先从国服下载，仅国际服独有内容使用国际服下载源。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
+        var help = new TextBlock { Text = "工作目录保存 Shared、Cache、Data、Backups 和 Manager；游戏可留在原位置。共享内容优先从官服下载，仅国际服独有内容使用国际服下载源。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
         setupFields.Children.Add(help);
         var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
         body.Children.Add(launchActions);
@@ -193,9 +193,9 @@ public sealed class MainWindow : Window
         {
             var text = new TextBox { ToolTip = "留空则不管理此渠道；不同客户端使用独立目录。" };
             clientPaths.Add(client.Id, text);
-            AddField(fields, (client.Id == "cn" ? "国服" : client.Name) + "客户端", text);
+            AddField(fields, client.Name + "客户端", text);
             string id = client.Id;
-            var button = Button("启动" + (id == "cn" ? "国服" : client.Name), () => Operate("launch-" + id), true);
+            var button = Button("启动" + client.Name, () => Operate("launch-" + id), true);
             launchButtons.Add(id, button);
             launchActions.Children.Add(button);
         }
@@ -224,7 +224,7 @@ public sealed class MainWindow : Window
                 Append("已读取现有配置。" + string.Join("，", config.ClientsInOrder.Select(x => $"{x.Info.Name} {Paths.Version(x.Directory)}")) + "。识别过程未修改游戏。");
             else
                 Append("仅管理填写了目录的渠道；保存配置不会迁移游戏，资源处理在检查更新时执行。");
-            status.Text = config != null ? "已连接工作目录 · 国服优先下载" : "等待确认目录";
+            status.Text = config != null ? "已连接工作目录 · 官服优先下载" : "等待确认目录";
         }
         finally { SetBusy(false); }
     }
@@ -237,7 +237,7 @@ public sealed class MainWindow : Window
         work.Text = config.Root;
         locations.IsExpanded = false;
         summary.Text = game.Name + " · 配置已就绪";
-        status.Text = "已连接工作目录 · 国服优先下载";
+        status.Text = "已连接工作目录 · 官服优先下载";
         Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");
         SetBusy(false);
         return Task.CompletedTask;
@@ -303,7 +303,7 @@ public sealed class MainWindow : Window
             var token = cancellation.Token;
             await Task.Run(() => OperationExecutor(selected, action, Progress, token));
             status.Text = action.StartsWith("launch-", StringComparison.Ordinal)
-                ? (action == "launch-cn" ? "国服" : game.Client(action["launch-".Length..]).Name) + "启动请求已提交"
+                ? game.Client(action["launch-".Length..]).Name + "启动请求已提交"
                 : action switch
                 {
                     "update" => $"检查完成 · {scope}资源已就绪",
