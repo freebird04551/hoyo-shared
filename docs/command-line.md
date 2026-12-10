@@ -1,6 +1,6 @@
 # 命令行
 
-游戏标识：genshin、starrail、zzz、honkai3、petitplanet。可省略 --game，通过管理目录的配置判断游戏；显式指定时必须与配置匹配。
+游戏标识：genshin、starrail、zzz、honkai3、petitplanet。可省略 --game，通过工作目录的配置判断游戏；显式指定时必须与配置匹配。
 
 ~~~powershell
 HoYoShared.exe --game starrail --detect --output detection.json

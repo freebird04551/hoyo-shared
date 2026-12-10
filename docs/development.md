@@ -11,6 +11,6 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 测试使用隔离目录、真实 NTFS 硬链接和模拟网络，覆盖共享策略、游戏隔离、分类资源、渠道组件、事务恢复、网络停滞、取消、复制／清理中断、目录配置变动和界面消息压力。测试不会操作用户真实游戏；离线测试不能代替各游戏各渠道的实际更新验证。
 
-程序结构见 [架构说明](architecture.md)。界面显示用户摘要，命令行保留详细 JSON；错误堆栈保存在管理目录 Data/logs/hoyo-last-error.log，不在用户界面展示。
+程序结构见 [架构说明](architecture.md)。界面显示用户摘要，命令行保留详细 JSON；错误堆栈保存在工作目录 Data/logs/hoyo-last-error.log，不在用户界面展示。
 
 测试项目可通过 GENSHIN_SHARED_PREVIEW 环境变量保存界面截图；生产程序不包含截图演示入口。

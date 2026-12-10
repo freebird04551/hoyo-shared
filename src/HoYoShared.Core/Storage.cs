@@ -49,10 +49,10 @@ public sealed record Settings
         : [];
     public static Settings Load(string root)
     {
-        var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此管理目录尚未设置，请先选择游戏目录并保存。");
+        var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此工作目录尚未设置，请先选择游戏目录并保存。");
         c.Validate();
         if (!Paths.Equal(c.DataDir, Path.Combine(root, "Data")))
-            throw new IOException("保存的目录设置与当前管理目录不一致，请确认所选目录。");
+            throw new IOException("保存的目录设置与当前工作目录不一致，请确认所选目录。");
         string legacy = Path.Combine(c.DataDir, "client-management.json");
         if (File.Exists(legacy))
         {
@@ -94,7 +94,7 @@ public sealed record Settings
                     throw new IOException("游戏目录与共享资源、缓存、备份目录不能重叠。");
         var volumes = leaves.Select(Native.Volume).ToArray();
         if (volumes.Any(x => x.Serial != volumes[0].Serial || x.Format != "NTFS"))
-            throw new IOException("各服及管理目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
+            throw new IOException("各服及工作目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
         if (ResourceDownloadSource != "cn")
             throw new IOException("此版本仅支持官服优先下载。");
         if (Languages.Length == 0 || Languages.Any(x => !new[] { "zh-cn", "en-us", "ja-jp", "ko-kr" }.Contains(x)))

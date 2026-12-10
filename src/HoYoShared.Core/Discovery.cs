@@ -268,7 +268,7 @@ public static class Discovery
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
             foreach (var old in existing.ClientsInOrder)
                 if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
-                    throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的管理目录。");
+                    throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的工作目录。");
             settings = existing with { Clients = clients };
             // Keep the directory fields used by existing Genshin workspaces.
             if (existing.LayoutVersion < 3)
@@ -299,7 +299,7 @@ public static class Discovery
         if (!File.Exists(file))
             foreach (string directory in management)
                 if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
-                    throw new IOException("所选管理目录已包含其他文件，请选择空文件夹或此前使用的管理目录。");
+                    throw new IOException("所选工作目录已包含其他文件，请选择空文件夹或此前使用的工作目录。");
         foreach (string directory in management)
             Directory.CreateDirectory(directory);
         Json.Write(file, settings);

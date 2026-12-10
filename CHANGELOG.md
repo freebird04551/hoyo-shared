@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0-preview.5
+
+- Use “工作目录” consistently in the desktop setup, status and error messages, README and related documentation; preserve all existing paths and per-game layouts.
+
 ## 0.6.0-preview.4
 
 - Default new management directories to `<volume>:\HoYoShared\Games\<Game>` and use the same collision-aware suggestion for discovery and manual folder selection.
