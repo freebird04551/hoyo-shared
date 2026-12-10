@@ -38,7 +38,7 @@ public sealed class MainWindow : Window
         game = GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id);
         Title = "HoYo Shared · 米游资源管理器";
         var workArea = SystemParameters.WorkArea;
-        Width = Math.Min(640, Math.Max(1, workArea.Width - 32));
+        Width = Math.Min(610, Math.Max(1, workArea.Width - 32));
         Height = Math.Min(480, Math.Max(1, workArea.Height - 32));
         MinWidth = Math.Min(560, Width);
         MinHeight = Math.Min(360, Height);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0-preview.14
+
+- Reduce the default width from 640 to 610 device-independent pixels based on the measured operation-button row, removing excess right-hand space while keeping the standard six buttons on one line.
+
 ## 0.6.0-preview.13
 
 - Open the first game tab on normal startup instead of restoring the library's selected game; preserve explicit game/workspace arguments.
