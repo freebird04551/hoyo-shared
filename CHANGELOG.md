@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-beta.3
+
+- Use a compact default window that fits the available desktop area; allow smaller sizes while keeping standard title-bar controls and resizing.
+- Support dragging the header and double-clicking it to maximize or restore; collapse existing installation paths until needed.
+- Remove implementation-language and prerelease-version labels from the window and README introduction.
+
 ## 0.2.0-beta.2
 
 - Show the current operation stage in the footer, including the wait for Windows to submit a game launch after resource verification finishes.

@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using GenshinShared.Core;
@@ -77,6 +78,7 @@ public sealed class MainWindow : Window
 {
     readonly TextBox work = new(), cn = new(), global = new(), log = new(); readonly TextBlock summary = new(), status = new(), sources = new();
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
+    readonly Expander locations = new() { Header = "安装位置与工作目录", IsExpanded = true };
     readonly string? explicitRoot, launch, preview; readonly bool smoke; DiscoveryResult? detected; Settings? config; CancellationTokenSource? cancellation;
     internal Func<Settings, string, Action<string>, CancellationToken, Task> OperationExecutor { get; init; } = ExecuteOperation;
     public MainWindow(string? root, string? autoLaunch, string? render, bool smokeTest, bool demo)
@@ -86,11 +88,16 @@ public sealed class MainWindow : Window
         preview = render;
         smoke = smokeTest;
         Title = "Genshin Shared · 原神双服资源管理器";
-        Width = 1100;
-        Height = 850;
-        MinWidth = 900;
-        MinHeight = 750;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        var workArea = SystemParameters.WorkArea;
+        Width = Math.Min(840, Math.Max(1, workArea.Width - 32));
+        Height = Math.Min(540, Math.Max(1, workArea.Height - 32));
+        MinWidth = Math.Min(640, Width);
+        MinHeight = Math.Min(420, Height);
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = workArea.Left + (workArea.Width - Width) / 2;
+        Top = workArea.Top + (workArea.Height - Height) / 2;
+        WindowStyle = WindowStyle.SingleBorderWindow;
+        ResizeMode = ResizeMode.CanResize;
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 14;
         Background = Brush("#F3F5F9");
@@ -102,33 +109,48 @@ public sealed class MainWindow : Window
             ShowActivated = false;
             ShowInTaskbar = false;
         }
-        var all = new DockPanel();
+        var all = new DockPanel { Background = Background };
         Content = all;
-        var header = new Border { Background = Brush("#152A45"), Padding = new Thickness(32, 24, 32, 24) };
+        var header = new Border { Background = Brush("#152A45"), Padding = new Thickness(20, 14, 20, 14), ToolTip = "按住顶部可拖动窗口，双击可最大化或还原" };
+        header.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount == 2)
+            {
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+                e.Handled = true;
+            }
+            else if (e.LeftButton == MouseButtonState.Pressed)
+            {
+                DragMove();
+                e.Handled = true;
+            }
+        };
         DockPanel.SetDock(header, Dock.Top);
         all.Children.Add(header);
         var hp = new StackPanel();
         header.Child = hp;
-        hp.Children.Add(new TextBlock { Text = "GENSHIN  SHARED", FontSize = 29, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
-        hp.Children.Add(new TextBlock { Text = "原神双服资源管理器  /  C# 版 0.2.0 beta 2", Foreground = Brush("#BDD0E7"), Margin = new Thickness(0, 6, 0, 0) });
-        var footer = new Border { Padding = new Thickness(28, 12, 28, 12), Background = Brushes.White };
+        hp.Children.Add(new TextBlock { Text = "GENSHIN  SHARED", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+        hp.Children.Add(new TextBlock { Text = "原神双服资源管理器", Foreground = Brush("#BDD0E7"), Margin = new Thickness(0, 4, 0, 0) });
+        var footer = new Border { Padding = new Thickness(18, 8, 18, 8), Background = Brushes.White };
         DockPanel.SetDock(footer, Dock.Bottom);
         all.Children.Add(footer);
         footer.Child = status;
+        status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.Text = "正在自动识别安装位置…";
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         all.Children.Add(scroll);
-        var body = new StackPanel { Margin = new Thickness(28, 20, 28, 20) };
+        var body = new StackPanel { Margin = new Thickness(16, 12, 16, 12) };
         scroll.Content = body;
-        summary.FontSize = 19;
+        summary.FontSize = 17;
         summary.FontWeight = FontWeights.SemiBold;
-        summary.Margin = new Thickness(0, 0, 0, 12);
+        summary.Margin = new Thickness(0, 0, 0, 10);
         body.Children.Add(summary);
         var box = Card();
         body.Children.Add(box);
         var fields = new StackPanel();
-        box.Child = fields;
-        fields.Children.Add(new TextBlock { Text = "安装位置与工作目录", FontWeight = FontWeights.Bold, FontSize = 16, Margin = new Thickness(0, 0, 0, 12) });
+        box.Child = locations;
+        locations.Content = fields;
+        fields.Margin = new Thickness(0, 10, 0, 0);
         AddField(fields, "国服客户端", cn);
         AddField(fields, "国际服客户端", global);
         AddField(fields, "工作目录", work);
@@ -143,7 +165,7 @@ public sealed class MainWindow : Window
         setup.Children.Add(Button("使用这些目录", Use));
         var help = new TextBlock { Text = "工作目录保存 Shared、Cache、Data、Backups 和 Manager；游戏可留在原位置。共享内容优先从国服下载，仅国际服独有内容使用国际服下载源。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
         fields.Children.Add(help);
-        var actions = new WrapPanel { Margin = new Thickness(0, 16, 0, 10) };
+        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
         body.Children.Add(actions);
         actions.Children.Add(Button("启动国服", () => Operate("launch-cn"), true));
         actions.Children.Add(Button("启动国际服", () => Operate("launch-global"), true));
@@ -153,8 +175,8 @@ public sealed class MainWindow : Window
         actions.Children.Add(Button("实际磁盘占用", () => Operate("usage")));
         actions.Children.Add(Button("清理下载缓存", () => Operate("clear-cache")));
         actions.Children.Add(Button("创建桌面快捷方式", Shortcuts));
-        cancel.Margin = new Thickness(0, 0, 8, 8);
-        cancel.Padding = new Thickness(14, 9, 14, 9);
+        cancel.Margin = new Thickness(0, 0, 6, 6);
+        cancel.Padding = new Thickness(11, 7, 11, 7);
         cancel.Click += (_, _) => cancellation?.Cancel();
         actions.Children.Add(cancel);
         var lb = Card();
@@ -164,7 +186,7 @@ public sealed class MainWindow : Window
         log.TextWrapping = TextWrapping.Wrap;
         log.FontFamily = new FontFamily("Consolas, Microsoft YaHei UI");
         log.FontSize = 12;
-        log.Height = 190;
+        log.Height = 130;
         log.BorderThickness = new Thickness(0);
         log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         lb.Child = log;
@@ -176,6 +198,7 @@ public sealed class MainWindow : Window
                 global.Text = @"D:\Games\Genshin\Global";
                 work.Text = @"D:\Games\Genshin";
                 summary.Text = "已找到现有共享配置";
+                locations.IsExpanded = false;
                 sources.Text = "国服 · 官方启动器安装记录；国际服 · 官方启动器安装记录";
                 status.Text = "已连接工作目录 · 国服优先下载";
                 Append("自动识别完成。使用同一分区的共享资源池，保留两服独立的程序和运行数据。");
@@ -202,10 +225,10 @@ public sealed class MainWindow : Window
         Closing += (_, e) => { if (cancellation != null) { cancellation.Cancel(); e.Cancel = true; status.Text = "正在停止任务，请等待当前文件处理完成后关闭。"; } };
     }
     static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
-    static Border Card() => new() { Background = Brushes.White, CornerRadius = new CornerRadius(10), Padding = new Thickness(20), BorderBrush = Brush("#E1E7EE"), BorderThickness = new Thickness(1) };
+    static Border Card() => new() { Background = Brushes.White, CornerRadius = new CornerRadius(10), Padding = new Thickness(14), BorderBrush = Brush("#E1E7EE"), BorderThickness = new Thickness(1) };
     Button Button(string text, Func<Task> action, bool primary = false)
     {
-        var b = new Button { Content = text, Padding = new Thickness(14, 9, 14, 9), Margin = new Thickness(0, 0, 8, 8), Background = primary ? Brush("#186D81") : Brushes.White, Foreground = primary ? Brushes.White : Brush("#243A52"), BorderBrush = Brush("#CAD5E2"), Cursor = System.Windows.Input.Cursors.Hand };
+        var b = new Button { Content = text, Padding = new Thickness(11, 7, 11, 7), Margin = new Thickness(0, 0, 6, 6), Background = primary ? Brush("#186D81") : Brushes.White, Foreground = primary ? Brushes.White : Brush("#243A52"), BorderBrush = Brush("#CAD5E2"), Cursor = Cursors.Hand };
         b.Click += async (_, _) => { try { await action(); } catch (Exception e) { Error(e); } };
         controls.Add(b);
         return b;
@@ -214,7 +237,7 @@ public sealed class MainWindow : Window
     {
         var row = new DockPanel { Margin = new Thickness(0, 0, 0, 9) };
         panel.Children.Add(row);
-        var label = new TextBlock { Text = title, Width = 120, VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock { Text = title, Width = 100, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(label, Dock.Left);
         row.Children.Add(label);
         var browse = Button("选择", () => { var d = new OpenFolderDialog { Title = "选择" + title }; if (Directory.Exists(text.Text)) d.InitialDirectory = text.Text; if (d.ShowDialog(this) == true) text.Text = d.FolderName; return Task.CompletedTask; });
@@ -235,6 +258,7 @@ public sealed class MainWindow : Window
         global.Text = detected.GlobalDir;
         work.Text = detected.WorkRoot;
         config = detected.ExistingProfile ? Settings.Load(detected.WorkRoot) : null;
+        locations.IsExpanded = config == null;
         summary.Text = config != null ? "已找到现有共享配置" : "已识别安装位置，请确认目录";
         sources.Text = string.Join("；", detected.Candidates.Select(x => $"{(x.Region == "cn" ? "国服" : "国际服")} {x.Version} · {x.Source}"));
         if (detected.Notes.Count > 0)
@@ -248,6 +272,7 @@ public sealed class MainWindow : Window
     Task Use()
     {
         config = Discovery.Use(detected ?? new("", "", "", false, [], []), work.Text, global.Text, cn.Text);
+        locations.IsExpanded = false;
         summary.Text = "配置已就绪";
         status.Text = "已连接工作目录 · 国服优先下载";
         Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");

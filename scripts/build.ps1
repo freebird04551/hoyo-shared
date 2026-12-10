@@ -15,9 +15,9 @@ try {
     Copy-Item -LiteralPath dist/GenshinShared.exe,README.md,LICENSE,THIRD_PARTY_NOTICES.md -Destination $packageDir -Force
     Copy-Item -LiteralPath licenses -Destination $packageDir -Recurse -Force
     Copy-Item -LiteralPath assets -Destination $packageDir -Recurse -Force
-    $zip = Join-Path $repo 'dist/GenshinShared-v0.2.0-beta.2-windows-x64.zip'
+    $zip = Join-Path $repo 'dist/GenshinShared-v0.2.0-beta.3-windows-x64.zip'
     Compress-Archive -Path "$packageDir/*" -DestinationPath $zip -Force
-    $checksums = foreach ($file in @('dist/GenshinShared.exe', 'dist/GenshinShared-v0.2.0-beta.2-windows-x64.zip')) {
+    $checksums = foreach ($file in @('dist/GenshinShared.exe', 'dist/GenshinShared-v0.2.0-beta.3-windows-x64.zip')) {
         $hash = Get-FileHash -LiteralPath $file -Algorithm SHA256
         "$($hash.Hash.ToLowerInvariant())  $(Split-Path $file -Leaf)"
     }

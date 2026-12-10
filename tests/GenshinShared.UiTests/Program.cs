@@ -93,7 +93,11 @@ public static class Program
             };
             window.Show();
             await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            var locations = Descendants<Expander>(window).Single();
+            locations.IsExpanded = true;
+            window.UpdateLayout();
             Assert("Existing profile loads", Descendants<TextBox>(window).Any(t => t.Text == settings.CnDir));
+            locations.IsExpanded = false;
             Click(Button(window, "启动国服"));
             await Until(() => lateProgress != null);
             await Task.Delay(80);
