@@ -13,7 +13,8 @@ namespace GenshinShared.App;
 
 public sealed class MainWindow : Window
 {
-    readonly TextBox work = new(), cn = new(), global = new(), log = new(); readonly TextBlock summary = new(), status = new(), sources = new();
+    readonly TextBox work = new(), cn = new(), global = new(), bili = new(), log = new(); readonly TextBlock summary = new(), status = new(), sources = new();
+    readonly Button biliLaunch, update;
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
     readonly Expander locations = new() { Header = "安装位置与工作目录", IsExpanded = true };
     readonly string? explicitRoot, launch;
@@ -25,7 +26,7 @@ public sealed class MainWindow : Window
     {
         explicitRoot = root;
         launch = autoLaunch;
-        Title = "Genshin Shared · 原神双服资源管理器";
+        Title = "Genshin Shared · 原神多服资源管理器";
         var workArea = SystemParameters.WorkArea;
         Width = Math.Min(840, Math.Max(1, workArea.Width - 32));
         Height = Math.Min(540, Math.Max(1, workArea.Height - 32));
@@ -60,7 +61,7 @@ public sealed class MainWindow : Window
         var hp = new StackPanel();
         header.Child = hp;
         hp.Children.Add(new TextBlock { Text = "GENSHIN  SHARED", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
-        hp.Children.Add(new TextBlock { Text = "原神双服资源管理器", Foreground = Brush("#BDD0E7"), Margin = new Thickness(0, 4, 0, 0) });
+        hp.Children.Add(new TextBlock { Text = "原神多服资源管理器", Foreground = Brush("#BDD0E7"), Margin = new Thickness(0, 4, 0, 0) });
         var footer = new Border { Padding = new Thickness(18, 8, 18, 8), Background = Brushes.White };
         DockPanel.SetDock(footer, Dock.Bottom);
         all.Children.Add(footer);
@@ -83,6 +84,8 @@ public sealed class MainWindow : Window
         fields.Margin = new Thickness(0, 10, 0, 0);
         AddField(fields, "国服客户端", cn);
         AddField(fields, "国际服客户端", global);
+        AddField(fields, "B服客户端", bili);
+        bili.ToolTip = "选择 B服目录并保存即可加入共享；留空仍管理原来的两服。";
         AddField(fields, "工作目录", work);
         sources.TextWrapping = TextWrapping.Wrap;
         sources.Foreground = Brush("#526176");
@@ -99,7 +102,11 @@ public sealed class MainWindow : Window
         body.Children.Add(actions);
         actions.Children.Add(Button("启动国服", () => Operate("launch-cn"), true));
         actions.Children.Add(Button("启动国际服", () => Operate("launch-global"), true));
-        actions.Children.Add(Button("检查并更新两服", () => Operate("update")));
+        biliLaunch = Button("启动B服", () => Operate("launch-bili"), true);
+        biliLaunch.ToolTip = "保存 B服目录后启用。";
+        actions.Children.Add(biliLaunch);
+        update = Button("检查并更新两服", () => Operate("update"));
+        actions.Children.Add(update);
         actions.Children.Add(Button("本地检查", () => Operate("check")));
         actions.Children.Add(Button("完整校验", () => Operate("verify")));
         actions.Children.Add(Button("实际磁盘占用", () => Operate("usage")));
@@ -160,11 +167,12 @@ public sealed class MainWindow : Window
         detected = await Task.Run(() => Discovery.Find(explicitRoot));
         cn.Text = detected.CnDir;
         global.Text = detected.GlobalDir;
+        bili.Text = detected.BiliDir;
         work.Text = detected.WorkRoot;
         config = detected.ExistingProfile ? Settings.Load(detected.WorkRoot) : null;
         locations.IsExpanded = config == null;
         summary.Text = config != null ? "已找到现有共享配置" : "已识别安装位置，请确认目录";
-        sources.Text = string.Join("；", detected.Candidates.Select(x => $"{(x.Region == "cn" ? "国服" : "国际服")} {x.Version} · {x.Source}"));
+        sources.Text = string.Join("；", detected.Candidates.Select(x => $"{Clients.Get(x.Region).Name} {(x.Version.Length == 0 ? "未下载完成" : x.Version)} · {x.Source}"));
         if (detected.Notes.Count > 0)
             Append(string.Join(Environment.NewLine, detected.Notes));
         if (config != null)
@@ -172,14 +180,16 @@ public sealed class MainWindow : Window
         else
             Append("路径可以手动调整；点击“使用这些目录”只创建配置，资源处理在检查更新时执行。");
         status.Text = config != null ? "已连接工作目录 · 国服优先下载" : "等待确认目录";
+        SetBusy(false);
     }
     Task Use()
     {
-        config = Discovery.Use(detected ?? new("", "", "", false, [], []), work.Text, global.Text, cn.Text);
+        config = Discovery.Use(detected ?? new("", "", "", false, [], []), work.Text, global.Text, cn.Text, bili.Text);
         locations.IsExpanded = false;
         summary.Text = "配置已就绪";
         status.Text = "已连接工作目录 · 国服优先下载";
         Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");
+        SetBusy(false);
         return Task.CompletedTask;
     }
     void Append(string message)
@@ -215,12 +225,13 @@ public sealed class MainWindow : Window
         if (config == null)
             await Use();
         var selected = config ?? throw new IOException("请先配置工作目录。");
-        if (!Paths.Equal(selected.Root, work.Text) || !Paths.Equal(selected.CnDir, cn.Text) || !Paths.Equal(selected.GlobalDir, global.Text))
+        if (!Paths.Equal(selected.Root, work.Text) || !Paths.Equal(selected.CnDir, cn.Text) || !Paths.Equal(selected.GlobalDir, global.Text) || (selected.BiliDir.Length > 0 && !Paths.Equal(selected.BiliDir, bili.Text)))
             throw new IOException("界面路径已修改，请先点击“使用这些目录”。");
         var operation = cancellation = new();
         SetBusy(true);
         bool closeAfterSuccess = false;
-        status.Text = action is "launch-cn" or "launch-global" or "update" ? "正在检查两服资源…" : "正在处理…";
+        string scope = selected.BiliDir.Length > 0 ? "三服" : "两服";
+        status.Text = action.StartsWith("launch-", StringComparison.Ordinal) || action == "update" ? $"正在检查{scope}资源…" : "正在处理…";
         void Progress(string message)
         {
             Dispatcher.BeginInvoke(() =>
@@ -240,7 +251,8 @@ public sealed class MainWindow : Window
             {
                 "launch-cn" => "国服启动请求已提交",
                 "launch-global" => "国际服启动请求已提交",
-                "update" => "检查完成 · 两服资源已就绪",
+                "launch-bili" => "B服启动请求已提交",
+                "update" => $"检查完成 · {scope}资源已就绪",
                 "check" => "本地检查完成 · 详情见日志",
                 "verify" => "完整校验完成 · 详情见日志",
                 "usage" => "磁盘占用统计完成",
@@ -265,7 +277,9 @@ public sealed class MainWindow : Window
         foreach (var control in controls)
             control.IsEnabled = !busy;
         cancel.IsEnabled = busy;
-        work.IsEnabled = cn.IsEnabled = global.IsEnabled = !busy;
+        biliLaunch.IsEnabled = !busy && config?.BiliDir.Length > 0;
+        update.Content = config?.BiliDir.Length > 0 ? "检查并更新三服" : "检查并更新两服";
+        work.IsEnabled = cn.IsEnabled = global.IsEnabled = bili.IsEnabled = !busy;
     }
     static async Task ExecuteOperation(Settings selected, string action, Action<string> report, CancellationToken token)
     {
@@ -289,16 +303,17 @@ public sealed class MainWindow : Window
         dynamic shell = Activator.CreateInstance(type)!;
         try
         {
-            foreach (var r in new[] { "cn", "global" })
+            foreach (var client in config.ClientsInOrder)
             {
-                string name = r == "cn" ? "原神（国服·共享）" : "原神（国际服·共享）";
+                var r = client.Info.Id;
+                string name = r switch { "cn" => config.BiliDir.Length > 0 ? "原神（官服）" : "原神", "bili" => "原神（B服）", _ => "Genshin Impact" };
                 dynamic link = shell.CreateShortcut(Path.Combine(desktop, name + ".lnk"));
                 try
                 {
                     link.TargetPath = installed;
                     link.Arguments = "--root \"" + config.Root + "\" launch-" + r;
                     link.WorkingDirectory = Path.GetDirectoryName(installed);
-                    link.IconLocation = Path.Combine(r == "cn" ? config.CnDir : config.GlobalDir, r == "cn" ? "YuanShen.exe" : "GenshinImpact.exe") + ",0";
+                    link.IconLocation = Path.Combine(client.Directory, client.Info.Executable) + ",0";
                     link.Save();
                 }
                 finally { Marshal.FinalReleaseComObject(link); }

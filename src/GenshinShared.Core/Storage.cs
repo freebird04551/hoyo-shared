@@ -25,16 +25,22 @@ public sealed record Settings
 {
     public string GlobalDir { get; init; } = "";
     public string CnDir { get; init; } = "";
+    public string BiliDir { get; init; } = "";
     public string SharedDir { get; init; } = "";
     public string CacheDir { get; init; } = "";
     public string BackupDir { get; init; } = "";
     public string DataDir { get; init; } = "";
     public string GlobalLauncher { get; init; } = "";
     public string CnLauncher { get; init; } = "";
+    public string BiliLauncher { get; init; } = "";
     public string ResourceDownloadSource { get; init; } = "cn";
     public string[] Languages { get; init; } = ["zh-cn"];
     public int LayoutVersion { get; init; } = 2;
     [JsonIgnore] public string Root => Path.GetDirectoryName(DataDir)!;
+    [JsonIgnore]
+    public IReadOnlyList<ClientInstall> ClientsInOrder => BiliDir.Length == 0
+        ? [new(Clients.Global, GlobalDir, GlobalLauncher), new(Clients.Cn, CnDir, CnLauncher)]
+        : [new(Clients.Global, GlobalDir, GlobalLauncher), new(Clients.Cn, CnDir, CnLauncher), new(Clients.Bili, BiliDir, BiliLauncher)];
     public static Settings Load(string root)
     {
         var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此工作目录尚未配置。");
@@ -46,7 +52,7 @@ public sealed record Settings
     public static Settings Create(string root, string global, string cn) => new() { GlobalDir = Paths.Canonical(global), CnDir = Paths.Canonical(cn), DataDir = Path.Combine(root, "Data"), CacheDir = Path.Combine(root, "Cache"), BackupDir = Path.Combine(root, "Backups"), SharedDir = Path.Combine(root, "Shared") };
     public void Validate()
     {
-        string[] leaves = [GlobalDir, CnDir, SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
+        string[] leaves = [.. ClientsInOrder.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
         foreach (string p in leaves)
         {
             if (string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p) || Paths.Equal(p, Path.GetPathRoot(p)!))
@@ -60,7 +66,7 @@ public sealed record Settings
                     throw new IOException("游戏、共享池、缓存、备份及数据目录不能相互包含。");
         var volumes = leaves.Select(Native.Volume).ToArray();
         if (volumes.Any(x => x.Serial != volumes[0].Serial || x.Format != "NTFS"))
-            throw new IOException("两服及管理目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
+            throw new IOException("各服及管理目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
         if (ResourceDownloadSource != "cn")
             throw new IOException("此版本仅支持国服优先下载。");
         if (Languages.Length == 0 || Languages.Any(x => !new[] { "zh-cn", "en-us", "ja-jp", "ko-kr" }.Contains(x)))
@@ -127,11 +133,20 @@ public static class Paths
     {
         if (!Paths.Equal(Path.GetDirectoryName(path)!, expectedParent) || !Paths.Equal(path, Canonical(path)))
             throw new IOException("清理目录超出预期范围。");
-        _ = Files(path).Count(); // Check the complete tree before deleting anything.
-        if (Directory.Exists(path))
-            Directory.Delete(path, true);
+        var files = Files(path).ToList(); // Validate the complete tree before mutation.
+        if (!Directory.Exists(path))
+            return;
+        var directories = Directory.GetDirectories(path, "*", SearchOption.AllDirectories).OrderByDescending(x => x.Length).Append(path).ToList();
+        foreach (var file in files)
+            Native.DeleteName(file);
+        foreach (var directory in directories)
+        {
+            File.SetAttributes(directory, File.GetAttributes(directory) & ~FileAttributes.ReadOnly);
+            Directory.Delete(directory);
+        }
     }
-    public static string Version(string root)
+    public static string Version(string root) => ConfigValue(root, "game_version");
+    public static string ConfigValue(string root, string key)
     {
         string p = Path.Combine(root, "config.ini");
         if (!File.Exists(p))
@@ -142,13 +157,14 @@ public static class Paths
             string s = l.Trim().TrimStart('\uFEFF');
             if (s.StartsWith('['))
                 general = s.Equals("[General]", StringComparison.OrdinalIgnoreCase);
-            if (general && s.StartsWith("game_version", StringComparison.OrdinalIgnoreCase) && s.Contains('='))
-                return s[(s.IndexOf('=') + 1)..].Trim();
+            int equal = s.IndexOf('=');
+            if (general && equal >= 0 && s[..equal].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+                return s[(equal + 1)..].Trim();
         }
         return "";
     }
     public static string Normalize(string n) => n.Replace("GenshinImpact_Data/", "DATA/").Replace("YuanShen_Data/", "DATA/");
-    public static bool Static(Entry e) => e.Name.Contains("/StreamingAssets/", StringComparison.Ordinal) && new[] { ".blk", ".usm", ".pck", ".chroma" }.Contains(Path.GetExtension(e.Name).ToLowerInvariant());
+    public static bool Static(Entry e) => e.Category != "channel-sdk" && e.Name.Contains("/StreamingAssets/", StringComparison.Ordinal) && new[] { ".blk", ".usm", ".pck", ".chroma" }.Contains(Path.GetExtension(e.Name).ToLowerInvariant());
 }
 
 public sealed class Hashes

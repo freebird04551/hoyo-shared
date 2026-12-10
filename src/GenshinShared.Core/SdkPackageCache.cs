@@ -1,0 +1,120 @@
+using System.IO.Compression;
+using System.Text.Json;
+
+namespace GenshinShared.Core;
+
+public sealed record SdkCacheMarker(string Tool, ChannelSdk Package);
+
+public sealed class SdkPackageCache(Official official, string cacheDirectory)
+{
+    string Root => Paths.Safe(cacheDirectory, "packages");
+    public string FilePath(ChannelSdk sdk, Entry file) => Paths.Safe(Paths.Safe(Root, sdk.Md5), file.Name);
+
+    public async Task<Manifest> Resolve(Manifest manifest, Action<string> report, CancellationToken token)
+    {
+        if (manifest.Sdk is not { } sdk)
+            return manifest;
+        if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > 256 * 1024 * 1024)
+            throw new InvalidDataException("SDK 包信息无效。");
+        string directory = Paths.Safe(Root, sdk.Md5);
+        var saved = Json.Read<SdkCacheMarker>(Paths.Safe(directory, ".genshin-sdk-cache.json"));
+        if (saved is { Tool: "GenshinSharedSdk" } && saved.Package.Md5 == sdk.Md5 && saved.Package.Version == sdk.Version && saved.Package.Files.Count > 0)
+        {
+            bool valid = true;
+            foreach (var file in saved.Package.Files)
+            {
+                token.ThrowIfCancellationRequested();
+                string path = FilePath(sdk, file);
+                if (!File.Exists(path) || new FileInfo(path).Length != file.Size || Hashes.Digest(path) != file.Md5)
+                { valid = false; break; }
+            }
+            if (valid)
+                return manifest with { Sdk = sdk with { Files = saved.Package.Files } };
+        }
+        if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any() && saved?.Tool != "GenshinSharedSdk")
+            throw new IOException("SDK 缓存目录包含未知内容。");
+        report("准备 B服官方登录组件…");
+        Directory.CreateDirectory(Root);
+        string archive = Paths.Safe(Root, sdk.Md5 + ".zip");
+        if (!File.Exists(archive) || new FileInfo(archive).Length != sdk.Size || Hashes.Digest(archive) != sdk.Md5)
+        {
+            byte[] data = await official.Get(sdk.Url, checked((int)sdk.Size + 1), token);
+            if (data.LongLength != sdk.Size || Hashes.Digest(data) != sdk.Md5)
+                throw new InvalidDataException("B服 SDK 压缩包校验失败。");
+            string part = archive + ".part";
+            try
+            { await File.WriteAllBytesAsync(part, data, token); File.Move(part, archive, true); }
+            finally { File.Delete(part); }
+        }
+        string stage = Paths.Safe(Root, sdk.Md5 + "." + Guid.NewGuid().ToString("N") + ".part");
+        Directory.CreateDirectory(stage);
+        try
+        {
+            var files = new List<Entry>();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long expanded = 0;
+            using (var zip = ZipFile.OpenRead(archive))
+            {
+                if (zip.Entries.Count > 5000)
+                    throw new InvalidDataException("SDK 包文件数量异常。");
+                foreach (var item in zip.Entries)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string name = item.FullName.Replace('\\', '/');
+                    if (((item.ExternalAttributes >> 16) & 0xf000) == 0xa000)
+                        throw new InvalidDataException("SDK 包包含链接。");
+                    if (name.EndsWith('/'))
+                    { _ = Paths.Safe(stage, name.TrimEnd('/')); continue; }
+                    string path = Paths.Safe(stage, name);
+                    if (!name.Equals(sdk.PkgVersionFileName, StringComparison.OrdinalIgnoreCase) && !name.StartsWith("YuanShen_Data/Plugins/", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("SDK 包包含预期范围外的文件。");
+                    if (!names.Add(name) || item.Length < 0 || item.Length > 256 * 1024 * 1024 || (expanded += item.Length) > 512 * 1024 * 1024)
+                        throw new InvalidDataException("SDK 包路径或大小异常。");
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    await using (var input = item.Open())
+                    await using (var output = File.Create(path))
+                    {
+                        byte[] buffer = new byte[64 * 1024];
+                        long written = 0;
+                        int count;
+                        while ((count = await input.ReadAsync(buffer, token)) > 0)
+                        {
+                            if ((written += count) > item.Length)
+                                throw new InvalidDataException("SDK 文件超出声明大小。");
+                            await output.WriteAsync(buffer.AsMemory(0, count), token);
+                        }
+                    }
+                    if (new FileInfo(path).Length != item.Length)
+                        throw new InvalidDataException("SDK 解压大小不一致。");
+                    files.Add(new() { Name = name, Size = item.Length, Md5 = Hashes.Digest(path), Category = "channel-sdk" });
+                }
+            }
+            string versionFile = Paths.Safe(stage, sdk.PkgVersionFileName);
+            if (!File.Exists(versionFile))
+                throw new InvalidDataException("SDK 文件清单缺失。");
+            var byName = files.ToDictionary(e => e.Name, StringComparer.OrdinalIgnoreCase);
+            var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string line in File.ReadLines(versionFile))
+            {
+                token.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+                using var doc = JsonDocument.Parse(line);
+                var item = doc.RootElement;
+                string name = item.GetProperty("remoteName").GetString()!;
+                _ = Paths.Safe(stage, name);
+                if (!listed.Add(name) || !byName.TryGetValue(name, out var file) || file.Md5 != item.GetProperty("md5").GetString()!.ToLowerInvariant() || file.Size != long.Parse(item.GetProperty("fileSize").ToString()))
+                    throw new InvalidDataException("SDK 文件清单校验失败。");
+            }
+            if (!listed.SetEquals(files.Where(e => !e.Name.Equals(sdk.PkgVersionFileName, StringComparison.OrdinalIgnoreCase)).Select(e => e.Name)))
+                throw new InvalidDataException("SDK 包与文件清单不一致。");
+            var resolved = sdk with { Files = files };
+            Json.Write(Path.Combine(stage, ".genshin-sdk-cache.json"), new SdkCacheMarker("GenshinSharedSdk", resolved));
+            if (Directory.Exists(directory))
+                Paths.DeleteTree(directory, Root);
+            Directory.Move(stage, directory);
+            return manifest with { Sdk = resolved };
+        }
+        finally { if (Directory.Exists(stage)) Paths.DeleteTree(stage, Root); }
+    }
+}

@@ -4,7 +4,7 @@ namespace GenshinShared.Core;
 public static class ManagerActions
 {
     public static bool Supports(string action) => action is
-        "check" or "verify" or "probe" or "update" or "usage" or "clear-cache" or "launch-cn" or "launch-global";
+        "check" or "verify" or "probe" or "update" or "usage" or "clear-cache" or "launch-cn" or "launch-global" or "launch-bili";
 
     public static async Task<object?> ExecuteAsync(Settings settings, string action, Action<string> report, CancellationToken token = default)
     {
@@ -19,6 +19,9 @@ public static class ManagerActions
                 return null;
             case "launch-global":
                 await engine.Update("global");
+                return null;
+            case "launch-bili":
+                await engine.Update("bili");
                 return null;
             case "update":
                 await engine.Update();

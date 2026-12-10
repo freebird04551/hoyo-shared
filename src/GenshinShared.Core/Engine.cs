@@ -16,6 +16,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     internal Action<ProcessStartInfo> ProcessLauncher { get; init; } = info => Process.Start(info);
     string TransactionFile => Path.Combine(c.DataDir, "csharp-transaction.json");
     string MetaPath(string region) => Path.Combine(c.DataDir, "manifests", "installed-" + region + "-manifest.json");
+    string ClientRoot(string region) => c.ClientsInOrder.Single(x => x.Info.Id == region).Directory;
+    string StagePath(string region) => Path.Combine(c.CacheDir, "staging", region switch { "global" => "CSharpGlobal", "cn" => "CSharpCN", "bili" => "CSharpBili", _ => throw new IOException("未知客户端。") });
+    string ScopeName => c.ClientsInOrder.Count == 3 ? "三服" : "两服";
     void Log(string s)
     {
         ct.ThrowIfCancellationRequested();
@@ -180,7 +183,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         return obj;
     }
-    static void WriteConfig(string source, string stage, string region, string version)
+    static void WriteConfig(string source, string stage, string region, string version, string? sdkVersion)
     {
         var text = File.Exists(Path.Combine(source, "config.ini")) ? File.ReadAllLines(Path.Combine(source, "config.ini")).ToList() : new List<string>();
         int begin = text.FindIndex(x => x.Trim().TrimStart('\uFEFF').Equals("[General]", StringComparison.OrdinalIgnoreCase));
@@ -192,7 +195,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         int end = text.FindIndex(begin + 1, x => x.TrimStart().StartsWith('['));
         if (end < 0)
             end = text.Count;
-        var values = new Dictionary<string, string> { { "game_version", version }, { "downloading_mode", "" }, { "channel", "1" }, { "sub_channel", "0" }, { "cps", region == "cn" ? "mihoyo" : "hoyoverse" } };
+        var client = Clients.Get(region);
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
+        if (sdkVersion != null)
+            values["sdk_version"] = sdkVersion;
         for (int i = end - 1; i > begin; i--)
         {
             int eq = text[i].IndexOf('=');
@@ -207,7 +213,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
             if (values.TryGetValue(key, out var v))
             {
-                if (key is "game_version" or "downloading_mode")
+                if (!key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase) || region == "bili")
                     text[i] = key + "=" + v;
                 values.Remove(key);
             }
@@ -217,7 +223,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     void Preserve(string root, string stage, Manifest? old, Manifest latest)
     {
-        var tracked = (old?.Entries ?? []).Concat(latest.Entries).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var tracked = (old?.Files ?? []).Concat(latest.Files).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         tracked.UnionWith(["config.ini", ".genshin-shared-managed.json", ".genshin-auto-global.json", ".genshin-csharp-stage.json"]);
         foreach (string file in Paths.Files(root))
         {
@@ -232,11 +238,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     void ValidateTransaction(Transaction t)
     {
-        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items.Count != 2 || t.Items.Select(x => x.Region).Distinct().Count() != 2)
+        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items.Count == 0 || t.Items.Count > c.ClientsInOrder.Count || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.ClientsInOrder.Any(client => client.Info.Id == x.Region)))
             throw new IOException("更新恢复记录无效。");
         foreach (var x in t.Items)
         {
-            if (x.Region is not "cn" and not "global" || !Paths.Equal(x.Root, x.Region == "cn" ? c.CnDir : c.GlobalDir) || !Paths.Equal(x.Stage, Path.Combine(c.CacheDir, "staging", x.Region == "cn" ? "CSharpCN" : "CSharpGlobal")) || !Paths.Equal(x.Backup, Path.Combine(c.BackupDir, "csharp-" + t.Id + "-" + x.Region)))
+            if (!Paths.Equal(x.Root, ClientRoot(x.Region)) || !Paths.Equal(x.Stage, StagePath(x.Region)) || !Paths.Equal(x.Backup, Path.Combine(c.BackupDir, "csharp-" + t.Id + "-" + x.Region)))
                 throw new IOException("更新恢复路径不匹配。");
             foreach (var p in new[] { x.Root, x.Stage, x.Backup })
                 if (!Paths.Equal(p, Paths.Canonical(p)))
@@ -297,41 +303,53 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         File.Delete(TransactionFile);
     }
-    async Task Build(SwitchItem item, Transaction t, Manifest latest, Manifest other, Hashes hashes, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
+    async Task Build(SwitchItem item, Transaction t, IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
     {
+        var latest = metadata[item.Region];
+        var files = latest.Files.ToList();
         if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, t, item.Region))
             throw new IOException("暂存目录含其他文件，已停止。");
-        // Recreate only our own stage. Verified chunk cache survives retries;
-        // obsolete manifest files from an interrupted release cannot leak in.
         if (Directory.Exists(item.Stage))
             Paths.DeleteTree(item.Stage, Path.GetDirectoryName(item.Stage)!);
         Directory.CreateDirectory(item.Stage);
         Json.Write(Path.Combine(item.Stage, ".genshin-csharp-stage.json"), new StageMarker("GenshinShared.CSharp", t.Id, item.Region));
-        var peer = other.Entries.ToDictionary(x => Paths.Normalize(x.Name), StringComparer.OrdinalIgnoreCase);
+        var peers = metadata.Where(x => x.Key != item.Region).OrderBy(x => x.Key == "cn" ? 0 : 1)
+            .Select(x => (Region: x.Key, Files: x.Value.Files.ToDictionary(e => Paths.Normalize(e.Name), StringComparer.OrdinalIgnoreCase))).ToArray();
+        var sdkNames = (latest.Sdk?.Files ?? []).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sdkCache = new SdkPackageCache(official, c.CacheDir);
+        var cnFiles = metadata["cn"].Entries.ToDictionary(x => Paths.Normalize(x.Name), StringComparer.OrdinalIgnoreCase);
         int i = 0;
-        foreach (var e in latest.Entries)
+        foreach (var e in files)
         {
-            Log($"准备{(item.Region == "cn" ? "国服" : "国际服")} {++i}/{latest.Entries.Count}：{e.Name}");
+            Log($"准备{Clients.Get(item.Region).Name} {++i}/{files.Count}：{e.Name}");
             string dest = Paths.Safe(item.Stage, e.Name), own = Paths.Safe(item.Root, e.Name);
-            Entry? same = Preferred(e, peer);
-            bool common = Paths.Static(e) && same != null;
+            var matches = peers.Select(p => (p.Region, Entry: Preferred(e, p.Files))).Where(p => p.Entry != null).ToArray();
+            bool common = Paths.Static(e) && matches.Any(p => Paths.Static(p.Entry!));
             string? source = null;
             if (common && hashes.Matches(ObjectPath(e), e))
                 source = ObjectPath(e);
             else if (hashes.Matches(own, e))
                 source = own;
-            else if (same != null)
+            else if (latest.Sdk is { } sdk && sdkNames.Contains(e.Name))
             {
-                string peerRoot = item.Region == "cn" ? c.GlobalDir : c.CnDir;
-                string p = Paths.Safe(peerRoot, same.Name);
-                if (hashes.Matches(p, same))
-                    source = p;
-                // Prefer the already prepared Global stage when building CN.
-                if (source == null && item.Region == "cn")
+                string cached = sdkCache.FilePath(sdk, e);
+                if (!hashes.Matches(cached, e))
+                    throw new IOException("SDK 缓存校验失败。");
+                source = cached;
+            }
+            else
+            {
+                foreach (var peer in matches)
                 {
-                    p = Paths.Safe(t.Items[0].Stage, same.Name);
-                    if (hashes.Matches(p, same))
-                        source = p;
+                    var step = t.Items.SingleOrDefault(x => x.Region == peer.Region);
+                    foreach (string root in step == null ? new[] { ClientRoot(peer.Region) } : new[] { step.Stage, step.Root })
+                    {
+                        string path = Paths.Safe(root, peer.Entry!.Name);
+                        if (hashes.Matches(path, e))
+                        { source = path; break; }
+                    }
+                    if (source != null)
+                        break;
                 }
             }
             if (source != null)
@@ -343,10 +361,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
             else
             {
-                var provider = item.Region == "global" && same != null ? same with
-                {
-                    Name = e.Name
-                } : e;
+                var cn = Preferred(e, cnFiles);
+                var provider = cn != null ? cn with { Name = e.Name } : e;
                 await Reconstruct(provider, dest, index, providers);
             }
             if (!hashes.Matches(dest, e))
@@ -355,7 +371,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 Native.Link(Publish(dest, e, hashes), dest);
         }
         Preserve(item.Root, item.Stage, Json.Read<Manifest>(MetaPath(item.Region)), latest);
-        WriteConfig(item.Root, item.Stage, item.Region, latest.Version);
+        WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
     }
     public async Task Update(string? launch = null)
     {
@@ -365,68 +381,66 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")) || (Json.Read<JsonElement?>(Path.Combine(c.DataDir, "state.json")) is { } legacy && legacy.TryGetProperty("reason", out var reason) && reason.GetString() == "committing"))
             throw new IOException("旧版管理器有未完成的更新，请先使用旧版恢复后再接管。");
         Recover();
-        Log("获取两服官方正式版本及国服下载清单…");
-        var (cn, global) = await ReadManifests();
-        if (cn.Version != global.Version)
-            throw new IOException("两服正式版本尚未同步，已保留当前客户端，稍后重试。");
+        Log($"获取{ScopeName}官方正式版本及国服下载清单…");
+        var metadata = await ReadManifests();
+        if (metadata.Values.Select(m => m.Version).Distinct().Count() != 1)
+            throw new IOException("各服正式版本尚未同步，已保留当前客户端，稍后重试。");
+        var sdkCache = new SdkPackageCache(official, c.CacheDir);
+        foreach (string id in metadata.Keys.ToArray())
+            metadata[id] = await sdkCache.Resolve(metadata[id], Log, ct);
+        string version = metadata["cn"].Version;
         var hashes = new Hashes(c.DataDir);
         Pool();
-        bool Valid(Manifest m, string root)
+        bool Valid(ClientInstall client)
         {
-            foreach (var e in m.Entries)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (!hashes.Matches(Paths.Safe(root, e.Name), e))
-                    return false;
-            }
-            return Paths.Version(root) == m.Version;
+            var manifest = metadata[client.Info.Id];
+            foreach (var e in manifest.Files)
+            { ct.ThrowIfCancellationRequested(); if (!hashes.Matches(Paths.Safe(client.Directory, e.Name), e)) return false; }
+            return Paths.Version(client.Directory) == manifest.Version && Paths.ConfigValue(client.Directory, "channel") == client.Info.Channel
+                && (manifest.Sdk == null || Paths.ConfigValue(client.Directory, "sdk_version") == manifest.Sdk.Version);
         }
         Log("核对本地资源与官方清单…");
-        bool ready = Valid(cn, c.CnDir) && Valid(global, c.GlobalDir);
+        var readiness = c.ClientsInOrder.ToDictionary(client => client.Info.Id, Valid);
+        bool ready = readiness.Values.All(value => value);
         var tx = Json.Read<Transaction>(TransactionFile);
         if (!ready || tx != null)
         {
             string id = tx?.Id ?? Guid.NewGuid().ToString("N");
-            var items = new List<SwitchItem>();
-            foreach (var r in new[] { "global", "cn" })
-            {
-                string root = r == "cn" ? c.CnDir : c.GlobalDir;
-                items.Add(new(r, root, Path.Combine(c.CacheDir, "staging", r == "cn" ? "CSharpCN" : "CSharpGlobal"), Path.Combine(c.BackupDir, "csharp-" + id + "-" + r), Directory.Exists(root)));
-            }
-            tx = new(id, "building", cn.Version, items);
+            var items = c.ClientsInOrder.Where(x => !readiness[x.Info.Id] || tx?.Items.Any(item => item.Region == x.Info.Id) == true).Select(x => new SwitchItem(x.Info.Id, x.Directory, StagePath(x.Info.Id), Path.Combine(c.BackupDir, "csharp-" + id + "-" + x.Info.Id), Directory.Exists(x.Directory))).ToList();
+            tx = new(id, "building", version, items);
             ValidateTransaction(tx);
             Json.Write(TransactionFile, tx);
-            // Include changed files plus untracked runtime copies in free-space estimate.
             long need = 0;
-            foreach (var pair in new[] { (cn, c.CnDir, "cn"), (global, c.GlobalDir, "global") })
+            foreach (var client in c.ClientsInOrder.Where(client => items.Any(item => item.Region == client.Info.Id)))
             {
-                var tracked = (Json.Read<Manifest>(MetaPath(pair.Item3))?.Entries ?? []).Concat(pair.Item1.Entries).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                foreach (var e in pair.Item1.Entries)
-                    if (!hashes.Matches(Paths.Safe(pair.Item2, e.Name), e) || !Paths.Static(e))
+                var latest = metadata[client.Info.Id];
+                var tracked = (Json.Read<Manifest>(MetaPath(client.Info.Id))?.Files ?? []).Concat(latest.Files).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var e in latest.Files)
+                    if (!hashes.Matches(Paths.Safe(client.Directory, e.Name), e) || !Paths.Static(e))
                         need = checked(need + e.Size);
-                foreach (var f in Paths.Files(pair.Item2))
-                    if (!tracked.Contains(Path.GetRelativePath(pair.Item2, f).Replace('\\', '/')))
-                        need = checked(need + new FileInfo(f).Length);
+                foreach (var file in Paths.Files(client.Directory))
+                    if (!tracked.Contains(Path.GetRelativePath(client.Directory, file).Replace('\\', '/')))
+                        need = checked(need + new FileInfo(file).Length);
             }
             if (new DriveInfo(Path.GetPathRoot(c.CacheDir)!).AvailableFreeSpace < need + 2L * 1024 * 1024 * 1024)
                 throw new IOException($"暂存空间不足，建议至少留出 {need / 1073741824.0 + 2:F1} GiB。");
             var index = new Dictionary<(string, int), List<LocalChunk>>();
-            AddIndex(index, Json.Read<Manifest>(MetaPath("cn")) ?? (Paths.Version(c.CnDir) == cn.Version ? cn : null), c.CnDir);
-            AddIndex(index, Json.Read<Manifest>(MetaPath("global")) ?? (Paths.Version(c.GlobalDir) == global.Version ? global : null), c.GlobalDir);
-            var providers = Providers(cn);
-            await Build(items[0], tx, global, cn, hashes, index, providers);
-            hashes.Save();
-            AddIndex(index, global, items[0].Stage);
-            await Build(items[1], tx, cn, global, hashes, index, providers);
-            hashes.Save();
+            foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
+            {
+                var latest = metadata[client.Info.Id];
+                AddIndex(index, Json.Read<Manifest>(MetaPath(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null), client.Directory);
+            }
+            var providers = Providers(metadata["cn"]);
+            foreach (var item in items)
+            {
+                await Build(item, tx, metadata, hashes, index, providers);
+                hashes.Save();
+                AddIndex(index, metadata[item.Region], item.Stage);
+            }
             IdleCheck();
             ct.ThrowIfCancellationRequested();
-            tx = tx with
-            {
-                Phase = "switching"
-            };
+            tx = tx with { Phase = "switching" };
             Json.Write(TransactionFile, tx);
-            // Cancellation stops before this critical section. Recovery handles crashes.
             Directory.CreateDirectory(c.BackupDir);
             try
             {
@@ -439,45 +453,37 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 }
             }
             catch { Recover(); throw; }
-            tx = tx with
-            {
-                Phase = "committed"
-            };
+            tx = tx with { Phase = "committed" };
             Json.Write(TransactionFile, tx);
         }
-        Log("整理两服共享资源关系…");
-        var cnByName = cn.Entries.ToDictionary(e => Paths.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
+        Log($"整理{ScopeName}共享资源关系…");
+        var groups = c.ClientsInOrder.SelectMany(client => metadata[client.Info.Id].Files.Where(Paths.Static).Select(entry => (Client: client, Entry: entry)))
+            .GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Select(x => x.Client.Info.Id).Distinct().Count() > 1);
         int shared = 0;
-        long bytes = 0;
-        foreach (var e in global.Entries.Where(Paths.Static))
+        long bytes = 0, savedBytes = 0;
+        foreach (var group in groups)
         {
             ct.ThrowIfCancellationRequested();
-            if (Preferred(e, cnByName) is not { } match)
-                continue;
-            string source = Paths.Safe(c.GlobalDir, e.Name), target = Paths.Safe(c.CnDir, match.Name);
-            if (!hashes.Matches(source, e) || !hashes.Matches(target, e))
-                throw new IOException("共享文件校验失败。");
-            string obj = Publish(source, e, hashes);
-            Native.Link(obj, source);
-            Native.Link(obj, target);
+            var entries = group.ToList();
+            var first = entries[0];
+            foreach (var entry in entries)
+                if (!hashes.Matches(Paths.Safe(entry.Client.Directory, entry.Entry.Name), entry.Entry))
+                    throw new IOException("共享文件校验失败。");
+            string obj = Publish(Paths.Safe(first.Client.Directory, first.Entry.Name), first.Entry, hashes);
+            foreach (var entry in entries)
+                Native.Link(obj, Paths.Safe(entry.Client.Directory, entry.Entry.Name));
             shared++;
-            bytes += e.Size;
+            bytes += first.Entry.Size;
+            savedBytes += (entries.Count - 1) * first.Entry.Size;
         }
-        Json.Write(MetaPath("cn"), cn);
-        Json.Write(MetaPath("global"), global);
+        foreach (var pair in metadata)
+            Json.Write(MetaPath(pair.Key), pair.Value);
         hashes.Save();
-        Json.Write(Path.Combine(c.DataDir, "csharp-state.json"), new
-        {
-            ready = true,
-            version = cn.Version,
-            shared_files = shared,
-            shared_bytes = bytes,
-            checked_at = DateTimeOffset.Now
-        });
+        Json.Write(Path.Combine(c.DataDir, "csharp-state.json"), new { ready = true, version, shared_files = shared, shared_bytes = bytes, saved_bytes = savedBytes, clients = metadata.Select(x => new { region = x.Key, version = x.Value.Version, sdk_version = x.Value.Sdk?.Version }), checked_at = DateTimeOffset.Now });
         if (tx != null)
             Cleanup(tx);
         CollectPool();
-        Log($"两服已就绪：{cn.Version}，共用 {shared} 个资源文件（{bytes / 1073741824.0:F2} GiB）。");
+        Log($"{ScopeName}已就绪：{version}，共用 {shared} 个资源对象（{bytes / 1073741824.0:F2} GiB）。");
         if (launch != null)
             StartGame(launch);
     }
@@ -497,7 +503,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public async Task<object> Probe()
     {
         using var guard = Lock(c);
-        var (cn, global) = await ReadManifests();
+        var metadata = await ReadManifests();
+        var cn = metadata["cn"];
+        var global = metadata["global"];
         var catalog = cn.Entries.ToDictionary(e => Paths.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
         return new
         {
@@ -507,23 +515,31 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             global_files = global.Entries.Count,
             common_static_files = global.Entries.Count(e => Paths.Static(e) && Preferred(e, catalog) != null),
             download_source = "cn",
-            synchronized = cn.Version == global.Version
+            synchronized = metadata.Values.Select(m => m.Version).Distinct().Count() == 1,
+            clients = metadata.Select(x => new { region = x.Key, version = x.Value.Version, files = x.Value.Entries.Count, sdk_version = x.Value.Sdk?.Version })
         };
     }
-    async Task<(Manifest Cn, Manifest Global)> ReadManifests()
+    async Task<Dictionary<string, Manifest>> ReadManifests()
     {
+        var result = new Dictionary<string, Manifest>();
         string cache = Path.Combine(c.DataDir, "manifests");
-        var cn = await official.Metadata("cn", c.Languages, cache, ct);
-        var global = await official.Metadata("global", c.Languages, cache, ct);
-        return (cn, global);
+        foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
+        {
+            var manifest = await official.Metadata(client.Info.Id, c.Languages, cache, ct);
+            if (client.Info.Id == "bili" && manifest.Sdk == null)
+                throw new IOException("B服渠道 SDK 清单缺失，已停止。");
+            result[client.Info.Id] = manifest;
+        }
+        return result;
     }
     public object Check(bool full = false)
     {
         using var guard = Lock(c);
         var hashes = new Hashes(c.DataDir);
         List<object> results = [];
-        foreach (var pair in new[] { ("cn", c.CnDir), ("global", c.GlobalDir) })
+        foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
         {
+            var pair = (client.Info.Id, client.Directory);
             var meta = Json.Read<Manifest>(MetaPath(pair.Item1));
             if (meta == null)
             {
@@ -537,7 +553,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
             int ok = 0, processed = 0;
             List<string> failed = [];
-            foreach (var e in meta.Entries)
+            var files = meta.Files.ToList();
+            foreach (var e in files)
             {
                 ct.ThrowIfCancellationRequested();
                 if (hashes.Matches(Paths.Safe(pair.Item2, e.Name), e, full))
@@ -545,7 +562,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 else
                     failed.Add(e.Name);
                 if (++processed % 200 == 0)
-                    Log($"校验 {pair.Item1}：{processed}/{meta.Entries.Count}");
+                    Log($"校验 {pair.Item1}：{processed}/{files.Count}");
             }
             results.Add(new
             {
@@ -570,7 +587,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var seen = new HashSet<string>();
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;
-        var roots = new[] { c.GlobalDir, c.CnDir, c.Root }.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var roots = c.ClientsInOrder.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
         foreach (var root in top)
             foreach (var path in Paths.Files(root))
@@ -619,12 +636,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public void StartGame(string region)
     {
         ct.ThrowIfCancellationRequested();
-        if (region is not "cn" and not "global")
-            throw new ArgumentException("游戏区域无效。", nameof(region));
-        string root = region == "cn" ? c.CnDir : c.GlobalDir;
-        string name = region == "cn" ? "国服" : "国际服";
+        var client = c.ClientsInOrder.SingleOrDefault(x => x.Info.Id == region) ?? throw new ArgumentException("该客户端尚未配置。", nameof(region));
+        string root = client.Directory;
+        string name = region == "cn" ? "国服" : client.Info.Name;
         Log($"资源已就绪，正在启动{name}；如有 Windows 权限提示，请确认。");
-        ProcessLauncher(new ProcessStartInfo(Path.Combine(root, region == "cn" ? "YuanShen.exe" : "GenshinImpact.exe")) { WorkingDirectory = root, UseShellExecute = true });
+        ProcessLauncher(new ProcessStartInfo(Path.Combine(root, client.Info.Executable)) { WorkingDirectory = root, UseShellExecute = true });
         // Once ShellExecute returns the request has been submitted. This is not
         // a claim that the game has reached its login screen.
         emit($"{name}启动请求已提交。");

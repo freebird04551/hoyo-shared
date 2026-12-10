@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-beta.1
+
+- Add optional Bilibili-client discovery, including standalone HYP records, channel-14 classification and incomplete downloads.
+- Use the Bilibili official Sophon manifest and separately verified channel SDK; preserve Bilibili login components and channel configuration independently.
+- Extend staging, version checks, sharing, verification, disk accounting and crash recovery to two or three configured clients.
+- Add Bilibili launch actions and three-client shortcuts while retaining existing two-client profiles.
+- Preserve surviving hard-link attributes when cleaning read-only transaction files.
+
 ## 0.2.0-beta.4
 
 - Share operation dispatch between the desktop and command-line entry points; avoid repeated installation discovery.

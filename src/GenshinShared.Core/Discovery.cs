@@ -6,7 +6,10 @@ using Microsoft.Win32;
 namespace GenshinShared.Core;
 
 public sealed record Candidate(string Region, string Path, string Version, string Source, string Launcher);
-public sealed record DiscoveryResult(string WorkRoot, string GlobalDir, string CnDir, bool ExistingProfile, List<Candidate> Candidates, List<string> Notes);
+public sealed record DiscoveryResult(string WorkRoot, string GlobalDir, string CnDir, bool ExistingProfile, List<Candidate> Candidates, List<string> Notes)
+{
+    public string BiliDir { get; init; } = "";
+}
 
 public static class Discovery
 {
@@ -48,7 +51,13 @@ public static class Discovery
             throw new InvalidDataException("启动器记录格式变化。");
         return JsonDocument.Parse(json.ToArray());
     }
-    public static bool ValidClient(string path, string region) => File.Exists(Path.Combine(path, region == "cn" ? "YuanShen.exe" : "GenshinImpact.exe")) && Directory.Exists(Path.Combine(path, region == "cn" ? "YuanShen_Data" : "GenshinImpact_Data")) && Paths.Version(path).Length > 0;
+    public static bool IsBili(string path) => Paths.ConfigValue(path, "channel") == "14" && (Directory.Exists(Path.Combine(path, "YuanShen_Data")) || File.Exists(Path.Combine(path, "YuanShen.exe")));
+    public static bool ValidClient(string path, string region)
+    {
+        var client = Clients.Get(region);
+        return File.Exists(Path.Combine(path, client.Executable)) && Directory.Exists(Path.Combine(path, client.DataDirectory)) && Paths.Version(path).Length > 0
+            && (region == "global" || (region == "bili" ? IsBili(path) : !IsBili(path)));
+    }
     public static DiscoveryResult Find(string? explicitRoot = null)
     {
         List<Candidate> candidates = [];
@@ -61,7 +70,7 @@ public static class Discovery
             try
             {
                 p = Paths.Canonical(p);
-                if (ValidClient(p, region) && !candidates.Any(x => x.Region == region && Paths.Equal(x.Path, p)))
+                if ((ValidClient(p, region) || (region == "bili" && Directory.Exists(p) && IsBili(p))) && !candidates.Any(x => x.Region == region && Paths.Equal(x.Path, p)))
                     candidates.Add(new(region, p, Paths.Version(p), source, launcher));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception) { notes.Add(source + "：无法检查目录。"); }
@@ -84,7 +93,7 @@ public static class Discovery
                 Root(p);
         }
         catch (Exception e) when (e is IOException or JsonException) { notes.Add("已忽略损坏的用户目录记录。"); }
-        foreach (var spec in new[] { ("cn", "miHoYo", "1_1", "hk4e_cn"), ("global", "Cognosphere", "1_0", "hk4e_global") })
+        foreach (var spec in new[] { ("cn", "miHoYo", "1_1", "hk4e_cn"), ("global", "Cognosphere", "1_0", "hk4e_global"), ("bili", "miHoYo", @"standalone\14_0\hk4e_cn\umfgRO5gh5", "hk4e_cn") })
         {
             string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), spec.Item2, "HYP", spec.Item3, "data", "gamedata.dat");
             if (!File.Exists(file))
@@ -124,6 +133,7 @@ public static class Discovery
                         {
                             Add("cn", p, "启动器注册表", Path.Combine(location, "launcher.exe"));
                             Add("global", p, "启动器注册表", Path.Combine(location, "launcher.exe"));
+                            Add("bili", p, "启动器注册表", Path.Combine(location, "launcher.exe"));
                         }
                     }
                 }
@@ -132,7 +142,7 @@ public static class Discovery
         // Bounded paths only. No recursive full-disk traversal or account databases.
         foreach (var drive in DriveInfo.GetDrives().Where(x => x.IsReady && x.DriveType == DriveType.Fixed))
         {
-            foreach (var relative in new[] { @"Games\Genshin", @"Games\GenshinShared", @"Program Files\HoYoPlay", @"Program Files\miHoYo Launcher", @"HoYoPlay", @"miHoYo Launcher" })
+            foreach (var relative in new[] { @"Games\Genshin", @"Games\GenshinShared", @"Program Files\HoYoPlay", @"Program Files\miHoYo Launcher", @"Program Files\Genshin Impact bilibili", @"Genshin Impact bilibili", @"HoYoPlay", @"miHoYo Launcher" })
             {
                 string p = Path.Combine(drive.RootDirectory.FullName, relative);
                 Root(p);
@@ -140,6 +150,7 @@ public static class Discovery
                 {
                     Add("cn", q, "常用安装目录");
                     Add("global", q, "常用安装目录");
+                    Add("bili", q, "常用安装目录");
                 }
                 string l = Path.Combine(p, "launcher.exe");
                 if (File.Exists(l))
@@ -155,6 +166,8 @@ public static class Discovery
                 var s = Settings.Load(root);
                 Add("cn", s.CnDir, "现有工作目录", s.CnLauncher);
                 Add("global", s.GlobalDir, "现有工作目录", s.GlobalLauncher);
+                if (s.BiliDir.Length > 0)
+                    Add("bili", s.BiliDir, "现有工作目录", s.BiliLauncher);
             }
             catch (Exception e) when (e is IOException or JsonException or ArgumentException or System.ComponentModel.Win32Exception) { notes.Add("工作目录配置无效：" + e.Message); roots.Remove(root); }
         }
@@ -162,9 +175,10 @@ public static class Discovery
         Settings? config = work.Length > 0 ? Settings.Load(work) : null;
         string cn = config?.CnDir ?? candidates.FirstOrDefault(x => x.Region == "cn")?.Path ?? "";
         string global = config?.GlobalDir ?? candidates.FirstOrDefault(x => x.Region == "global")?.Path ?? "";
+        string bili = config?.BiliDir.Length > 0 ? config.BiliDir : candidates.FirstOrDefault(x => x.Region == "bili")?.Path ?? "";
         if (work.Length == 0)
         {
-            string? anchor = cn.Length > 0 ? cn : global.Length > 0 ? global : null;
+            string? anchor = cn.Length > 0 ? cn : global.Length > 0 ? global : bili.Length > 0 ? bili : null;
             if (anchor != null)
             {
                 work = Path.Combine(Path.GetPathRoot(anchor)!, "Games", "GenshinShared");
@@ -187,41 +201,60 @@ public static class Discovery
         for (int i = 0; i < candidates.Count; i++)
             if (!File.Exists(candidates[i].Launcher))
             {
-                string word = candidates[i].Region == "cn" ? "miHoYo" : "HoYoPlay";
+                string word = candidates[i].Region switch { "cn" => "miHoYo", "bili" => "bilibili", _ => "HoYoPlay" };
                 candidates[i] = candidates[i] with
                 {
                     Launcher = launchers.FirstOrDefault(x => x.Contains(word, StringComparison.OrdinalIgnoreCase)) ?? ""
                 };
             }
-        return new(work, global, cn, config != null, candidates, notes.Distinct().ToList());
+        return new(work, global, cn, config != null, candidates, notes.Distinct().ToList()) { BiliDir = bili };
     }
-    public static Settings Use(DiscoveryResult result, string work, string global, string cn)
+    public static Settings Use(DiscoveryResult result, string work, string global, string cn, string? bili = null)
     {
         work = Paths.Canonical(work);
         global = Paths.Canonical(global);
         cn = Paths.Canonical(cn);
+        if (bili != null && bili.Length > 0)
+            bili = Paths.Canonical(bili);
         if (File.Exists(Path.Combine(work, "Data", "settings.json")))
         {
             var existing = Settings.Load(work);
             if (!Paths.Equal(existing.GlobalDir, global) || !Paths.Equal(existing.CnDir, cn))
                 throw new IOException("已有配置与界面路径不一致，请重新识别或选择新工作目录。");
+            if (bili != null && !string.Equals(existing.BiliDir, bili, StringComparison.OrdinalIgnoreCase))
+            {
+                if (File.Exists(Path.Combine(existing.DataDir, "csharp-transaction.json")) || File.Exists(Path.Combine(existing.DataDir, "auto-transaction.json")))
+                    throw new IOException("请先完成已有更新，再修改 B服配置。");
+                if (existing.BiliDir.Length > 0 && bili.Length > 0)
+                    throw new IOException("B服已有配置，请先通过启动器完成目录迁移。");
+                string path = bili.Length == 0 ? "" : Paths.Canonical(bili);
+                if (path.Length > 0 && Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any() && !IsBili(path))
+                    throw new IOException("所选目录不是 B服安装目录。");
+                existing = existing with { BiliDir = path, BiliLauncher = result.Candidates.FirstOrDefault(x => x.Region == "bili" && Paths.Equal(x.Path, path))?.Launcher ?? "" };
+                existing.Validate();
+                Json.Write(Path.Combine(existing.DataDir, "settings.json"), existing);
+            }
             Json.Write(ProfilePath, new
             {
                 root = work
             });
             return existing;
         }
-        if (!ValidClient(global, "global") && !ValidClient(cn, "cn"))
+        if (!ValidClient(global, "global") && !ValidClient(cn, "cn") && (string.IsNullOrEmpty(bili) || !ValidClient(bili, "bili")))
             throw new IOException("至少需要一服完整安装的游戏。");
         foreach (var spec in new[] { (global, "global"), (cn, "cn") })
             if (Directory.Exists(spec.Item1) && Directory.EnumerateFileSystemEntries(spec.Item1).Any() && !ValidClient(spec.Item1, spec.Item2))
                 throw new IOException("未安装的一服目标目录必须为空。");
         var c = Settings.Create(work, global, cn) with
         {
+            BiliDir = string.IsNullOrEmpty(bili) ? "" : Paths.Canonical(bili),
+            BiliLauncher = result.Candidates.FirstOrDefault(x => x.Region == "bili" && bili != null && bili.Length > 0 && Paths.Equal(x.Path, bili))?.Launcher ?? "",
             CnLauncher = result.Candidates.FirstOrDefault(x => x.Region == "cn" && Paths.Equal(x.Path, cn))?.Launcher ?? "",
             GlobalLauncher = result.Candidates.FirstOrDefault(x => x.Region == "global" && Paths.Equal(x.Path, global))?.Launcher ?? ""
         };
         c.Validate();
+        if (c.BiliDir.Length > 0 && Directory.Exists(c.BiliDir) && Directory.EnumerateFileSystemEntries(c.BiliDir).Any() && !IsBili(c.BiliDir))
+            throw new IOException("所选目录不是 B服安装目录。");
         foreach (var p in new[] { c.SharedDir, c.DataDir, c.CacheDir, c.BackupDir, Path.Combine(work, "Manager") })
             if (Directory.Exists(p) && Directory.EnumerateFileSystemEntries(p).Any())
                 throw new IOException("管理目录含未知文件，请选择空目录或导入已有配置。");

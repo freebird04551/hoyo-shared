@@ -79,8 +79,8 @@ public class Official : IDisposable
     }
     public virtual async Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken ct)
     {
-        bool cn = region == "cn";
-        string host = cn ? "hyp-api.mihoyo.com" : "sg-hyp-api.hoyoverse.com", launcher = cn ? "jGHBHlcOq1" : "VYTpXlbWo8", biz = cn ? "hk4e_cn" : "hk4e_global", dl = cn ? "downloader-api.mihoyo.com" : "sg-downloader-api.hoyoverse.com";
+        var client = Clients.Get(region);
+        string host = client.ApiHost, launcher = client.LauncherId, biz = client.Biz, dl = client.DownloaderHost;
         using var branches = await Api($"https://{host}/hyp/hyp-connect/api/getGameBranches?launcher_id={launcher}", ct);
         var branch = branches.RootElement.GetProperty("data").GetProperty("game_branches").EnumerateArray().First(x => x.GetProperty("game").GetProperty("biz").GetString() == biz).GetProperty("main");
         string query = string.Join("&", new[] { "branch", "package_id", "password" }.Select(k => k + "=" + Uri.EscapeDataString(branch.GetProperty(k).GetString()!)));
@@ -133,11 +133,26 @@ public class Official : IDisposable
         }
         if (!found.SetEquals(wanted) || entries.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new InvalidDataException("官方清单分类缺失或路径重复。");
+        ChannelSdk? sdk = null;
+        if (region == "bili")
+        {
+            using var sdkDoc = await Api($"https://{host}/hyp/hyp-connect/api/getGameChannelSDKs?launcher_id={launcher}&game_ids%5B%5D={client.GameId}&channel=14&sub_channel=0", ct);
+            var candidates = sdkDoc.RootElement.GetProperty("data").GetProperty("game_channel_sdks").EnumerateArray().Where(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).ToList();
+            if (candidates.Count != 1)
+                throw new IOException("B服官方渠道 SDK 信息缺失，已停止更新。");
+            var info = candidates[0];
+            var pkg = info.GetProperty("channel_sdk_pkg");
+            sdk = new() { Version = info.GetProperty("version").GetString()!, Url = pkg.GetProperty("url").GetString()!, Md5 = pkg.GetProperty("md5").GetString()!.ToLowerInvariant(), Size = long.Parse(pkg.GetProperty("size").ToString()), PkgVersionFileName = info.GetProperty("pkg_version_file_name").GetString()! };
+            ValidateUrl(new Uri(sdk.Url));
+            if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > 256 * 1024 * 1024)
+                throw new InvalidDataException("B服 SDK 校验信息无效。");
+        }
         return new()
         {
             Version = version,
             Build = build.GetProperty("build_id").ToString(),
-            Entries = entries
+            Entries = entries,
+            Sdk = sdk
         };
     }
     public void Dispose() => http.Dispose();

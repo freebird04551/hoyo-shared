@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using GenshinShared.App;
 using GenshinShared.Core;
 
@@ -73,6 +74,7 @@ public static class Program
         var values = AppOptions.Parse(["--root", "check", "--output", "update", "usage"]);
         Assert("Option values are never mistaken for commands", values.Root == "check" && values.Output == "update" && values.Action == "usage" && values.IsConsole);
         Assert("Launch commands retain their progress window", !AppOptions.Parse(["launch-cn"]).IsConsole);
+        Assert("Bili launch uses the same progress entry", !AppOptions.Parse(["launch-bili"]).IsConsole);
         Assert("Detection is a console operation", AppOptions.Parse(["--detect"]).IsConsole);
         RejectArguments("Unknown operation is rejected", "not-a-command");
         RejectArguments("Removed demo entry is rejected", "--demo");
@@ -183,6 +185,33 @@ public static class Program
             launchGate.SetResult();
             await Until(() => closed);
             Assert("Desktop entry closes after submitting launch", Footer(window).Text == "国际服启动请求已提交");
+            var three = settings with { BiliDir = Path.Combine(root, "Bili") };
+            Directory.CreateDirectory(three.BiliDir);
+            File.WriteAllText(Path.Combine(three.BiliDir, "config.ini"), "[General]\nchannel=14\ngame_version=\n");
+            Json.Write(Path.Combine(three.DataDir, "settings.json"), three);
+            string? requested = null;
+            window = new MainWindow(root) { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, OperationExecutor = (_, action, report, token) => { requested = action; report("三服已就绪"); return Task.CompletedTask; } };
+            window.Show();
+            await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            Assert("Configured Bili client exposes a third launch action", Button(window, "启动B服").IsEnabled && Button(window, "检查并更新三服").IsEnabled);
+            Click(Button(window, "启动B服"));
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("Bili launch reports its own completion", requested == "launch-bili" && Footer(window).Text == "B服启动请求已提交");
+            Click(Button(window, "检查并更新三服"));
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("Three-client update completion names all clients", Footer(window).Text == "检查完成 · 三服资源已就绪");
+            if (Environment.GetEnvironmentVariable("GENSHIN_SHARED_PREVIEW") is { Length: > 0 } preview)
+            {
+                Descendants<TextBox>(window).Single(t => t.IsReadOnly).Text = "已识别官服、国际服与 B服配置。共用静态资源，登录组件独立。";
+                window.UpdateLayout();
+                var visual = (FrameworkElement)window.Content;
+                var bitmap = new RenderTargetBitmap((int)visual.ActualWidth, (int)visual.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(visual);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var image = File.Create(Path.GetFullPath(preview));
+                encoder.Save(image);
+            }
             Console.WriteLine($"{passed} UI regression tests passed.");
         }
         finally

@@ -31,6 +31,7 @@ public static class Native
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Standard info, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Identity info, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Compression info, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, ref uint info, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, System.Text.StringBuilder s, uint count, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateHardLinkW(string target, string source, IntPtr security);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumeInformationW(string path, System.Text.StringBuilder? name, uint count, out uint serial, out uint max, out uint flags, System.Text.StringBuilder format, uint size);
@@ -102,5 +103,18 @@ public static class Native
             File.Move(tmp, target, true);
         }
         finally { File.Delete(tmp); }
+    }
+    internal static void DeleteName(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReadOnly) == 0)
+        { File.Delete(path); return; }
+        // Remove only this name. Clearing the read-only attribute first would
+        // also change every remaining hard link to the same file.
+        using var handle = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+        uint flags = 0x13; // DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
+        if (!SetFileInformationByHandle(handle, 21, ref flags, 4))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), path);
     }
 }

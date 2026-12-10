@@ -35,4 +35,26 @@ public sealed record Manifest
     public string Version { get; init; } = "";
     public string Build { get; init; } = "";
     public List<Entry> Entries { get; init; } = [];
+    public ChannelSdk? Sdk { get; init; }
+    [JsonIgnore]
+    public IEnumerable<Entry> Files
+    {
+        get
+        {
+            if (Sdk is null)
+                return Entries;
+            var overrides = Sdk.Files.Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Entries.Where(e => !overrides.Contains(e.Name)).Concat(Sdk.Files);
+        }
+    }
+}
+
+public sealed record ChannelSdk
+{
+    public string Version { get; init; } = "";
+    public string Url { get; init; } = "";
+    public string Md5 { get; init; } = "";
+    public long Size { get; init; }
+    public string PkgVersionFileName { get; init; } = "sdk_pkg_version";
+    public List<Entry> Files { get; init; } = [];
 }
