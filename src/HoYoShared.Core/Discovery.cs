@@ -72,6 +72,7 @@ public static class Discovery
     public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        if (explicitRoot != null) explicitRoot = Paths.UserDirectory(explicitRoot);
         List<Candidate> candidates = [];
         List<string> notes = [];
         List<Settings> profiles = [];
@@ -205,6 +206,7 @@ public static class Discovery
             string disk = drive.RootDirectory.FullName;
             var locations = new[]
             {
+                Path.Combine(disk, "HoYoShared", "Games", game.DirectoryName),
                 Path.Combine(disk, "Games", "HoYoShared", "Games", game.DirectoryName),
                 Path.Combine(disk, "Games", game.DirectoryName),
                 Path.Combine(disk, "Program Files", "HoYoPlay"),
@@ -230,11 +232,7 @@ public static class Discovery
         string work = config?.Root ?? "";
         if (work.Length == 0 && candidates.FirstOrDefault() is { } anchor)
         {
-            string proposed = Path.Combine(Path.GetPathRoot(anchor.Path)!, "Games", "HoYoShared", "Games", game.DirectoryName);
-            work = proposed;
-            int number = 2;
-            while (Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())
-                work = proposed + "-" + number++;
+            work = WorkspaceLayout.SuggestRoot(game.Id, anchor.Path, token);
         }
         var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ClientsInOrder.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
             ?? candidates.FirstOrDefault(c => c.Region == x.Id)?.Path ?? "");
@@ -248,12 +246,12 @@ public static class Discovery
     {
         token.ThrowIfCancellationRequested();
         var game = GameCatalog.Get(gameId);
-        work = Paths.Canonical(work);
+        work = Paths.UserDirectory(work);
         var clients = selected.Where(x => !string.IsNullOrWhiteSpace(x.Directory)).Select(x =>
         {
             token.ThrowIfCancellationRequested();
             _ = game.Client(x.Id);
-            string path = Paths.Canonical(x.Directory);
+            string path = Paths.UserDirectory(x.Directory);
             return x with { Directory = path };
         }).ToList();
         Settings settings;

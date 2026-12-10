@@ -104,6 +104,27 @@ public sealed record Settings
 
 public static class Paths
 {
+    public static string UserDirectory(string value)
+    {
+        value = value.Trim();
+        if (value.Length >= 2 && value[0] == value[^1] && value[0] is '"' or '\'')
+            value = value[1..^1].Trim();
+        value = value.Replace('/', '\\');
+        if (value.Length < 3 || !char.IsAsciiLetter(value[0]) || value[1] != ':' || value[2] != '\\' || !Path.IsPathFullyQualified(value))
+            throw new IOException("请输入本地磁盘上的完整文件夹路径，例如 E:\\HoYoShared\\Games\\Genshin。");
+        if (value.IndexOfAny(['"', '<', '>', '|', '*', '?']) >= 0 || value.Any(char.IsControl) || value[2..].Contains(':') ||
+            value[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries).Any(x => x is not "." and not ".." && (x.EndsWith(' ') || x.EndsWith('.') || IsDevice(x))))
+            throw new IOException("文件夹路径包含无效字符，请重新选择目录。");
+        string path = Path.GetFullPath(char.ToUpperInvariant(value[0]) + value[1..]);
+        if (Equal(path, Path.GetPathRoot(path)!))
+            throw new IOException("请选择一个文件夹，不要直接使用磁盘根目录。");
+        if (File.Exists(path))
+            throw new IOException("请选择文件夹，而不是文件。");
+        path = Canonical(path);
+        if (Equal(path, Path.GetPathRoot(path)!))
+            throw new IOException("请选择一个文件夹，不要直接使用磁盘根目录。");
+        return path;
+    }
     public static bool Equal(string a, string b) => string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
     public static bool Inside(string path, string root) => Equal(path, root) || Path.GetFullPath(path).StartsWith(Path.GetFullPath(root).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
     public static string Canonical(string path)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0-preview.4
+
+- Default new management directories to `<volume>:\HoYoShared\Games\<Game>` and use the same collision-aware suggestion for discovery and manual folder selection.
+- Normalize quoted paths, slash direction and absolute paths consistently for saved directories and command-line roots; reject ambiguous or invalid Windows paths.
+- Keep existing workspace locations compatible without automatically moving game resources.
+
 ## 0.6.0-preview.3
 
 - Replace development/history-oriented setup text with concise end-user directory and progress messages; keep compatibility limits and file-protection guidance visible.

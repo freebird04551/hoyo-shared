@@ -8,6 +8,29 @@ internal static class ConfigurationTests
         void Test(string name, Func<bool> check) { if (!check()) throw new Exception(name); Console.WriteLine("PASS " + name); passed++; }
         bool Reject(Action action) { try { action(); return false; } catch (IOException) { return true; } }
         string root = Path.Combine(temporaryRoot, "Configuration");
+        Test("User directories normalize quotes, slashes and parent segments", () => Paths.Equal(Paths.UserDirectory("  \"" + Path.Combine(root, "unused", "..", "管理 目录").Replace('\\', '/') + "\"  "), Path.Combine(root, "管理 目录")));
+        foreach (string invalid in new[] { "", "relative", "E:relative", @"\relative", @"\\server\share", @"E:\", @"E:\folder:stream", @"E:\folder.\child", @"E:\folder \child", @"E:\CON\child", "E:\\bad\nname" })
+            Test("Reject ambiguous user directory " + invalid.Replace('\n', ' '), () => Reject(() => Paths.UserDirectory(invalid)));
+        string proposed = Path.Combine(root, "Suggested");
+        Test("A new workspace uses the proposed root", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed);
+        Directory.CreateDirectory(proposed);
+        Test("An empty management directory is reused", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed);
+        File.WriteAllText(Path.Combine(proposed, "unrelated.txt"), "keep");
+        File.WriteAllText(proposed + "-2", "occupied by file");
+        Test("Occupied directories and files are skipped without mutation", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed + "-3" && File.ReadAllText(proposed + "-2") == "occupied by file");
+        string reusable = Path.Combine(root, "Reusable");
+        var reusableSettings = Settings.Create(reusable, "starrail", [new("cn", Path.Combine(root, "ReusableClient"))]);
+        Json.Write(Path.Combine(reusableSettings.DataDir, "settings.json"), reusableSettings);
+        Test("An existing valid workspace for the same game is reused", () => Paths.Equal(WorkspaceLayout.AvailableRoot("starrail", reusable), reusable));
+        Test("An existing workspace for another game is not reused", () => WorkspaceLayout.AvailableRoot("genshin", reusable) == reusable + "-2");
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            bool stopped = false;
+            try { WorkspaceLayout.AvailableRoot("starrail", proposed, cancelled.Token); }
+            catch (OperationCanceledException) { stopped = true; }
+            Test("Workspace selection honors cancellation", () => stopped);
+        }
         var settings = Settings.Create(root, "starrail", [new("cn", Path.Combine(root, "CN"))]);
         Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
         Settings.EnsureCurrent(settings);

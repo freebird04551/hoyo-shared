@@ -4,12 +4,12 @@
 
 ~~~powershell
 HoYoShared.exe --game starrail --detect --output detection.json
-HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" update
-HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" check --output check.json
-HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" verify --output verify.json
-HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" usage --output usage.json
-HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" clear-cache
-HoYoShared.exe --root "D:\Games\HoYoShared\Games\StarRail" probe --output official.json
+HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" update
+HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" check --output check.json
+HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" verify --output verify.json
+HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" usage --output usage.json
+HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" clear-cache
+HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" probe --output official.json
 ~~~
 
 - update：检查更新并整理共享资源。

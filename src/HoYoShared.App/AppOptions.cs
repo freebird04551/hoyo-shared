@@ -25,7 +25,7 @@ internal sealed record AppOptions(string? Root, string? Output, string? Action, 
             switch (argument)
             {
                 case "--root":
-                    root = Value();
+                    root = Paths.UserDirectory(Value());
                     break;
                 case "--game":
                     game = Value();

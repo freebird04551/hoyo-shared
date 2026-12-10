@@ -49,7 +49,7 @@ tests/
 ## 推荐磁盘结构
 
 ```text
-E:\Games\HoYoShared\
+E:\HoYoShared\
   Manager\HoYoShared.exe
   Games\
     Genshin\

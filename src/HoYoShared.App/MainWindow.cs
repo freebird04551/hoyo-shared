@@ -170,7 +170,21 @@ public sealed class MainWindow : Window
         var label = new TextBlock { Text = title, Width = 100, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(label, Dock.Left);
         row.Children.Add(label);
-        var browse = Button("选择", () => { var d = new OpenFolderDialog { Title = "选择" + title }; if (Directory.Exists(text.Text)) d.InitialDirectory = text.Text; if (d.ShowDialog(this) == true) { text.Text = d.FolderName; if (work.Text.Length == 0 && !ReferenceEquals(text, work)) work.Text = Path.Combine(Path.GetPathRoot(d.FolderName)!, "Games", "HoYoShared", "Games", game.DirectoryName); } return Task.CompletedTask; });
+        var browse = Button("选择", async () =>
+        {
+            var dialog = new OpenFolderDialog { Title = "选择" + title };
+            if (Directory.Exists(text.Text)) dialog.InitialDirectory = text.Text;
+            if (dialog.ShowDialog(this) != true) return;
+            text.Text = dialog.FolderName;
+            if (work.Text.Length == 0 && !ReferenceEquals(text, work))
+            {
+                string gameId = game.Id, directory = dialog.FolderName, suggested = "";
+                await RunTask("正在选择管理目录…", async (_, token) =>
+                {
+                    suggested = await Task.Run(() => WorkspaceLayout.SuggestRoot(gameId, directory, token), token);
+                }, () => work.Text = suggested);
+            }
+        });
         browse.Margin = new Thickness(8, 0, 0, 0);
         browse.Padding = new Thickness(14, 5, 14, 5);
         DockPanel.SetDock(browse, Dock.Right);

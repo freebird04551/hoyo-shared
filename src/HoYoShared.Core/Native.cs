@@ -55,15 +55,19 @@ public static class Native
         string s = b.ToString();
         return s.StartsWith("\\\\?\\UNC\\") ? "\\\\" + s[8..] : s.StartsWith("\\\\?\\") ? s[4..] : s;
     }
-    public static (uint Serial, string Format) Volume(string p)
+    public static string VolumeRoot(string p)
     {
         while (!Directory.Exists(p))
             p = Path.GetDirectoryName(p) ?? throw new IOException("找不到分区。");
         var b = new System.Text.StringBuilder(32768);
         if (!GetVolumePathNameW(p, b, (uint)b.Capacity))
             throw new Win32Exception(Marshal.GetLastWin32Error());
+        return b.ToString();
+    }
+    public static (uint Serial, string Format) Volume(string p)
+    {
         var f = new System.Text.StringBuilder(64);
-        if (!GetVolumeInformationW(b.ToString(), null, 0, out var serial, out _, out _, f, 64))
+        if (!GetVolumeInformationW(VolumeRoot(p), null, 0, out var serial, out _, out _, f, 64))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return (serial, f.ToString());
     }

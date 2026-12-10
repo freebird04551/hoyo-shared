@@ -66,15 +66,19 @@ public static class Program
     {
         try
         { AppOptions.Parse(args); }
-        catch (ArgumentException) { Assert(name, true); return; }
+        catch (Exception e) when (e is ArgumentException or IOException) { Assert(name, true); return; }
         throw new Exception(name);
     }
     static async Task Run()
     {
         UserFacingMessages();
         Assert("No arguments opens the resource manager", !AppOptions.Parse([]).IsConsole);
-        var parsed = AppOptions.Parse(["--root", "check", "--output", "update", "usage"]);
-        Assert("Option values are not mistaken for commands", parsed.Root == "check" && parsed.Output == "update" && parsed.Action == "usage");
+        string optionRoot = Path.Combine(Path.GetTempPath(), "check");
+        var parsed = AppOptions.Parse(["--root", optionRoot, "--output", "update", "usage"]);
+        Assert("Option values are not mistaken for commands", Paths.Equal(parsed.Root!, optionRoot) && parsed.Output == "update" && parsed.Action == "usage");
+        Assert("Quoted root paths normalize consistently", Paths.Equal(AppOptions.Parse(["--root", "\"" + optionRoot.Replace('\\', '/') + "\"", "check"]).Root!, optionRoot));
+        RejectArguments("Relative workspace roots are rejected", "--root", "relative", "check");
+        RejectArguments("Drive-relative workspace roots are rejected", "--root", "E:relative", "check");
         Assert("Game-specific detection remains available", AppOptions.Parse(["--game", "starrail", "--detect"]).IsConsole);
         RejectArguments("Removed official-client launch command is rejected", "launch-cn");
         RejectArguments("Removed overseas launch command is rejected", "launch-global");
@@ -82,7 +86,7 @@ public static class Program
         RejectArguments("Unknown commands are rejected", "not-a-command");
         RejectArguments("Unknown games are rejected", "--game", "unknown", "--detect");
         RejectArguments("Missing option values are rejected", "--root");
-        RejectArguments("Repeated options are rejected", "--root", "a", "--root", "b");
+        RejectArguments("Repeated options are rejected", "--root", optionRoot, "--root", optionRoot);
         RejectArguments("Conflicting commands are rejected", "check", "update");
         RejectArguments("Detection cannot replace a command", "--detect", "update");
         RejectArguments("GUI cannot silently ignore output", "--output", "ignored.json");
