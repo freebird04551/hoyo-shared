@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0-preview.1
+
+- Require one configuration schema for all games: explicit game ID, client list and layout version 3; reject unknown and incomplete settings instead of importing legacy fields.
+- Remove legacy profiles, state/transaction/stage names, fingerprint-cache imports and SDK marker fallbacks; use one set of metadata names throughout.
+- Validate every committed client marker before removing any rollback backup, and reject malformed recovery item lists or paths before directory operations.
+- Add multi-game interrupted-rollback and backup-ownership tests, mixed-version Genshin coverage and restoration of sharing after an externally replaced file.
+
 ## 0.6.0-preview.14
 
 - Reduce the default width from 640 to 610 device-independent pixels based on the measured operation-button row, removing excess right-hand space while keeping the standard six buttons on one line.

@@ -132,20 +132,9 @@ public static class Discovery
             }
         }
         Root(explicitRoot);
-        Root(Environment.GetEnvironmentVariable("HOYO_SHARED_ROOT") ?? Environment.GetEnvironmentVariable("GENSHIN_SHARED_ROOT"));
+        Root(Environment.GetEnvironmentVariable("HOYO_SHARED_ROOT"));
         foreach (var entry in library.Workspaces.Where(x => x.GameId == game.Id))
             Root(entry.Root);
-        if (game.Id == "genshin")
-        {
-            try
-            {
-                var old = Json.Read<Dictionary<string, string>>(Library.LegacyProfilePath);
-                if (old?.TryGetValue("root", out var path) == true)
-                    Root(path);
-            }
-            catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-            { notes.Add("一份保存的目录记录无法读取，已跳过。"); }
-        }
         string executableDirectory = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory)!;
         Root(executableDirectory);
         Root(Path.GetDirectoryName(executableDirectory));
@@ -264,20 +253,12 @@ public static class Discovery
                 throw new IOException("此资源目录属于另一款游戏。");
             bool changed = !existing.ClientsInOrder.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
                 .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
-            if (changed && (File.Exists(new WorkspaceLayout(existing).TransactionFile) || File.Exists(Path.Combine(existing.DataDir, "auto-transaction.json"))))
+            if (changed && File.Exists(new WorkspaceLayout(existing).TransactionFile))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
             foreach (var old in existing.ClientsInOrder)
                 if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
                     throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的资源目录。");
             settings = existing with { Clients = clients };
-            // Keep the directory fields used by existing Genshin workspaces.
-            if (existing.LayoutVersion < 3)
-                settings = settings with
-                {
-                    CnDir = clients.FirstOrDefault(x => x.Id == "cn")?.Directory ?? "",
-                    GlobalDir = clients.FirstOrDefault(x => x.Id == "global")?.Directory ?? "",
-                    BiliDir = clients.FirstOrDefault(x => x.Id == "bili")?.Directory ?? ""
-                };
         }
         else
         {

@@ -11,4 +11,5 @@ public sealed record ClientInfo(string Id, string Name, string Executable, strin
 }
 
 public sealed record ClientInstall(ClientInfo Info, string Directory);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public sealed record ClientPath(string Id, string Directory);

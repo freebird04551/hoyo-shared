@@ -129,7 +129,7 @@ public class Official : IDisposable
             string checksum = m.GetProperty("checksum").GetString()!.ToLowerInvariant();
             if (!Hashes.IsDigest(checksum))
                 throw new InvalidDataException("清单校验字段无效。");
-            string file = Paths.Safe(cache, $"csharp-{region}-{category}-{checksum}.json");
+            string file = Paths.Safe(cache, $"manifest-{region}-{category}-{checksum}.json");
             var parsed = Json.Read<List<Entry>>(file);
             if (parsed is null)
             {

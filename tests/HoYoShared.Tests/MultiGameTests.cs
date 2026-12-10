@@ -85,7 +85,7 @@ internal static class MultiGameTests
             Download = new() { UrlPrefix = china ? "https://fixture.mihoyo.com" : "https://fixture.hoyoverse.com" }
         };
         var resourceIds = new HashSet<string>();
-        foreach (var game in GameCatalog.All.Where(x => x.Id != "genshin"))
+        foreach (var game in GameCatalog.All)
         {
             string root = Path.Combine(temporaryRoot, "Games", game.Id);
             var settings = Settings.Create(root, game.Id, [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
@@ -97,9 +97,9 @@ internal static class MultiGameTests
             }
             Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
             var cn = game.Client("cn"); var global = game.Client("global");
-            string bundleName = "/StreamingAssets/Asb/common" + (game.Id == "starrail" ? ".block" : ".unity3d");
+            string bundleName = "/StreamingAssets/Asb/common" + (game.Id == "starrail" ? ".block" : game.Id == "genshin" ? ".blk" : ".unity3d");
             var cnManifest = new Manifest { Version = "2.0.0", Entries = [FileEntry(cn.DataDirectory + bundleName, resource, true), FileEntry(cn.Executable, executable, true)] };
-            var glManifest = new Manifest { Version = game.Id == "honkai3" ? "1.0.0" : "2.0.0", Entries = [FileEntry(global.DataDirectory + bundleName, resource, false), FileEntry(global.Executable, executable, false)] };
+            var glManifest = new Manifest { Version = game.Id is "genshin" or "honkai3" ? "1.0.0" : "2.0.0", Entries = [FileEntry(global.DataDirectory + bundleName, resource, false), FileEntry(global.Executable, executable, false)] };
             using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
             using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
             engine.Update().GetAwaiter().GetResult();
@@ -115,7 +115,7 @@ internal static class MultiGameTests
                 Test(game.Id + " writes the declared audio marker for a new client", () => File.ReadAllText(Paths.Safe(glp.Directory, global.DataDirectory + "/" + game.AudioScanPath)).Trim() == "Chinese");
             var checkedClients = JsonSerializer.SerializeToElement(engine.Check(), Json.Options).GetProperty("clients");
             Test(game.Id + " verifies both installed client manifests", () => checkedClients.GetArrayLength() == 2 && checkedClients.EnumerateArray().All(x => x.GetProperty("failed_files").GetArrayLength() == 0));
-            Test(game.Id + " rejects foreign-game static paths", () => !game.CanShare(cnManifest.Entries[0] with { Name = "YuanShen_Data/StreamingAssets/common.unity3d" }));
+            Test(game.Id + " rejects foreign-game static paths", () => !game.CanShare(cnManifest.Entries[0] with { Name = (game.Id == "genshin" ? "StarRail_Data" : "YuanShen_Data") + "/StreamingAssets/common.unity3d" }));
             Test(game.Id + " maintains isolated transaction ownership", () => !File.Exists(new WorkspaceLayout(settings).TransactionFile) && Json.Read<PoolMarker>(Path.Combine(settings.SharedDir, new WorkspaceLayout(settings).PoolMarker))?.GameId == game.Id);
             if (game.Id == "starrail")
             {
@@ -138,7 +138,7 @@ internal static class MultiGameTests
                 Test("New-layout interrupted transactions can resume and clean their own backups", () => !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
             }
         }
-        Test("Identical bytes from different games remain separate objects", () => resourceIds.Count == GameCatalog.All.Count - 1);
+        Test("Identical bytes from different games remain separate objects", () => resourceIds.Count == GameCatalog.All.Count);
 
         var rail = GameCatalog.Get("starrail");
         string singleRoot = Path.Combine(temporaryRoot, "SingleClient");

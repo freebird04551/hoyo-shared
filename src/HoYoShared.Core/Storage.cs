@@ -23,43 +23,31 @@ public static class Json
     }
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Settings
 {
-    public string GameId { get; init; } = "genshin";
+    [JsonRequired] public string GameId { get; init; } = "";
+    [JsonRequired]
     public List<ClientPath> Clients { get; init; } = [];
-    public string GlobalDir { get; init; } = "";
-    public string CnDir { get; init; } = "";
-    public string BiliDir { get; init; } = "";
     public string SharedDir { get; init; } = "";
     public string CacheDir { get; init; } = "";
     public string BackupDir { get; init; } = "";
     public string DataDir { get; init; } = "";
     public string ResourceDownloadSource { get; init; } = "cn";
     public string[] Languages { get; init; } = ["zh-cn"];
-    public int LayoutVersion { get; init; } = 2;
+    [JsonRequired] public int LayoutVersion { get; init; } = 3;
     [JsonIgnore] public string Root => Path.GetDirectoryName(DataDir)!;
     [JsonIgnore] public GameDefinition Game => GameCatalog.Get(GameId);
     [JsonIgnore] public string ScopeName => ClientsInOrder.Count switch { 0 => "无管理客户端", 1 => "客户端", 2 => "两服", 3 => "三服", int count => count + "个客户端" };
     [JsonIgnore]
-    public IReadOnlyList<ClientInstall> ClientsInOrder => Clients.Count > 0
-        ? Clients.Select(x => new ClientInstall(Game.Client(x.Id), x.Directory)).ToArray()
-        : GameId == "genshin" ? BiliDir.Length == 0
-            ? [new(Game.Client("global"), GlobalDir), new(Game.Client("cn"), CnDir)]
-            : [new(Game.Client("global"), GlobalDir), new(Game.Client("cn"), CnDir), new(Game.Client("bili"), BiliDir)]
-        : [];
+    public IReadOnlyList<ClientInstall> ClientsInOrder => Clients.Select(x => new ClientInstall(Game.Client(x.Id), x.Directory)).ToArray();
+    public string ClientDirectory(string id) => Clients.Single(x => x.Id == id).Directory;
     public static Settings Load(string root)
     {
         var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。");
         c.Validate();
         if (!Paths.Equal(c.DataDir, Path.Combine(root, "Data")))
             throw new IOException("保存的目录设置与当前资源目录不一致，请确认所选目录。");
-        string legacy = Path.Combine(c.DataDir, "client-management.json");
-        if (File.Exists(legacy))
-        {
-            using var record = JsonDocument.Parse(File.ReadAllText(legacy));
-            if (record.RootElement.ValueKind != JsonValueKind.Object || !record.RootElement.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() != 0)
-                throw new IOException("工作区仍含旧版暂停记录，请先使用旧版处理后再升级，避免误补回客户端。");
-        }
         return c;
     }
     public static void EnsureCurrent(Settings settings)
@@ -67,7 +55,6 @@ public sealed record Settings
         if (File.Exists(Path.Combine(settings.DataDir, "settings.json")) && JsonSerializer.Serialize(Load(settings.Root), Json.Options) != JsonSerializer.Serialize(settings, Json.Options))
             throw new IOException("工作区配置已变化，请重新识别后重试。");
     }
-    public static Settings Create(string root, string global, string cn) => new() { GlobalDir = Paths.Canonical(global), CnDir = Paths.Canonical(cn), DataDir = Path.Combine(root, "Data"), CacheDir = Path.Combine(root, "Cache"), BackupDir = Path.Combine(root, "Backups"), SharedDir = Path.Combine(root, "Shared") };
     public static Settings Create(string root, string game, IEnumerable<ClientPath> clients) => new()
     {
         GameId = game,
@@ -77,6 +64,12 @@ public sealed record Settings
     };
     public void Validate()
     {
+        if (LayoutVersion != 3)
+            throw new IOException("配置版本不支持，请使用当前格式的配置。");
+        if (Clients is not { Count: > 0 })
+            throw new IOException("请至少填写一个区服的游戏目录。");
+        if (Clients.Any(x => x == null || string.IsNullOrWhiteSpace(x.Id) || string.IsNullOrWhiteSpace(x.Directory)))
+            throw new IOException("客户端配置不完整，请检查区服和目录。");
         var clients = ClientsInOrder;
         if (clients.Count == 0 || clients.Select(x => x.Info.Id).Distinct().Count() != clients.Count)
             throw new IOException("请至少填写一个区服的游戏目录，同一区服不能重复配置。");
@@ -231,18 +224,17 @@ public static class Paths
 public sealed class Hashes : IDisposable
 {
     public static bool IsDigest(string value) => value.Length == 32 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
-    readonly string path; readonly Dictionary<string, string> values; readonly Dictionary<string, string> legacy;
+    readonly string path; readonly Dictionary<string, string> values;
     readonly CancellationToken token;
     readonly Action<Entry, long>? progress;
     readonly Stopwatch checkpoint = Stopwatch.StartNew();
     int unsaved;
-    public Hashes(string data, string cacheName = "csharp-hash-cache.json", CancellationToken token = default, Action<Entry, long>? progress = null)
+    public Hashes(string data, string cacheName = "hashes.json", CancellationToken token = default, Action<Entry, long>? progress = null)
     {
         this.token = token;
         this.progress = progress;
         path = Path.Combine(data, cacheName);
         values = Json.Read<Dictionary<string, string>>(path) ?? [];
-        legacy = Json.Read<Dictionary<string, string>>(Path.Combine(data, "hash-cache.json")) ?? [];
     }
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
     public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null)
@@ -280,11 +272,6 @@ public sealed class Hashes : IDisposable
             return false;
         if (!force && values.TryGetValue(before.Fingerprint, out var cached))
             return cached == e.Md5;
-        if (!force && legacy.TryGetValue(before.LegacyKey, out var imported))
-        {
-            Remember(before.Fingerprint, imported);
-            return imported == e.Md5;
-        }
         string digest = Digest(p, token, progress == null ? null : read => progress(e, read));
         if (Native.Stat(p).Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);

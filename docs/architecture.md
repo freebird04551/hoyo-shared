@@ -32,7 +32,7 @@ src/
       ResourceSelection.cs    基础包、删除分类与资源黑名单
     Library.cs                游戏库索引、工作区归属、管理器位置
     Discovery.cs              官方安装记录、注册表和有限目录识别
-    WorkspaceLayout.cs        新布局与旧原神布局的兼容映射
+    WorkspaceLayout.cs        统一的状态、缓存、暂存和回滚路径
     Official.cs               官方接口、Sophon 清单和下载
     SophonCategories.cs       按官方分类选择资源与语音
     SdkPackageCache.cs        渠道 SDK 验证、隔离缓存与解压
@@ -53,9 +53,6 @@ E:\HoYoShared\
   Manager\HoYoShared.exe
   Games\
     Genshin\
-      CN\
-      Global\
-      Bili\
       Shared\objects\
       Data\
       Cache\chunks\
@@ -63,7 +60,7 @@ E:\HoYoShared\
       Cache\staging\
       Backups\
     StarRail\
-      CN\ ...
+      Shared\、Data\、Cache\、Backups\
     ZenlessZoneZero\ ...
     HonkaiImpact3rd\ ...
     PetitPlanet\ ...
@@ -71,25 +68,27 @@ E:\HoYoShared\
 
 这是一套推荐布局。客户端和已有工作区都可以保留原位置，由游戏库记录真实路径；无需为了目录整齐而复制整套游戏或新增目录联接。管理器程序可以位于其他磁盘。
 
-已有工作区（例如 `E:\Games\Genshin`）可继续原位使用，由游戏库登记其路径。程序不会自动移动客户端或共享资源。
+游戏客户端通常保留在各官方启动器的安装目录；上面的 `Games\游戏名` 用于保存工具管理的共享资源和数据。
+
+各游戏的资源目录由游戏库登记。程序不会自动移动客户端或共享资源。
 
 ## 配置
 
-`%LOCALAPPDATA%\HoYoShared\library.json` 保存工作区索引和最近保存配置的游戏。它不保存账号或登录凭据。旧版 manager_executable 字段不再使用。
+`%LOCALAPPDATA%\HoYoShared\library.json` 保存工作区索引和最近保存配置的游戏。它不保存账号或登录凭据，只接受当前定义的索引字段。
 
-每个工作区有自己的 `Data/settings.json`。新配置使用布局版本 3，以 `game_id` 和 `clients` 数组表达任意数量的渠道，例如：
+每个工作区有自己的 `Data/settings.json`。配置统一使用布局版本 3，以 `game_id` 和 `clients` 数组表达任意数量的渠道，例如：
 
 ```json
 {
   "game_id": "starrail",
   "clients": [
-    { "id": "cn", "directory": "E:\\Games\\HoYoShared\\Games\\StarRail\\CN" },
-    { "id": "global", "directory": "E:\\Games\\HoYoShared\\Games\\StarRail\\Global" }
+    { "id": "cn", "directory": "E:\\Program Files\\miHoYo Launcher\\games\\Star Rail Game" },
+    { "id": "global", "directory": "E:\\Program Files\\HoYoPlay\\games\\Star Rail Games" }
   ],
-  "shared_dir": "E:\\Games\\HoYoShared\\Games\\StarRail\\Shared",
-  "data_dir": "E:\\Games\\HoYoShared\\Games\\StarRail\\Data",
-  "cache_dir": "E:\\Games\\HoYoShared\\Games\\StarRail\\Cache",
-  "backup_dir": "E:\\Games\\HoYoShared\\Games\\StarRail\\Backups",
+  "shared_dir": "E:\\HoYoShared\\Games\\StarRail\\Shared",
+  "data_dir": "E:\\HoYoShared\\Games\\StarRail\\Data",
+  "cache_dir": "E:\\HoYoShared\\Games\\StarRail\\Cache",
+  "backup_dir": "E:\\HoYoShared\\Games\\StarRail\\Backups",
   "resource_download_source": "cn",
   "languages": ["zh-cn"],
   "layout_version": 3
@@ -107,22 +106,24 @@ E:\HoYoShared\
 5. 所有参与客户端准备好后，记录事务并切换目录。失败时恢复原目录，成功后清理本次备份。
 6. 仅在同一游戏内对允许共享且大小、MD5 完全相同的资源建立硬链接，保存各客户端的独立版本状态。
 
-新工作区允许区服版本错峰，只共享内容确实一致的文件。旧原神布局继续沿用原有“正式版本一致才更新”的行为，以免改变已有安装的更新策略。
+各游戏均允许区服版本错峰，只共享内容确实一致的文件。
 
 同一游戏运行或官方启动器仍打开时停止修改客户端。维护由用户手动执行，无游戏启动、卸载或快捷方式操作，不安装常驻后台服务。
 
-## 兼容原神旧版
+## 元数据职责
 
-- 读取旧 `GenshinShared/profile.json`，找到现有工作区。
-- 未更改旧配置时，保留原文件和布局版本，不重建共享资源。
-- `WorkspaceLayout` 继续识别旧事务、对象池标记、暂存目录和校验缓存。
-- 保留 update、check、verify、usage、clear-cache、probe 和目录识别；移除 launch-* 命令。
-- 三个官方启动器的旧目录联接继续保留。软件改名不会重写官方启动器的安装记录。
+- `settings.json`：游戏 ID、客户端列表、资源路径和下载设置。
+- `state.json`：最近一次成功维护的版本与共享总量。
+- `hashes.json`：按文件标识、大小和修改时间保存已完成的内容校验。
+- `transaction.json`：更新期间参与切换的客户端、暂存路径、备份路径和阶段；成功清理后删除。
+- `.hoyo-pool.json`、`.hoyo-shared-stage.json`、`.hoyo-sdk-cache.json`：分别确认对象池、暂存客户端和登录组件缓存的归属。
+
+只接受当前格式，字段和路径不一致时停止处理；不加载旧版路径、状态或标记。清理回滚备份前先验证所有参与客户端的归属，避免验证到一半才发现异常。
 
 ## 验证边界
 
-游戏目录识别、官方清单校验、离线更新事务和实际登录是不同层次的验证。原神已有三服文件检查及官服、国际服启动验证；B服登录及其他游戏仍需实机验证。其余游戏在界面中标记为待实机验证，公开说明清单与离线测试的范围。未公开 Windows 客户端的作品、移动端和云游戏不套用此资源模型。
+游戏目录识别、官方清单校验、离线更新事务和实际登录是不同层次的验证。原神已有三服文件检查及官服、国际服启动验证；B服登录及其他游戏仍需实机验证。离线测试覆盖各游戏的独立更新、共享、配置和恢复流程，不代表已经完成所有渠道的实际登录验证。未公开 Windows 客户端的作品、移动端和云游戏不套用此资源模型。
 
 官方协议线索参考 [Starward](https://github.com/Scighost/Starward) 与 [SophonDownloader](https://github.com/DangoRepo/SophonDownloader)，运行时使用各游戏的官方接口与 CDN。没有复制或分发游戏资源。
 
-新版不保留暂停状态管理流程。配置加载时只对非空旧暂停记录进行拒绝检查，避免直接升级时误恢复其客户端；不存在记录的工作区不增加界面或状态。工作区操作会比较磁盘上的目录配置，拒绝其他窗口修改后留下的旧配置。
+工作区操作会比较磁盘上的目录配置，拒绝其他窗口修改后留下的过期设置。

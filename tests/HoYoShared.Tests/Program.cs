@@ -67,11 +67,11 @@ try
         Test("Zstandard decompression", () => Assert(Official.Decode(compressed, new() { Compression = 1 }, bytes.Length).SequenceEqual(bytes)));
         Test("Decompression size bound", () => Throws(() => Official.Decode(bytes, new() { Compression = 0 }, bytes.Length + 1)));
     }
-    var settings = Settings.Create(root, Path.Combine(root, "Global"), Path.Combine(root, "CN"));
-    foreach (var p in new[] { settings.GlobalDir, settings.CnDir, settings.DataDir, settings.CacheDir, settings.SharedDir, settings.BackupDir })
+    var settings = Settings.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN"))]);
+    foreach (var p in new[] { settings.ClientDirectory("global"), settings.ClientDirectory("cn"), settings.DataDir, settings.CacheDir, settings.SharedDir, settings.BackupDir })
         Directory.CreateDirectory(p);
     Test("Same NTFS volume configuration", settings.Validate);
-    Test("Reject overlapping configuration", () => Throws(() => (settings with { CnDir = settings.GlobalDir }).Validate()));
+    Test("Reject overlapping configuration", () => Throws(() => (settings with { Clients = [new("cn", settings.ClientDirectory("global")), new("global", settings.ClientDirectory("global"))] }).Validate()));
     string source = Path.Combine(root, "source.dat"), linked = Path.Combine(root, "linked.dat");
     File.WriteAllBytes(source, bytes);
     Test("Native hardlink identity", () => { Native.Link(source, linked); Assert(Native.Stat(source).Id == Native.Stat(linked).Id && Native.Stat(source).Links == 2); });
@@ -88,7 +88,6 @@ try
         { Paths.DeleteTree(backup, root); Assert(File.ReadAllBytes(retained).SequenceEqual(bytes) && (File.GetAttributes(retained) & FileAttributes.ReadOnly) != 0 && Native.Stat(retained).Links == 1); }
         finally { File.SetAttributes(retained, FileAttributes.Normal); }
     });
-    Test("Legacy fingerprint cache import", () => { var st = Native.Stat(source); Json.Write(Path.Combine(settings.DataDir, "hash-cache.json"), new Dictionary<string, string> { { st.LegacyKey, md5 } }); Assert(new Hashes(settings.DataDir).Matches(source, entry)); });
     Test("Lock excludes second manager", () => { using var first = Engine.Lock(settings); Throws(() => { using var second = Engine.Lock(settings); }); });
     var index = new Dictionary<(string, int), List<LocalChunk>>();
     Engine.AddIndex(index, new()
@@ -103,34 +102,34 @@ try
         File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
         Test("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
         Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
-        Test("Failed reconstruction removes temporary file", () => Assert(!File.Exists(Path.Combine(root, "bad.dat.csharp-part"))));
+        Test("Failed reconstruction removes temporary file", () => Assert(!File.Exists(Path.Combine(root, "bad.dat.hoyo-part"))));
         Test("Cache cleaner preserves unrelated files", () => { string unknown = Path.Combine(settings.CacheDir, "chunks", "keep.txt"); File.WriteAllText(unknown, "keep"); Assert(engine.ClearCache() == bytes.Length && File.Exists(unknown)); });
         string id = Guid.NewGuid().ToString("N");
         var items = new List<SwitchItem>();
         foreach (var r in new[] { "global", "cn" })
-            items.Add(new(r, r == "cn" ? settings.CnDir : settings.GlobalDir, Path.Combine(settings.CacheDir, "staging", r == "cn" ? "CSharpCN" : "CSharpGlobal"), Path.Combine(settings.BackupDir, "csharp-" + id + "-" + r), true));
+            items.Add(new(r, settings.ClientDirectory(r), new WorkspaceLayout(settings).Stage(r), new WorkspaceLayout(settings).Backup(id, r), true));
         var tx = new Transaction(id, "switching", "1.0.0", items);
         foreach (var item in items)
         {
             File.WriteAllText(Path.Combine(item.Root, "old.txt"), item.Region);
             Directory.CreateDirectory(item.Stage);
-            Json.Write(Path.Combine(item.Stage, ".genshin-csharp-stage.json"), new StageMarker("GenshinShared.CSharp", id, item.Region));
+            Json.Write(Path.Combine(item.Stage, ".hoyo-shared-stage.json"), new StageMarker("HoYoShared", id, item.Region, "genshin"));
         }
         Directory.Move(items[0].Root, items[0].Backup);
         Directory.Move(items[0].Stage, items[0].Root);
         Directory.Move(items[1].Root, items[1].Backup);
-        Json.Write(Path.Combine(settings.DataDir, "csharp-transaction.json"), tx);
-        Test("Crash between directory renames rolls both clients back", () => { engine.Recover(); Assert(File.ReadAllText(Path.Combine(settings.GlobalDir, "old.txt")) == "global" && File.ReadAllText(Path.Combine(settings.CnDir, "old.txt")) == "cn"); Assert(Directory.Exists(items[0].Stage) && Directory.Exists(items[1].Stage)); });
-        Test("Recovery refuses forged external backup path", () => { Json.Write(Path.Combine(settings.DataDir, "csharp-transaction.json"), tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] }); Throws(engine.Recover); });
+        Json.Write(Path.Combine(settings.DataDir, "transaction.json"), tx);
+        Test("Crash between directory renames rolls both clients back", () => { engine.Recover(); Assert(File.ReadAllText(Path.Combine(settings.ClientDirectory("global"), "old.txt")) == "global" && File.ReadAllText(Path.Combine(settings.ClientDirectory("cn"), "old.txt")) == "cn"); Assert(Directory.Exists(items[0].Stage) && Directory.Exists(items[1].Stage)); });
+        Test("Recovery refuses forged external backup path", () => { Json.Write(Path.Combine(settings.DataDir, "transaction.json"), tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] }); Throws(engine.Recover); });
     }
     string scenario = Path.Combine(root, "Scenario");
-    var setup = Settings.Create(scenario, Path.Combine(scenario, "Global"), Path.Combine(scenario, "CN"));
-    Directory.CreateDirectory(setup.CnDir);
-    Directory.CreateDirectory(setup.GlobalDir);
-    File.WriteAllText(Path.Combine(setup.CnDir, "config.ini"), "[General]\ngame_version=1.0.0\n");
-    File.WriteAllText(Path.Combine(setup.GlobalDir, "config.ini"), "[General]\ngame_version=1.0.0\n");
-    File.WriteAllText(Path.Combine(setup.GlobalDir, "screenshot.txt"), "personal runtime");
-    string readonlyRuntime = Path.Combine(setup.GlobalDir, "readonly-runtime.dat");
+    var setup = Settings.Create(scenario, "genshin", [new("global", Path.Combine(scenario, "Global")), new("cn", Path.Combine(scenario, "CN"))]);
+    Directory.CreateDirectory(setup.ClientDirectory("cn"));
+    Directory.CreateDirectory(setup.ClientDirectory("global"));
+    File.WriteAllText(Path.Combine(setup.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=1.0.0\n");
+    File.WriteAllText(Path.Combine(setup.ClientDirectory("global"), "config.ini"), "[General]\ngame_version=1.0.0\n");
+    File.WriteAllText(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt"), "personal runtime");
+    string readonlyRuntime = Path.Combine(setup.ClientDirectory("global"), "readonly-runtime.dat");
     File.WriteAllText(readonlyRuntime, "read-only runtime fixture");
     File.SetAttributes(readonlyRuntime, FileAttributes.ReadOnly);
     Entry Make(string name, byte[] content, string prefix) => new()
@@ -151,15 +150,26 @@ try
     using (var updater = new Engine(setup, _ => { }, source: fake) { IdleCheck = () => { } })
     {
         Test("Full two-client update commits verified staged directories", () => updater.Update().GetAwaiter().GetResult());
-        Test("Both config versions updated", () => Assert(Paths.Version(setup.CnDir) == "2.0.0" && Paths.Version(setup.GlobalDir) == "2.0.0"));
-        Test("Identical resources have pool and two-client hardlinks", () => { string a = Paths.Safe(setup.CnDir, cnFiles.Entries[0].Name), b = Paths.Safe(setup.GlobalDir, glFiles.Entries[0].Name); Assert(Native.Stat(a).Id == Native.Stat(b).Id && Native.Stat(a).Links == 3); });
-        Test("Executables retain independent inodes", () => Assert(Native.Stat(Path.Combine(setup.CnDir, "YuanShen.exe")).Id != Native.Stat(Path.Combine(setup.GlobalDir, "GenshinImpact.exe")).Id));
-        Test("Untracked runtime is preserved", () => Assert(File.ReadAllText(Path.Combine(setup.GlobalDir, "screenshot.txt")) == "personal runtime"));
+        Test("Both config versions updated", () => Assert(Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0"));
+        Test("Identical resources have pool and two-client hardlinks", () => { string a = Paths.Safe(setup.ClientDirectory("cn"), cnFiles.Entries[0].Name), b = Paths.Safe(setup.ClientDirectory("global"), glFiles.Entries[0].Name); Assert(Native.Stat(a).Id == Native.Stat(b).Id && Native.Stat(a).Links == 3); });
+        Test("Executables retain independent inodes", () => Assert(Native.Stat(Path.Combine(setup.ClientDirectory("cn"), "YuanShen.exe")).Id != Native.Stat(Path.Combine(setup.ClientDirectory("global"), "GenshinImpact.exe")).Id));
+        Test("Untracked runtime is preserved", () => Assert(File.ReadAllText(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")) == "personal runtime"));
         Test("Read-only runtime survives update and backup cleanup", () => Assert(File.ReadAllText(readonlyRuntime) == "read-only runtime fixture" && (File.GetAttributes(readonlyRuntime) & FileAttributes.ReadOnly) != 0));
         Test("Shared bytes download through CN manifest provider", () => Assert(fake.Requests.Any(x => x.StartsWith("https://cn.mihoyo.com/")) && !fake.Requests.Any(x => x.StartsWith("https://global.hoyoverse.com/"))));
-        Test("Successful transaction cleans only its backups", () => Assert(!File.Exists(Path.Combine(setup.DataDir, "csharp-transaction.json")) && !Directory.EnumerateFileSystemEntries(setup.BackupDir).Any()));
+        Test("Successful transaction cleans only its backups", () => Assert(!File.Exists(Path.Combine(setup.DataDir, "transaction.json")) && !Directory.EnumerateFileSystemEntries(setup.BackupDir).Any()));
         int requests = fake.Requests.Count;
         Test("Up-to-date resource maintenance requires no download", () => { updater.Update().GetAwaiter().GetResult(); Assert(fake.Requests.Count == requests); });
+        Test("Replacing an installed resource can restore sharing without a download or client rebuild", () =>
+        {
+            string resourcePath = Paths.Safe(setup.ClientDirectory("cn"), cnFiles.Entries[0].Name);
+            string oldIdentity = Native.Stat(resourcePath).Id;
+            string executableIdentity = Native.Stat(Path.Combine(setup.ClientDirectory("cn"), "YuanShen.exe")).Id;
+            Native.Copy(resourcePath, resourcePath);
+            Assert(Native.Stat(resourcePath).Id != oldIdentity);
+            updater.Update().GetAwaiter().GetResult();
+            Assert(Native.Stat(resourcePath).Id == oldIdentity && Native.Stat(resourcePath).Links == 3 && fake.Requests.Count == requests
+                && Native.Stat(Path.Combine(setup.ClientDirectory("cn"), "YuanShen.exe")).Id == executableIdentity);
+        });
     }
     Test("Shared operation entry returns local check results", () =>
     {
@@ -170,7 +180,7 @@ try
     Test("Shared operation entry rejects unknown actions", () => Throws(() => ManagerActions.ExecuteAsync(setup, "unknown", _ => { }).GetAwaiter().GetResult()));
 
     var progressRoot = Path.Combine(root, "Progress");
-    var progressSettings = Settings.Create(progressRoot, Path.Combine(progressRoot, "Global"), Path.Combine(progressRoot, "CN"));
+    var progressSettings = Settings.Create(progressRoot, "genshin", [new("global", Path.Combine(progressRoot, "Global")), new("cn", Path.Combine(progressRoot, "CN"))]);
     var missing = new Manifest { Version = "1.0.0", Entries = Enumerable.Range(0, 250).Select(i => entry with { Name = $"missing-{i}.bin" }).ToList() };
     Json.Write(Path.Combine(progressSettings.DataDir, "manifests", "installed-cn-manifest.json"), missing);
     var progressMessages = new List<string>();
@@ -195,9 +205,9 @@ try
     using (var updater = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, [])) { IdleCheck = () => { } })
     {
         Test("Corrupt download aborts update", () => Throws(() => updater.Update().GetAwaiter().GetResult()));
-        Test("Failed update retains both old versions and runtime", () => Assert(Paths.Version(setup.CnDir) == "2.0.0" && Paths.Version(setup.GlobalDir) == "2.0.0" && File.Exists(Path.Combine(setup.GlobalDir, "screenshot.txt"))));
+        Test("Failed update retains both old versions and runtime", () => Assert(Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0" && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt"))));
     }
-    string obsolete = Path.Combine(setup.CacheDir, "staging", "CSharpGlobal", "obsolete.tmp");
+    string obsolete = Path.Combine(new WorkspaceLayout(setup).Stage("global"), "obsolete.tmp");
     File.WriteAllText(obsolete, "obsolete content from an interrupted attempt");
     byte[] retryBytes = Encoding.UTF8.GetBytes("new invalid delivery");
     using (var retry = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, new() { { Hashes.Digest(retryBytes), retryBytes } })) { IdleCheck = () => { } })
@@ -205,17 +215,17 @@ try
         Test("Retry rebuilds staging without carrying obsolete files", () =>
         {
             retry.Update().GetAwaiter().GetResult();
-            Assert(Paths.Version(setup.CnDir) == "3.0.0" && Paths.Version(setup.GlobalDir) == "3.0.0" && !File.Exists(Path.Combine(setup.GlobalDir, "obsolete.tmp")) && File.Exists(Path.Combine(setup.GlobalDir, "screenshot.txt")));
+            Assert(Paths.Version(setup.ClientDirectory("cn")) == "3.0.0" && Paths.Version(setup.ClientDirectory("global")) == "3.0.0" && !File.Exists(Path.Combine(setup.ClientDirectory("global"), "obsolete.tmp")) && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")));
         });
     }
     string tripleRoot = Path.Combine(root, "ThreeClients");
-    var triple = Settings.Create(tripleRoot, Path.Combine(tripleRoot, "Global"), Path.Combine(tripleRoot, "CN")) with { BiliDir = Path.Combine(tripleRoot, "Bili") };
+    var triple = Settings.Create(tripleRoot, "genshin", [new("global", Path.Combine(tripleRoot, "Global")), new("cn", Path.Combine(tripleRoot, "CN")), new("bili", Path.Combine(tripleRoot, "Bili"))]);
     foreach (var client in triple.ClientsInOrder)
     {
         Directory.CreateDirectory(client.Directory);
         File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version=\nchannel={client.Info.Channel}\ncps={client.Info.Cps}\n");
     }
-    Directory.CreateDirectory(Path.Combine(triple.BiliDir, "YuanShen_Data"));
+    Directory.CreateDirectory(Path.Combine(triple.ClientDirectory("bili"), "YuanShen_Data"));
     byte[] login = Encoding.UTF8.GetBytes("independent Bilibili login SDK fixture");
     byte[] SdkArchive(string sdkPath, byte[] content, bool manifestMatches = true)
     {
@@ -235,43 +245,43 @@ try
     var biliFiles = cnFiles with { Build = "bili-2", Sdk = sdkInfo };
     var tripleData = new Dictionary<string, byte[]> { { md5, bytes }, { Hashes.Digest(executable), executable }, { sdkInfo.Md5 + ".zip", sdkBytes } };
     Test("Optional Bili directory validates on the shared volume", triple.Validate);
-    Test("Bili directory cannot overlap another client", () => Throws(() => (triple with { BiliDir = triple.CnDir }).Validate()));
-    Test("Partial Bili install is identified by its own channel", () => Assert(Discovery.IsChannel(triple.BiliDir, genshin.Client("bili"), true) && !Discovery.IsChannel(triple.BiliDir, genshin.Client("cn"))));
-    string sdkPath = Path.Combine(triple.BiliDir, "YuanShen_Data", "Plugins", "PCGameSDK.dll");
+    Test("Bili directory cannot overlap another client", () => Throws(() => (triple with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));
+    Test("Partial Bili install is identified by its own channel", () => Assert(Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("bili"), true) && !Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("cn"))));
+    string sdkPath = Path.Combine(triple.ClientDirectory("bili"), "YuanShen_Data", "Plugins", "PCGameSDK.dll");
     using (var updateThree = new Engine(triple, _ => { }, source: new FixtureOfficial(cnFiles, glFiles, tripleData, biliFiles)) { IdleCheck = () => { } })
     {
         Test("Three clients and verified Bili SDK commit together", () => updateThree.Update().GetAwaiter().GetResult());
-        Test("Bili channel and SDK version remain independent", () => Assert(Paths.ConfigValue(triple.BiliDir, "channel") == "14" && Paths.ConfigValue(triple.BiliDir, "cps") == "bilibili" && Paths.ConfigValue(triple.BiliDir, "sdk_version") == "5.0.4" && Paths.ConfigValue(triple.CnDir, "channel") == "1"));
+        Test("Bili channel and SDK version remain independent", () => Assert(Paths.ConfigValue(triple.ClientDirectory("bili"), "channel") == "14" && Paths.ConfigValue(triple.ClientDirectory("bili"), "cps") == "bilibili" && Paths.ConfigValue(triple.ClientDirectory("bili"), "sdk_version") == "5.0.4" && Paths.ConfigValue(triple.ClientDirectory("cn"), "channel") == "1"));
         Test("Three client paths and pool reference one resource", () =>
         {
-            var a = Native.Stat(Paths.Safe(triple.GlobalDir, glFiles.Entries[0].Name));
-            Assert(a.Links == 4 && a.Id == Native.Stat(Paths.Safe(triple.CnDir, cnFiles.Entries[0].Name)).Id && a.Id == Native.Stat(Paths.Safe(triple.BiliDir, biliFiles.Entries[0].Name)).Id);
+            var a = Native.Stat(Paths.Safe(triple.ClientDirectory("global"), glFiles.Entries[0].Name));
+            Assert(a.Links == 4 && a.Id == Native.Stat(Paths.Safe(triple.ClientDirectory("cn"), cnFiles.Entries[0].Name)).Id && a.Id == Native.Stat(Paths.Safe(triple.ClientDirectory("bili"), biliFiles.Entries[0].Name)).Id);
         });
-        Test("Bili executable and login components are not shared", () => Assert(File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.CnDir, "YuanShen_Data", "Plugins", "PCGameSDK.dll")) && Native.Stat(sdkPath).Links == 1 && Native.Stat(Path.Combine(triple.CnDir, "YuanShen.exe")).Id != Native.Stat(Path.Combine(triple.BiliDir, "YuanShen.exe")).Id));
+        Test("Bili executable and login components are not shared", () => Assert(File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll")) && Native.Stat(sdkPath).Links == 1 && Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id != Native.Stat(Path.Combine(triple.ClientDirectory("bili"), "YuanShen.exe")).Id));
         Test("Local check includes Bili SDK files", () =>
         {
             var checkedAll = System.Text.Json.JsonSerializer.SerializeToElement(updateThree.Check(), Json.Options).GetProperty("clients");
             var biliCheck = checkedAll.EnumerateArray().Single(x => x.GetProperty("region").GetString() == "bili");
             Assert(checkedAll.GetArrayLength() == 3 && biliCheck.GetProperty("verified_files").GetInt32() == 4 && biliCheck.GetProperty("failed_files").GetArrayLength() == 0);
         });
-        string officialExecutableId = Native.Stat(Path.Combine(triple.CnDir, "YuanShen.exe")).Id;
+        string officialExecutableId = Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id;
         File.WriteAllText(sdkPath, "corrupted login DLL fixture");
         Test("SDK corruption is detected independently", () =>
         {
             var checkedAll = System.Text.Json.JsonSerializer.SerializeToElement(updateThree.Check(), Json.Options).GetProperty("clients");
             Assert(checkedAll.EnumerateArray().Single(x => x.GetProperty("region").GetString() == "bili").GetProperty("failed_files").GetArrayLength() == 1);
         });
-        Test("Next update repairs SDK without modifying official login", () => { updateThree.Update().GetAwaiter().GetResult(); Assert(File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.CnDir, "YuanShen_Data", "Plugins", "PCGameSDK.dll"))); });
-        Test("Repairing Bili does not rebuild the ready official client", () => Assert(Native.Stat(Path.Combine(triple.CnDir, "YuanShen.exe")).Id == officialExecutableId));
+        Test("Next update repairs SDK without modifying official login", () => { updateThree.Update().GetAwaiter().GetResult(); Assert(File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll"))); });
+        Test("Repairing Bili does not rebuild the ready official client", () => Assert(Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id == officialExecutableId));
 
         string tripleId = Guid.NewGuid().ToString("N");
-        var tripleItems = triple.ClientsInOrder.Select(x => new SwitchItem(x.Info.Id, x.Directory, Path.Combine(triple.CacheDir, "staging", x.Info.Id switch { "global" => "CSharpGlobal", "cn" => "CSharpCN", _ => "CSharpBili" }), Path.Combine(triple.BackupDir, "csharp-" + tripleId + "-" + x.Info.Id), true)).ToList();
+        var tripleItems = triple.ClientsInOrder.Select(x => new SwitchItem(x.Info.Id, x.Directory, new WorkspaceLayout(triple).Stage(x.Info.Id), new WorkspaceLayout(triple).Backup(tripleId, x.Info.Id), true)).ToList();
         foreach (var item in tripleItems)
-        { Directory.CreateDirectory(item.Stage); Json.Write(Path.Combine(item.Stage, ".genshin-csharp-stage.json"), new StageMarker("GenshinShared.CSharp", tripleId, item.Region)); }
+        { Directory.CreateDirectory(item.Stage); Json.Write(Path.Combine(item.Stage, ".hoyo-shared-stage.json"), new StageMarker("HoYoShared", tripleId, item.Region, "genshin")); }
         Directory.Move(tripleItems[0].Root, tripleItems[0].Backup);
         Directory.Move(tripleItems[0].Stage, tripleItems[0].Root);
         Directory.Move(tripleItems[1].Root, tripleItems[1].Backup);
-        Json.Write(Path.Combine(triple.DataDir, "csharp-transaction.json"), new Transaction(tripleId, "switching", "2.0.0", tripleItems));
+        Json.Write(Path.Combine(triple.DataDir, "transaction.json"), new Transaction(tripleId, "switching", "2.0.0", tripleItems));
         Test("Interrupted three-client switch restores every old client", () => { updateThree.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
     }
     Test("Channel SDK resources never enter the static pool", () => Assert(!genshin.CanShare(entry with { Category = "channel-sdk" })));
@@ -279,12 +289,13 @@ try
     {
         var package = Package(invalid);
         using var badSource = new FixtureOfficial(cnFiles, glFiles, new() { { package.Md5 + ".zip", invalid } });
-        Test("Malformed SDK package is rejected before game mutation", () => Throws(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5)).Resolve(biliFiles with { Sdk = package }, _ => { }, default).GetAwaiter().GetResult()));
+        Test("Malformed SDK package is rejected before game mutation", () => Throws(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5), genshin).Resolve(biliFiles with { Sdk = package }, _ => { }, default).GetAwaiter().GetResult()));
     }
     count += MultiGameTests.Run(root);
     count += ConfigurationTests.Run(root);
     count += VerificationTests.Run(root);
     count += ProcessingTests.Run(root);
+    count += RecoveryTests.Run(root);
     Console.WriteLine($"{count} tests passed.");
     return 0;
 }

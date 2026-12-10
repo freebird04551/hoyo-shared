@@ -79,7 +79,7 @@ internal static class ProcessingTests
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, fixture))
             Test("Cancellation during final reconstruction validation keeps the destination unmodified", () => Cancelled(() => engine.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []).GetAwaiter().GetResult())
-                && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.csharp-part")));
+                && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { IdleCheck = () => { } })

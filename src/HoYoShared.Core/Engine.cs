@@ -5,8 +5,8 @@ namespace HoYoShared.Core;
 
 public sealed record SwitchItem(string Region, string Root, string Stage, string Backup, bool Existed);
 public sealed record Transaction(string Id, string Phase, string Version, List<SwitchItem> Items);
-public sealed record PoolMarker(string Tool, int Schema, string GameId = "genshin");
-public sealed record StageMarker(string Tool, string Transaction, string Region, string GameId = "genshin");
+public sealed record PoolMarker(string Tool, int Schema, string GameId);
+public sealed record StageMarker(string Tool, string Transaction, string Region, string GameId);
 public sealed record LocalChunk(string Path, long Offset);
 
 public sealed class Engine(Settings settings, Action<string> report, CancellationToken token = default, Official? source = null) : IDisposable
@@ -17,7 +17,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
     string TransactionFile => layout.TransactionFile;
     string MetaPath(string region) => layout.Manifest(region);
-    string ClientRoot(string region) => c.ClientsInOrder.Single(x => x.Info.Id == region).Directory;
+    string ClientRoot(string region) => c.ClientDirectory(region);
     string StagePath(string region) => layout.Stage(region);
     void Log(string s)
     {
@@ -141,7 +141,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         ManifestParser.Validate(entry);
         progress.Bytes("重建 " + entry.Name, 0, entry.Size, true);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        string temp = target + ".csharp-part";
+        string temp = target + ".hoyo-part";
         try
         {
             await using (var file = new FileStream(temp, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1024 * 1024, true))
@@ -177,14 +177,14 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         string marker = Paths.Safe(c.SharedDir, layout.PoolMarker);
         if (File.Exists(marker))
         {
-            if (Json.Read<PoolMarker>(marker) is not { } owned || owned.Tool is not ("GenshinSharedPool" or "HoYoSharedPool") || owned.GameId != c.GameId)
+            if (Json.Read<PoolMarker>(marker) is not { Tool: "HoYoSharedPool", Schema: 1 } owned || owned.GameId != c.GameId)
                 throw new IOException("共享资源目录与当前游戏不匹配，请确认资源目录是否正确。");
         }
         else
         {
             if (Directory.Exists(c.SharedDir) && Directory.EnumerateFileSystemEntries(c.SharedDir).Any())
                 throw new IOException("共享资源目录包含无法识别的文件，已停止操作以保护现有文件。");
-            Json.Write(marker, new PoolMarker(layout.Legacy ? "GenshinSharedPool" : "HoYoSharedPool", 1, c.GameId));
+            Json.Write(marker, new PoolMarker("HoYoSharedPool", 1, c.GameId));
         }
     }
     string ObjectPath(Entry e) => Paths.Safe(c.SharedDir, "objects/" + e.Md5[..2] + "/" + e.Md5 + ".asset");
@@ -215,8 +215,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
         if (sdkVersion != null)
             values["sdk_version"] = sdkVersion;
-        if (!layout.Legacy)
-            values["game_biz"] = client.RecordBiz;
+        values["game_biz"] = client.RecordBiz;
         for (int i = end - 1; i > begin; i--)
         {
             int eq = text[i].IndexOf('=');
@@ -242,13 +241,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     void Preserve(string root, string stage, Manifest? old, Manifest latest)
     {
         var tracked = (old?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        tracked.UnionWith(["config.ini", ".genshin-shared-managed.json", ".genshin-auto-global.json", ".genshin-csharp-stage.json", ".hoyo-shared-stage.json"]);
+        tracked.UnionWith(["config.ini", ".hoyo-shared-stage.json"]);
         progress.Report("扫描需要保留的运行文件：" + root, true);
         foreach (string file in Paths.Files(root, ct, path => progress.Report("扫描运行文件：" + path)))
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
-            if (tracked.Contains(name) || name.StartsWith("chunk/", StringComparison.OrdinalIgnoreCase) || name.StartsWith("staging/", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".csharp-part"))
+            if (tracked.Contains(name) || name.StartsWith("chunk/", StringComparison.OrdinalIgnoreCase) || name.StartsWith("staging/", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".hoyo-part"))
                 continue;
             string dest = Paths.Safe(stage, name);
             if (!File.Exists(dest))
@@ -257,10 +256,12 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     void ValidateTransaction(Transaction t)
     {
-        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items.Count == 0 || t.Items.Count > c.ClientsInOrder.Count || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.ClientsInOrder.Any(client => client.Info.Id == x.Region)))
+        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.ClientsInOrder.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.ClientsInOrder.Any(client => client.Info.Id == x.Region)))
             throw new IOException("更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。");
         foreach (var x in t.Items)
         {
+            if (new[] { x.Root, x.Stage, x.Backup }.Any(p => string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p)))
+                throw new IOException("更新记录中的路径无效，已保留现有文件。");
             if (!Paths.Equal(x.Root, ClientRoot(x.Region)) || !Paths.Equal(x.Stage, StagePath(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
                 throw new IOException("更新记录中的目录与当前设置不一致，请确认资源目录。");
             foreach (var p in new[] { x.Root, x.Stage, x.Backup })
@@ -316,9 +317,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         ValidateTransaction(t);
         progress.Report("清理本次更新备份…", true);
         foreach (var x in t.Items)
-        {
             if (!IsNew(x.Root, t, x.Region))
                 throw new IOException("无法确认更新后的游戏目录，备份已保留。请提供错误日志。");
+        foreach (var x in t.Items)
+        {
             if (Directory.Exists(x.Backup))
                 Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => progress.Report(message));
         }
@@ -405,8 +407,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         Preserve(item.Root, item.Stage, Json.Read<Manifest>(MetaPath(item.Region)), latest);
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
-        if (!layout.Legacy)
-            c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
+        c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
     }
     public async Task Update()
     {
@@ -416,14 +417,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (c.ClientsInOrder.Count == 0)
             throw new IOException("请先配置至少一个客户端目录。");
         IdleCheck();
-        if (File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")) || (Json.Read<JsonElement?>(Path.Combine(c.DataDir, "state.json")) is { } legacy && legacy.TryGetProperty("reason", out var reason) && reason.GetString() == "committing"))
-            throw new IOException("检测到尚未完成的更新，请先用此前使用的版本完成恢复。为保护文件，本次操作已停止。");
         Recover();
         official.Progress = progress.Transfer;
         Log($"获取{c.ScopeName}资源清单…");
         var metadata = await ReadManifests();
-        if (layout.Legacy && metadata.Values.Select(m => m.Version).Distinct().Count() != 1)
-            throw new IOException("各服正式版本尚未同步，已保留当前客户端，稍后重试。");
         var sdkCache = new SdkPackageCache(official, c.CacheDir, c.Game);
         foreach (string id in metadata.Keys.ToArray())
             metadata[id] = await sdkCache.Resolve(metadata[id], Log, ct);
@@ -714,7 +711,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         using var guard = Lock(c);
         Settings.EnsureCurrent(c);
-        if (File.Exists(TransactionFile) || File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")))
+        if (File.Exists(TransactionFile))
             throw new IOException("有未完成的更新，请先继续更新。");
         long size = 0;
         int scanned = 0, removed = 0;

@@ -71,7 +71,7 @@ public static class Native
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return (serial, f.ToString());
     }
-    public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links, string LegacyKey);
+    public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
     public static FileInfo Stat(string p)
     {
         using var h = Open(p);
@@ -84,7 +84,7 @@ public static class Native
         string id = $"{identity.Volume}:{index}";
         if ((i.Attributes & 0xA00) != 0 && GetFileInformationByHandleEx(h, 8, out Compression compression, (uint)Marshal.SizeOf<Compression>()))
             s.Allocation = compression.Size;
-        return new(id, $"{id}:{s.Length}:{time}", s.Length, s.Allocation, s.Links, $"{id}:{s.Length}:{(time - 116444736000000000L) * 100}");
+        return new(id, $"{id}:{s.Length}:{time}", s.Length, s.Allocation, s.Links);
     }
     public static void Link(string source, string target)
     {

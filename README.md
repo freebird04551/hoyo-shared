@@ -19,6 +19,8 @@
 
 游戏仍通过官方启动器或原有入口启动。需要维护共享资源时，手动打开 HoYo Shared 即可。
 
+0.7 起只支持统一的新配置格式，旧配置不能直接加载，详情见 [配置与升级](docs/upgrade.md)。
+
 新资源目录默认位于游戏所在分区的 `HoYoShared\Games\游戏英文名` 下，例如 `E:\HoYoShared\Games\Genshin`。其中保存共享资源、下载缓存和校验记录；管理器程序可放在 `E:\HoYoShared\Manager`。已有资源目录仍可继续使用，软件不会自动搬迁文件。
 
 ## 功能说明
@@ -73,7 +75,7 @@ Windows 可能重复累加共享文件的大小。请使用「实际磁盘占用
 
 ## 更多说明
 
-- [从旧版本升级](docs/upgrade.md)
+- [配置与升级](docs/upgrade.md)
 - [命令行用法](docs/command-line.md)
 - [开发与构建](docs/development.md)
 - [资源与目录结构](docs/architecture.md)

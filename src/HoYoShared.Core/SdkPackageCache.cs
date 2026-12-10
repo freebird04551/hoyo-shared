@@ -3,11 +3,11 @@ using System.Text.Json;
 
 namespace HoYoShared.Core;
 
-public sealed record SdkCacheMarker(string Tool, ChannelSdk Package, string GameId = "genshin");
+public sealed record SdkCacheMarker(string Tool, ChannelSdk Package, string GameId);
 
-public sealed class SdkPackageCache(Official official, string cacheDirectory, GameDefinition? game = null)
+public sealed class SdkPackageCache(Official official, string cacheDirectory, GameDefinition game)
 {
-    readonly GameDefinition profile = game ?? GameCatalog.Get("genshin");
+    readonly GameDefinition profile = game;
     string Root => Paths.Safe(cacheDirectory, "packages");
     public string FilePath(ChannelSdk sdk, Entry file) => Paths.Safe(Paths.Safe(Root, sdk.Md5), file.Name);
 
@@ -20,9 +20,8 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
         if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > 256 * 1024 * 1024)
             throw new InvalidDataException("登录组件的下载信息无效。");
         string directory = Paths.Safe(Root, sdk.Md5);
-        var saved = Json.Read<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"))
-            ?? Json.Read<SdkCacheMarker>(Paths.Safe(directory, ".genshin-sdk-cache.json"));
-        bool owned = saved != null && saved.Tool is "GenshinSharedSdk" or "HoYoSharedSdk" && saved.GameId == profile.Id;
+        var saved = Json.Read<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"));
+        bool owned = saved != null && saved.Tool == "HoYoSharedSdk" && saved.GameId == profile.Id;
         if (owned && saved!.Package.Md5 == sdk.Md5 && saved.Package.Version == sdk.Version && saved.Package.Files.Count > 0)
         {
             bool valid = true;

@@ -1,6 +1,9 @@
+using System.Text.Json.Serialization;
+
 namespace HoYoShared.Core;
 
 public sealed record WorkspaceReference(string GameId, string Root);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record GameLibrary
 {
     public int Schema { get; init; } = 1;
@@ -12,7 +15,6 @@ public static class Library
 {
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HoYoShared");
     public static string FilePath => Path.Combine(DirectoryPath, "library.json");
-    public static string LegacyProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GenshinShared", "profile.json");
     public static GameLibrary Load()
     {
         var library = Json.Read<GameLibrary>(FilePath) ?? new();

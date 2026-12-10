@@ -91,7 +91,7 @@ public static class Program
         RejectArguments("Detection cannot replace a command", "--detect", "update");
         RejectArguments("GUI cannot silently ignore output", "--output", "ignored.json");
         string root = Path.Combine(Path.GetTempPath(), "HoYoSharedUiTests-" + Guid.NewGuid().ToString("N"));
-        var settings = Settings.Create(root, Path.Combine(root, "Global"), Path.Combine(root, "CN")) with { BiliDir = Path.Combine(root, "Bili") };
+        var settings = Settings.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
         Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
         MainWindow? window = null;
         string mode = "wait";
@@ -139,7 +139,7 @@ public static class Program
             bool rejected = false;
             try { await window.Operate("update"); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }
             Assert("Unsaved directory changes cannot update the previous profile", rejected && requested == null);
-            bili.Text = settings.BiliDir; Locations(window).IsExpanded = false;
+            bili.Text = settings.ClientDirectory("bili"); Locations(window).IsExpanded = false;
             Click(Button(window, "检查并更新三服"));
             await Until(() => Footer(window).Text.Contains("核对官服"));
             Assert("Maintenance remains busy while work is pending", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新三服").IsEnabled);
