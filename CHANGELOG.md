@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0-preview.11
+
+- Grow the default window to fit expanded directory settings, operation buttons and the full log; keep the width and cap growth to the available screen height.
+- Fit longer client lists when switching games and keep scrolling available on smaller screens.
+- Display client versions in catalog order: official, overseas, then Bilibili for three-channel games.
+
 ## 0.6.0-preview.10
 
 - Open directory settings expanded on startup and game changes, and preserve their expansion state after saving.

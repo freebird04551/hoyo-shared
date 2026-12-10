@@ -16,6 +16,7 @@ public sealed class MainWindow : Window
     int logCharacters;
     readonly Dictionary<string, TextBox> clientPaths = [];
     readonly StackPanel fields = new();
+    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly ComboBox games = new() { DisplayMemberPath = "Name", MinWidth = 210 };
     readonly Button update;
     GameDefinition game;
@@ -56,7 +57,6 @@ public sealed class MainWindow : Window
         footer.Child = status;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.Text = "正在查找游戏…";
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         all.Children.Add(scroll);
         var body = new StackPanel { Margin = new Thickness(14, 10, 14, 10) };
         scroll.Content = body;
@@ -200,9 +200,17 @@ public sealed class MainWindow : Window
             {
                 found = Discovery.Find(explicitRoot, game.Id, token);
                 saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
-                versions = saved != null
-                    ? string.Join(" · ", saved.ClientsInOrder.Select(x => $"{x.Info.Name} {Paths.Version(x.Directory)}"))
-                    : string.Join(" · ", found.Candidates.Where(x => found.ClientDirectories.TryGetValue(x.Region, out var path) && Paths.Equal(path, x.Path)).Select(x => $"{game.Client(x.Region).Name} {(x.Version.Length == 0 ? "未安装完成" : x.Version)}"));
+                var installed = saved?.ClientsInOrder;
+                var labels = new List<string>();
+                foreach (var client in game.Clients)
+                {
+                    string? directory = installed != null ? installed.FirstOrDefault(x => x.Info.Id == client.Id)?.Directory
+                        : found.ClientDirectories.GetValueOrDefault(client.Id);
+                    if (string.IsNullOrEmpty(directory)) continue;
+                    string version = Paths.Version(directory);
+                    labels.Add(client.Name + " " + (version.Length == 0 ? "未安装完成" : version));
+                }
+                versions = string.Join(" · ", labels);
             }, token);
         }, () =>
         {
@@ -221,6 +229,21 @@ public sealed class MainWindow : Window
             if (config == null) Append("请选择游戏目录并保存。");
             status.Text = config != null ? "就绪" : "请设置目录";
         });
+        FitExpandedHeight();
+    }
+    void FitExpandedHeight()
+    {
+        if (closeRequested || WindowState != WindowState.Normal) return;
+        UpdateLayout();
+        double missing = scroll.ExtentHeight - scroll.ViewportHeight;
+        if (missing <= 1) return;
+        var area = SystemParameters.WorkArea;
+        double target = Math.Min(Math.Ceiling(ActualHeight + missing) + 2, area.Height - 32);
+        if (target <= ActualHeight) return;
+        Height = target;
+        if (area.Contains(new Point(Left + ActualWidth / 2, Top)))
+            Top = Math.Max(area.Top + 16, Math.Min(Top, area.Bottom - Height - 16));
+        UpdateLayout();
     }
     async Task Use()
     {

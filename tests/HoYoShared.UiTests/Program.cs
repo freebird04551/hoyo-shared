@@ -129,6 +129,8 @@ public static class Program
             };
             window.Show();
             await Until(() => Footer(window).Text.Contains("就绪"));
+            var contentScroll = ((DockPanel)window.Content).Children.OfType<ScrollViewer>().Single();
+            Assert("Expanded setup, actions and the complete log fit when the screen permits", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             Assert("The interface has no game launch, uninstall or shortcut actions", !Descendants<Button>(window).Any(x => x.Content is string s && (s.StartsWith("启动") || s.Contains("卸载") || s.Contains("快捷方式"))));
             Assert("Maintenance, verification, usage and cache controls remain", Button(window, "检查并更新三服").IsEnabled && Button(window, "完整校验").IsEnabled && Button(window, "实际磁盘占用").IsEnabled && Button(window, "清理下载缓存").IsEnabled);
             Locations(window).IsExpanded = true; window.UpdateLayout();
@@ -186,6 +188,7 @@ public static class Program
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
             picker.SelectedItem = GameCatalog.Get("honkai3");
             await Until(() => picker.IsEnabled);
+            Assert("Longer client lists grow the window or scroll within the available screen", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             Locations(window).IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
             picker.SelectedItem = GameCatalog.Get("genshin");
