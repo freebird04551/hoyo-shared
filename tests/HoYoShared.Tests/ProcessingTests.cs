@@ -82,15 +82,15 @@ internal static class ProcessingTests
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.csharp-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("扫描共享池")) cancellation.Cancel(); }, cancellation.Token, fixture) { IdleCheck = () => { } })
+        using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { IdleCheck = () => { } })
             Test("Completion state is not published before cancellable pool maintenance has finished", () => Cancelled(() => engine.Update().GetAwaiter().GetResult()) && !File.Exists(new WorkspaceLayout(settings).StateFile));
         using (var engine = new Engine(settings, messages.Add, source: fixture) { IdleCheck = () => { } })
         {
             engine.Update().GetAwaiter().GetResult();
             Test("An update cancelled after commit can resume through sharing and cleanup", () => File.Exists(new WorkspaceLayout(settings).StateFile) && !File.Exists(new WorkspaceLayout(settings).TransactionFile)
-                && messages.Any(x => x.StartsWith("共享池检查完成")) && messages.Any(x => x.StartsWith("保存已安装资源清单")));
+                && messages.Any(x => x.StartsWith("共享资源检查完成")) && messages.Any(x => x.StartsWith("保存已安装资源清单")));
             messages.Clear(); engine.Usage();
-            Test("Disk usage scans have explicit start and completion feedback", () => messages[0].StartsWith("扫描客户端") && messages[^1].StartsWith("占用统计完成"));
+            Test("Disk usage scans have explicit start and completion feedback", () => messages[0].StartsWith("正在统计游戏") && messages[^1].StartsWith("占用统计完成"));
             messages.Clear(); engine.ClearCache();
             Test("Cache cleanup has explicit scanning and completion feedback", () => messages[0].StartsWith("扫描并清理") && messages[^1].StartsWith("下载缓存清理完成"));
         }

@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -20,7 +19,7 @@ public sealed class MainWindow : Window
     readonly Button update;
     GameDefinition game;
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
-    readonly Expander locations = new() { Header = "安装位置与工作目录", IsExpanded = true };
+    readonly Expander locations = new() { Header = "游戏与资源目录", IsExpanded = true };
     bool busy, closeRequested;
     readonly string? explicitRoot;
     Settings? config;
@@ -97,7 +96,7 @@ public sealed class MainWindow : Window
         locations.Content = setupFields;
         setupFields.Margin = new Thickness(0, 10, 0, 0);
         setupFields.Children.Add(fields);
-        AddField(setupFields, "工作目录", work);
+        AddField(setupFields, "管理目录", work);
         sources.TextWrapping = TextWrapping.Wrap;
         sources.Foreground = Brush("#526176");
         sources.FontSize = 12;
@@ -106,8 +105,8 @@ public sealed class MainWindow : Window
         var setup = new WrapPanel();
         setupFields.Children.Add(setup);
         setup.Children.Add(Button("重新识别", () => Detect(true)));
-        setup.Children.Add(Button("使用这些目录", Use));
-        var help = new TextBlock { Text = "工作目录保存 Shared、Cache、Data 和 Backups；游戏可留在原位置。公共内容优先从官服下载，独有内容使用对应区服下载源。游戏通过原有入口启动。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
+        setup.Children.Add(Button("保存目录", Use));
+        var help = new TextBlock { Text = "管理目录用于保存共享资源和下载缓存，请选择与游戏位于同一 NTFS 分区的独立文件夹。公共资源优先从官服下载。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
         setupFields.Children.Add(help);
         var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
         body.Children.Add(actions);
@@ -119,7 +118,7 @@ public sealed class MainWindow : Window
         actions.Children.Add(Button("清理下载缓存", () => Operate("clear-cache")));
         cancel.Margin = new Thickness(0, 0, 6, 6);
         cancel.Padding = new Thickness(11, 7, 11, 7);
-        cancel.Click += (_, _) => { cancellation?.Cancel(); status.Text = "正在取消，请等待当前文件安全处理完成…"; };
+        cancel.Click += (_, _) => { cancellation?.Cancel(); status.Text = "正在取消，请稍候…"; };
         actions.Children.Add(cancel);
         var lb = Card();
         body.Children.Add(lb);
@@ -152,7 +151,7 @@ public sealed class MainWindow : Window
         };
         Closing += (_, e) =>
         {
-            if (cancellation != null) { closeRequested = true; cancellation.Cancel(); e.Cancel = true; status.Text = "正在停止任务，完成当前安全步骤后自动关闭。"; }
+            if (cancellation != null) { closeRequested = true; cancellation.Cancel(); e.Cancel = true; status.Text = "正在停止任务，完成后自动关闭。"; }
         };
     }
     static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
@@ -190,7 +189,7 @@ public sealed class MainWindow : Window
         fields.Children.Clear();
         foreach (var client in game.Clients)
         {
-            var text = new TextBox { ToolTip = "留空则不管理此渠道；不同客户端使用独立目录。" };
+            var text = new TextBox { ToolTip = "不需要维护的区服可留空。请为各区服选择独立的游戏文件夹。" };
             clientPaths.Add(client.Id, text);
             AddField(fields, client.Name + "客户端", text);
         }
@@ -206,8 +205,9 @@ public sealed class MainWindow : Window
             {
                 found = Discovery.Find(explicitRoot, game.Id, token);
                 saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
-                if (saved != null)
-                    versions = string.Join("，", saved.ClientsInOrder.Select(x => $"{x.Info.Name} {Paths.Version(x.Directory)}"));
+                versions = saved != null
+                    ? string.Join(" · ", saved.ClientsInOrder.Select(x => $"{x.Info.Name} {Paths.Version(x.Directory)}"))
+                    : string.Join(" · ", found.Candidates.Where(x => found.ClientDirectories.TryGetValue(x.Region, out var path) && Paths.Equal(path, x.Path)).Select(x => $"{game.Client(x.Region).Name} {(x.Version.Length == 0 ? "未安装完成" : x.Version)}"));
             }, token);
         }, () =>
         {
@@ -219,17 +219,17 @@ public sealed class MainWindow : Window
                     : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
             work.Text = detected.WorkRoot;
             locations.IsExpanded = config == null || suggestNewClients;
-            summary.Text = game.Name + (config != null ? " · 已找到现有共享配置" : " · 请确认安装目录");
-            sources.Text = string.Join("；", detected.Candidates.Select(x => $"{game.Client(x.Region).Name} {(x.Version.Length == 0 ? "未下载完成" : x.Version)} · {x.Source}"));
+            summary.Text = game.Name + (config != null ? " · 已配置" : " · 请确认游戏目录");
+            sources.Text = versions;
             if (game.Experimental)
-                sources.Text += (sources.Text.Length > 0 ? Environment.NewLine : "") + "此游戏适配尚未完成实机验证。";
+                sources.Text += (sources.Text.Length > 0 ? Environment.NewLine : "") + "兼容性提示：该游戏的部分渠道仍在验证中。";
             if (detected.Notes.Count > 0)
                 Append(string.Join(Environment.NewLine, detected.Notes));
             if (config != null)
-                Append("已读取现有配置。" + versions + "。识别过程未修改游戏。");
+                Append("游戏目录已载入。");
             else
-                Append("仅管理填写了目录的渠道；保存配置不会迁移游戏，资源处理在检查更新时执行。");
-            status.Text = config != null ? "已连接工作目录 · 官服优先下载" : "等待确认目录";
+                Append("请选择游戏目录，保存后即可检查更新和共享资源。");
+            status.Text = config != null ? "就绪 · 官服优先下载" : "请设置游戏与管理目录";
         });
     }
     async Task Use()
@@ -238,7 +238,7 @@ public sealed class MainWindow : Window
         string root = work.Text;
         var clients = clientPaths.Select(x => new ClientPath(x.Key, x.Value.Text)).ToArray();
         Settings? saved = null;
-        await RunTask("正在核对并保存目录配置；写入完成后响应取消…", async (_, token) =>
+        await RunTask("正在保存目录设置…", async (_, token) =>
         {
             saved = await Task.Run(() => SettingsSaver(gameId, root, clients, token), token);
         }, () =>
@@ -248,12 +248,12 @@ public sealed class MainWindow : Window
                 pair.Value.Text = config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
             work.Text = config.Root;
             locations.IsExpanded = false;
-            summary.Text = game.Name + " · 配置已就绪";
-            status.Text = "已连接工作目录 · 官服优先下载";
-            Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");
+            summary.Text = game.Name + " · 已配置";
+            status.Text = "就绪 · 官服优先下载";
+            Append("目录设置已保存。");
         });
     }
-    async Task RunTask(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete, string cancelledMessage = "已取消，已完成的写入和现存客户端保留。")
+    async Task RunTask(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete, string cancelledMessage = "任务已取消。")
     {
         if (busy) return;
         var operation = cancellation = new CancellationTokenSource();
@@ -267,7 +267,7 @@ public sealed class MainWindow : Window
             progress.Finish();
             complete();
         }
-        catch (OperationCanceledException) { progress.Finish(); status.Text = "任务已取消"; Append(cancelledMessage); }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { progress.Finish(); status.Text = "任务已取消"; Append(cancelledMessage); }
         catch { progress.Finish(); status.Text = "操作未完成 · 详情见日志"; throw; }
         finally
         {
@@ -299,17 +299,20 @@ public sealed class MainWindow : Window
     }
     void Error(Exception e)
     {
-        status.Text = "操作未完成：" + e.Message;
-        Append(e.ToString());
+        string message = UserMessages.Error(e);
+        status.Text = "操作未完成：" + message;
+        Append(message);
+        string? logPath = null;
         if (config != null)
             try
             {
                 string p = Path.Combine(config.DataDir, "logs", "hoyo-last-error.log");
                 Directory.CreateDirectory(Path.GetDirectoryName(p)!);
                 File.WriteAllText(p, e.ToString());
+                logPath = p;
             }
-            catch (IOException) { }
-        MessageBox.Show(this, e.Message, "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        MessageBox.Show(this, message + (logPath == null ? "" : Environment.NewLine + Environment.NewLine + "错误日志：" + logPath), "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
     }
     internal async Task Operate(string action)
     {
@@ -320,14 +323,14 @@ public sealed class MainWindow : Window
             await Use();
             if (config == null || closeRequested) return;
         }
-        var selected = config ?? throw new IOException("请先配置工作目录。");
+        var selected = config ?? throw new IOException("请先设置游戏与管理目录。");
         bool ClientChanged(KeyValuePair<string, TextBox> field)
         {
             string path = selected.ClientsInOrder.FirstOrDefault(x => x.Info.Id == field.Key)?.Directory ?? "";
             return path.Length == 0 ? field.Value.Text.Length > 0 : field.Value.Text.Length == 0 || !Paths.Equal(path, field.Value.Text);
         }
         if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || clientPaths.Any(ClientChanged))
-            throw new IOException("界面路径已修改，请先点击“使用这些目录”。");
+            throw new IOException("目录已更改，请先点击“保存目录”。");
         string scope = selected.ScopeName;
         await RunTask(action == "update" ? $"正在检查{scope}资源…" : "正在处理…",
             (report, token) => Task.Run(() => OperationExecutor(selected, action, report, token)),
@@ -340,7 +343,7 @@ public sealed class MainWindow : Window
                 "clear-cache" => "下载缓存清理完成",
                 _ => "操作完成"
             },
-            "已取消。已完成的校验与现存客户端保留；未完成更新在下次检查时恢复或继续。");
+            "任务已取消，下次检查更新时可继续。");
     }
     void SetBusy(bool busy)
     {
@@ -348,7 +351,7 @@ public sealed class MainWindow : Window
         foreach (var control in controls)
             control.IsEnabled = !busy;
         cancel.IsEnabled = cancellation != null;
-        update.Content = config?.ClientsInOrder.Count == 0 ? "暂无管理客户端" : "检查并更新" + (config?.ScopeName ?? "已选客户端");
+        update.Content = config?.ClientsInOrder.Count == 0 ? "请先设置游戏目录" : "检查并更新" + (config?.ScopeName ?? "已选区服");
         update.IsEnabled = !busy && (config == null || config.ClientsInOrder.Count > 0);
         work.IsEnabled = games.IsEnabled = !busy;
         foreach (var pair in clientPaths)
@@ -358,6 +361,6 @@ public sealed class MainWindow : Window
     {
         object? result = await ManagerActions.ExecuteAsync(selected, action, report, token);
         if (result != null)
-            report(JsonSerializer.Serialize(result, Json.Options));
+            foreach (string line in ResultSummary.Format(selected, action, result)) report(line);
     }
 }

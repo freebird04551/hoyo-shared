@@ -17,7 +17,7 @@ public static class Library
     {
         var library = Json.Read<GameLibrary>(FilePath) ?? new();
         if (library.Schema != 1)
-            throw new IOException("游戏库版本暂不支持，请更新管理器。");
+            throw new IOException("此配置需要更新版本，请升级 HoYo Shared 后重试。");
         return library;
     }
 

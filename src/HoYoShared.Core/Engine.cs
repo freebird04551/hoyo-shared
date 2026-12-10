@@ -33,7 +33,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             f.Lock(0, 1);
             return f;
         }
-        catch { f.Dispose(); throw new IOException("另一个管理器正在工作，请稍后重试。"); }
+        catch { f.Dispose(); throw new IOException("另一个窗口正在处理此游戏，请等待完成后重试。"); }
     }
     static void EnsureIdle(GameDefinition game)
     {
@@ -178,12 +178,12 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (File.Exists(marker))
         {
             if (Json.Read<PoolMarker>(marker) is not { } owned || owned.Tool is not ("GenshinSharedPool" or "HoYoSharedPool") || owned.GameId != c.GameId)
-                throw new IOException("共享池所有权标记不匹配。");
+                throw new IOException("共享资源目录与当前游戏不匹配，请确认管理目录是否正确。");
         }
         else
         {
             if (Directory.Exists(c.SharedDir) && Directory.EnumerateFileSystemEntries(c.SharedDir).Any())
-                throw new IOException("共享池包含未知内容。");
+                throw new IOException("共享资源目录包含无法识别的文件，已停止操作以保护现有文件。");
             Json.Write(marker, new PoolMarker(layout.Legacy ? "GenshinSharedPool" : "HoYoSharedPool", 1, c.GameId));
         }
     }
@@ -258,14 +258,14 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     void ValidateTransaction(Transaction t)
     {
         if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items.Count == 0 || t.Items.Count > c.ClientsInOrder.Count || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.ClientsInOrder.Any(client => client.Info.Id == x.Region)))
-            throw new IOException("更新恢复记录无效。");
+            throw new IOException("更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。");
         foreach (var x in t.Items)
         {
             if (!Paths.Equal(x.Root, ClientRoot(x.Region)) || !Paths.Equal(x.Stage, StagePath(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
-                throw new IOException("更新恢复路径不匹配。");
+                throw new IOException("更新记录中的目录与当前设置不一致，请确认管理目录。");
             foreach (var p in new[] { x.Root, x.Stage, x.Backup })
                 if (!Paths.Equal(p, Paths.Canonical(p)))
-                    throw new IOException("更新目录被链接替换。");
+                    throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");
         }
     }
     bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, layout.StageMarker)) is { } m && m.Tool == layout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
@@ -282,7 +282,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         if (t.Phase == "switching")
         {
-            emit("正在恢复上次中断的目录切换；此步骤完成后才响应取消…");
+            emit("正在恢复上次未完成的更新，请稍候…");
             // Roll back participating clients. Inspect per-directory transaction markers to
             // handle a crash between rename and journal write, without guessing.
             foreach (var x in t.Items.AsEnumerable().Reverse())
@@ -291,17 +291,17 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 if (Directory.Exists(x.Root) && IsNew(x.Root, t, x.Region))
                 {
                     if (Directory.Exists(x.Stage))
-                        throw new IOException("恢复时新目录重复，请保留现场。");
+                        throw new IOException("恢复更新时发现重复的游戏目录。请保留现有文件并提供错误日志。");
                     Directory.Move(x.Root, x.Stage);
                 }
                 if (Directory.Exists(x.Backup))
                 {
                     if (Directory.Exists(x.Root))
-                        throw new IOException("恢复时旧目录重复，请保留现场。");
+                        throw new IOException("恢复更新时发现重复的备份目录。请保留现有文件并提供错误日志。");
                     Directory.Move(x.Backup, x.Root);
                 }
                 if (x.Existed && !Directory.Exists(x.Root))
-                    throw new IOException("找不到旧客户端，请保留备份并检查目录。");
+                    throw new IOException("找不到原游戏目录，请保留更新备份并确认游戏位置。");
             }
             Json.Write(TransactionFile, t with
             {
@@ -309,7 +309,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             });
         }
         else if (t.Phase != "building")
-            throw new IOException("未知更新恢复阶段。");
+            throw new IOException("无法识别上次更新的进度。请保留现有文件并提供错误日志。");
     }
     void Cleanup(Transaction t)
     {
@@ -318,7 +318,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         foreach (var x in t.Items)
         {
             if (!IsNew(x.Root, t, x.Region))
-                throw new IOException("已提交目录标记不匹配，已保留备份。");
+                throw new IOException("无法确认更新后的游戏目录，备份已保留。请提供错误日志。");
             if (Directory.Exists(x.Backup))
                 Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => progress.Report(message));
         }
@@ -335,10 +335,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var latest = metadata[item.Region];
         var files = latest.Files.ToList();
         if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, t, item.Region))
-            throw new IOException("暂存目录含其他文件，已停止。");
+            throw new IOException("更新缓存中包含无法识别的文件，已停止操作以保护现有文件。");
         if (Directory.Exists(item.Stage))
         {
-            progress.Report("检查并清理上次暂存目录；清理完成后响应取消…", true);
+            progress.Report("正在清理上次更新留下的缓存，请稍候…", true);
             // Keep the ownership marker valid throughout this bounded cleanup.
             Paths.DeleteTree(item.Stage, Path.GetDirectoryName(item.Stage)!, progress: message => progress.Report(message));
             ct.ThrowIfCancellationRequested();
@@ -366,7 +366,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 string cached = sdkCache.FilePath(sdk, e);
                 if (!hashes.Matches(cached, e))
-                    throw new IOException("SDK 缓存校验失败。");
+                    throw new IOException("登录组件缓存校验失败，请重新检查更新。");
                 source = cached;
             }
             else
@@ -417,7 +417,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             throw new IOException("请先配置至少一个客户端目录。");
         IdleCheck();
         if (File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")) || (Json.Read<JsonElement?>(Path.Combine(c.DataDir, "state.json")) is { } legacy && legacy.TryGetProperty("reason", out var reason) && reason.GetString() == "committing"))
-            throw new IOException("旧版管理器有未完成的更新，请先使用旧版恢复后再接管。");
+            throw new IOException("检测到尚未完成的更新，请先用此前使用的版本完成恢复。为保护文件，本次操作已停止。");
         Recover();
         official.Progress = progress.Transfer;
         Log($"获取{c.ScopeName}官方正式版本及官服下载清单…");
@@ -470,7 +470,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 var latest = metadata[client.Info.Id];
                 var tracked = (Json.Read<Manifest>(MetaPath(client.Info.Id))?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                verification.Start("核对暂存空间 · " + client.Info.Name, latest.Files.ToList());
+                verification.Start("检查更新所需空间 · " + client.Info.Name, latest.Files.ToList());
                 try
                 {
                     foreach (var e in latest.Files)
@@ -482,8 +482,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     }
                 }
                 finally { verification.End(); }
-                progress.Report("扫描暂存空间中的运行文件：" + client.Info.Name, true);
-                foreach (var file in Paths.Files(client.Directory, ct, path => progress.Report("扫描暂存空间：" + path)))
+                progress.Report("检查需要保留的游戏文件：" + client.Info.Name, true);
+                foreach (var file in Paths.Files(client.Directory, ct, path => progress.Report("检查游戏文件：" + path)))
                     if (!tracked.Contains(Path.GetRelativePath(client.Directory, file).Replace('\\', '/')))
                         need = checked(need + new FileInfo(file).Length);
             }
@@ -493,23 +493,23 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
             {
                 var latest = metadata[client.Info.Id];
-                progress.Report("建立本地资源块索引：" + client.Info.Name, true);
-                AddIndex(index, Json.Read<Manifest>(MetaPath(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null), client.Directory, ct, name => progress.Report("索引本地资源：" + name));
+                progress.Report("查找可复用的本地资源：" + client.Info.Name, true);
+                AddIndex(index, Json.Read<Manifest>(MetaPath(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null), client.Directory, ct, name => progress.Report("查找本地资源：" + name));
             }
             var providers = Providers(metadata["cn"]);
             foreach (var item in items)
             {
                 await Build(item, tx, metadata, hashes, index, providers);
                 hashes.Save();
-                progress.Report("索引已校验的暂存资源：" + c.Game.Client(item.Region).Name, true);
-                AddIndex(index, metadata[item.Region], item.Stage, ct, name => progress.Report("索引暂存资源：" + name));
+                progress.Report("整理已准备的更新文件：" + c.Game.Client(item.Region).Name, true);
+                AddIndex(index, metadata[item.Region], item.Stage, ct, name => progress.Report("整理更新文件：" + name));
             }
             IdleCheck();
             ct.ThrowIfCancellationRequested();
             tx = tx with { Phase = "switching" };
             Json.Write(TransactionFile, tx);
             Directory.CreateDirectory(c.BackupDir);
-            progress.Report("切换已校验的客户端目录；此步骤完成后才响应取消…", true);
+            progress.Report("正在应用已校验的更新，请稍候…", true);
             try
             {
                 foreach (var item in items)
@@ -544,7 +544,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             shared++;
             bytes += first.Entry.Size;
             savedBytes += (entries.Count - 1) * first.Entry.Size;
-            progress.Report($"整理共享资源：已处理 {shared} 个对象，{bytes / 1073741824.0:F2} GiB");
+            progress.Report($"整理共享资源：已处理 {shared} 项，{bytes / 1073741824.0:F2} GiB");
         }
         foreach (var client in c.ClientsInOrder)
         {
@@ -559,16 +559,16 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         CollectPool();
         Json.Write(layout.StateFile, new { game_id = c.GameId, ready = true, version, shared_files = shared, shared_bytes = bytes, saved_bytes = savedBytes, clients = c.ClientsInOrder.Select(x => new { region = x.Info.Id, version = metadata[x.Info.Id].Version, sdk_version = metadata[x.Info.Id].Sdk?.Version }), checked_at = DateTimeOffset.Now });
         string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
-        Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 个资源对象（{bytes / 1073741824.0:F2} GiB）。");
+        Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");
     }
     void CollectPool()
     {
         string root = Path.Combine(c.SharedDir, "objects");
         if (!Directory.Exists(root))
             return;
-        progress.Report("扫描共享池中的无引用对象…", true);
+        progress.Report("检查可清理的共享资源…", true);
         int processed = 0, removed = 0;
-        foreach (var file in Paths.Files(root, ct, path => progress.Report("扫描共享池：" + path)))
+        foreach (var file in Paths.Files(root, ct, path => progress.Report("检查共享资源：" + path)))
         {
             ct.ThrowIfCancellationRequested();
             string md5 = Path.GetFileNameWithoutExtension(file);
@@ -577,9 +577,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 Native.DeleteName(file);
                 removed++;
             }
-            progress.Report($"检查共享池：已扫描 {++processed} 个对象，回收 {removed} 个");
+            progress.Report($"检查共享资源：已扫描 {++processed} 项，回收 {removed} 个");
         }
-        progress.Report($"共享池检查完成：扫描 {processed} 个对象，回收 {removed} 个。", true);
+        progress.Report($"共享资源检查完成：扫描 {processed} 项，回收 {removed} 个。", true);
     }
     public async Task<object> Probe()
     {
@@ -616,7 +616,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             if (c.ClientsInOrder.FirstOrDefault(x => x.Info.Id == client.Id) is { } installed)
                 manifest = ResourceSelection.Apply(c.Game, client, installed.Directory, manifest);
             if (client.NeedsChannelSdk && manifest.Sdk == null)
-                throw new IOException("B服渠道 SDK 清单缺失，已停止。");
+                throw new IOException("未获取到 B服登录组件信息，请稍后重试。");
             result[client.Id] = manifest;
         }
         return result;
@@ -637,7 +637,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 {
                     region = client.Info.Id,
                     version = Paths.Version(client.Directory),
-                    status = "尚未建立官方清单，请先检查更新"
+                    status = "请先运行检查更新，建立文件检查记录"
                 });
                 continue;
             }
@@ -682,7 +682,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var seen = new HashSet<string>();
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;
-        progress.Report("扫描客户端与工作区，按真实文件 ID 统计占用…", true);
+        progress.Report("正在统计游戏与共享资源的磁盘占用…", true);
         var roots = c.ClientsInOrder.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
         foreach (var root in top)

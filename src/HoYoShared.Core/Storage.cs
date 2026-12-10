@@ -49,10 +49,10 @@ public sealed record Settings
         : [];
     public static Settings Load(string root)
     {
-        var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此工作目录尚未配置。");
+        var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此管理目录尚未设置，请先选择游戏目录并保存。");
         c.Validate();
         if (!Paths.Equal(c.DataDir, Path.Combine(root, "Data")))
-            throw new IOException("配置中的 Data 目录与工作目录不一致。");
+            throw new IOException("保存的目录设置与当前管理目录不一致，请确认所选目录。");
         string legacy = Path.Combine(c.DataDir, "client-management.json");
         if (File.Exists(legacy))
         {
@@ -79,26 +79,26 @@ public sealed record Settings
     {
         var clients = ClientsInOrder;
         if (clients.Count == 0 || clients.Select(x => x.Info.Id).Distinct().Count() != clients.Count)
-            throw new IOException("请至少配置一个客户端，渠道不能重复。");
+            throw new IOException("请至少填写一个区服的游戏目录，同一区服不能重复配置。");
         string[] leaves = [.. clients.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
         foreach (string p in leaves)
         {
             if (string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p) || Paths.Equal(p, Path.GetPathRoot(p)!))
-                throw new IOException("请选择独立的绝对目录。");
+                throw new IOException("请选择独立的文件夹，不要直接使用磁盘根目录。");
             if (!Paths.Equal(p, Paths.Canonical(p)))
-                throw new IOException("配置必须保存真实目录，不能保存目录联接别名：" + p);
+                throw new IOException("请选择文件夹的实际位置，不要使用目录链接：" + p);
         }
         for (int i = 0; i < leaves.Length; i++)
             for (int j = i + 1; j < leaves.Length; j++)
                 if (Paths.Inside(leaves[i], leaves[j]) || Paths.Inside(leaves[j], leaves[i]))
-                    throw new IOException("游戏、共享池、缓存、备份及数据目录不能相互包含。");
+                    throw new IOException("游戏目录与共享资源、缓存、备份目录不能重叠。");
         var volumes = leaves.Select(Native.Volume).ToArray();
         if (volumes.Any(x => x.Serial != volumes[0].Serial || x.Format != "NTFS"))
             throw new IOException("各服及管理目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
         if (ResourceDownloadSource != "cn")
             throw new IOException("此版本仅支持官服优先下载。");
         if (Languages.Length == 0 || Languages.Any(x => !new[] { "zh-cn", "en-us", "ja-jp", "ko-kr" }.Contains(x)))
-            throw new IOException("语音分类无效。");
+            throw new IOException("语音设置无效，请检查配置中的语音选项。");
     }
 }
 

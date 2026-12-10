@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0-preview.3
+
+- Replace development/history-oriented setup text with concise end-user directory and progress messages; keep compatibility limits and file-protection guidance visible.
+- Show readable verification, disk-usage and cache-cleanup summaries in the desktop app instead of raw JSON; preserve detailed JSON for command-line users.
+- Keep stack traces in local error logs and show actionable network, permission, disk and file-use messages in dialogs, including startup failures.
+- Distinguish user cancellation from exhausted network timeouts so failures are not labelled as cancelled tasks.
+- Rework the README as a user guide and move command-line, build and upgrade details into dedicated documentation.
+
 ## 0.6.0-preview.2
 
 - Remove unused launcher-executable discovery, persisted launcher paths, Genshin-only discovery/result wrappers and test-only policy facades left after game-management removal.

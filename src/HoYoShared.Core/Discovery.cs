@@ -78,7 +78,7 @@ public static class Discovery
         GameLibrary library;
         try { library = Library.Load(); }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-        { library = new(); notes.Add("游戏库记录不可读，将继续识别安装位置。"); }
+        { library = new(); notes.Add("暂时无法读取保存的目录，将重新查找游戏。"); }
         if (gameId == null && explicitRoot != null && File.Exists(Path.Combine(explicitRoot, "Data", "settings.json")))
             gameId = Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId;
         var game = GameCatalog.Get(gameId ?? library.SelectedGame);
@@ -143,7 +143,7 @@ public static class Discovery
                     Root(path);
             }
             catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-            { notes.Add("已忽略不可读的旧版目录记录。"); }
+            { notes.Add("一份保存的目录记录无法读取，已跳过。"); }
         }
         string executableDirectory = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory)!;
         Root(executableDirectory);
@@ -171,7 +171,7 @@ public static class Discovery
                     }
             }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OverflowException or UnauthorizedAccessException)
-            { notes.Add(client.Name + "启动器安装记录无法解析。"); }
+            { notes.Add(client.Name + "的安装记录无法读取，请手动选择游戏目录。"); }
         }
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
             foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
@@ -270,7 +270,7 @@ public static class Discovery
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
             foreach (var old in existing.ClientsInOrder)
                 if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
-                    throw new IOException("已有客户端路径与配置不一致，请先完成目录迁移。");
+                    throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的管理目录。");
             settings = existing with { Clients = clients };
             // Keep the directory fields used by existing Genshin workspaces.
             if (existing.LayoutVersion < 3)
@@ -286,7 +286,7 @@ public static class Discovery
             if (clients.Count == 0)
                 throw new IOException("请至少选择一个客户端。");
             if (!clients.Any(x => IsChannel(x.Directory, game.Client(x.Id))))
-                throw new IOException("至少需要一服完整安装的游戏。");
+                throw new IOException("至少需要一份已完整安装的游戏。");
             settings = Settings.Create(work, game.Id, clients);
         }
         settings.Validate();
@@ -301,7 +301,7 @@ public static class Discovery
         if (!File.Exists(file))
             foreach (string directory in management)
                 if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
-                    throw new IOException("管理目录含未知文件，请选择空目录或导入已有配置。");
+                    throw new IOException("所选管理目录已包含其他文件，请选择空文件夹或此前使用的管理目录。");
         foreach (string directory in management)
             Directory.CreateDirectory(directory);
         Json.Write(file, settings);

@@ -17,7 +17,7 @@ public static class Program
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             app.DispatcherUnhandledException += (_, error) =>
             {
-                MessageBox.Show(error.Exception.Message, "HoYo Shared");
+                MessageBox.Show(UserMessages.Error(error.Exception), "HoYo Shared");
                 error.Handled = true;
             };
             app.Run(new MainWindow(options.Root, options.Game));
@@ -25,6 +25,11 @@ public static class Program
         }
         catch (Exception error)
         {
+            if (options?.IsConsole == false || args.Length == 0)
+            {
+                MessageBox.Show(UserMessages.Error(error), "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
+                return 1;
+            }
             return CommandLine.Error(error, options?.Output);
         }
     }

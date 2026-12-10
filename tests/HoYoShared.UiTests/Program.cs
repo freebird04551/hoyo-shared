@@ -42,7 +42,7 @@ public static class Program
         }
     }
     static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
-    static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "安装位置与工作目录"));
+    static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     static TextBlock Footer(Window w) => ((Border)((DockPanel)w.Content).Children[1]).Child as TextBlock ?? throw new Exception("Missing footer");
     static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     static async Task Until(Func<bool> ready)
@@ -71,6 +71,7 @@ public static class Program
     }
     static async Task Run()
     {
+        UserFacingMessages();
         Assert("No arguments opens the resource manager", !AppOptions.Parse([]).IsConsole);
         var parsed = AppOptions.Parse(["--root", "check", "--output", "update", "usage"]);
         Assert("Option values are not mistaken for commands", parsed.Root == "check" && parsed.Output == "update" && parsed.Action == "usage");
@@ -105,6 +106,7 @@ public static class Program
                     report("核对官服：1/100 文件");
                     if (mode == "wait") await gate.Task.WaitAsync(token);
                     if (mode == "cancel") await Task.Delay(Timeout.Infinite, token);
+                    if (mode == "timeout") throw new TaskCanceledException("HTTP request timeout");
                     if (mode == "flood")
                     {
                         for (int i = 1; i <= 30000; i++) report($"整理共享资源 {i}/30000");
@@ -115,14 +117,14 @@ public static class Program
                 }
             };
             window.Show();
-            await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            await Until(() => Footer(window).Text.Contains("就绪 · 官服优先下载"));
             Assert("The interface has no game launch, uninstall or shortcut actions", !Descendants<Button>(window).Any(x => x.Content is string s && (s.StartsWith("启动") || s.Contains("卸载") || s.Contains("快捷方式"))));
             Assert("Maintenance, verification, usage and cache controls remain", Button(window, "检查并更新三服").IsEnabled && Button(window, "完整校验").IsEnabled && Button(window, "实际磁盘占用").IsEnabled && Button(window, "清理下载缓存").IsEnabled);
             Locations(window).IsExpanded = true; window.UpdateLayout();
             var bili = Descendants<DockPanel>(window).Single(x => x.Children.OfType<TextBlock>().Any(t => t.Text == "B服客户端")).Children.OfType<TextBox>().Single();
             bili.Text = "";
             bool rejected = false;
-            try { await window.Operate("update"); } catch (IOException e) when (e.Message.Contains("使用这些目录")) { rejected = true; }
+            try { await window.Operate("update"); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }
             Assert("Unsaved directory changes cannot update the previous profile", rejected && requested == null);
             bili.Text = settings.BiliDir; Locations(window).IsExpanded = false;
             Click(Button(window, "检查并更新三服"));
@@ -134,6 +136,10 @@ public static class Program
             string completion = Footer(window).Text;
             late!("stale progress"); await Task.Delay(100);
             Assert("Old progress cannot overwrite completion", Footer(window).Text == completion);
+            mode = "timeout";
+            bool networkTimeout = false;
+            try { await window.Operate("check"); } catch (OperationCanceledException) { networkTimeout = true; }
+            Assert("Network timeout is not presented as user cancellation", networkTimeout && Footer(window).Text.Contains("操作未完成") && !Button(window, "取消任务").IsEnabled);
             mode = "normal";
             await window.Operate("usage");
             Assert("Disk usage remains callable independently", requested == "usage" && Footer(window).Text == "磁盘占用统计完成");
@@ -170,11 +176,11 @@ public static class Program
             Locations(window).IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
             picker.SelectedItem = GameCatalog.Get("genshin");
-            await Until(() => picker.IsEnabled && Footer(window).Text.Contains("已连接工作目录"));
+            await Until(() => picker.IsEnabled && Footer(window).Text.Contains("就绪 · 官服优先下载"));
             Locations(window).IsExpanded = false;
             if (Environment.GetEnvironmentVariable("GENSHIN_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
-                Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "已识别官服、国际服与 B服配置。公共资源优先使用官服下载源。";
+                Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "目录已就绪，点击“检查并更新”开始维护。";
                 window.UpdateLayout();
                 var visual = (FrameworkElement)window.Content;
                 var bitmap = new RenderTargetBitmap((int)visual.ActualWidth, (int)visual.ActualHeight, 96, 96, PixelFormats.Pbgra32);
@@ -194,8 +200,8 @@ public static class Program
                 SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Settings.Load(root); }
             };
             window.Closed += (_, _) => closed = true;
-            window.Show(); await Until(() => Footer(window).Text.Contains("已连接工作目录"));
-            Locations(window).IsExpanded = true; window.UpdateLayout(); Click(Button(window, "使用这些目录"));
+            window.Show(); await Until(() => Footer(window).Text.Contains("就绪 · 官服优先下载"));
+            Locations(window).IsExpanded = true; window.UpdateLayout(); Click(Button(window, "保存目录"));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             input = false; await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
             Assert("Configuration I/O stays off the UI thread", input && saveThread != uiThread);
@@ -211,7 +217,7 @@ public static class Program
                 OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); }
             };
             window.Closed += (_, _) => closed = true;
-            window.Show(); await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            window.Show(); await Until(() => Footer(window).Text.Contains("就绪 · 官服优先下载"));
             var running = window.Operate("usage"); await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             window.Close(); await running; await Until(() => closed);
             Assert("Closing running maintenance cancels and exits without a second click", closed);
@@ -222,5 +228,25 @@ public static class Program
             window?.Close();
             if (Path.GetFileName(root).StartsWith("HoYoSharedUiTests-")) Paths.DeleteTree(root, Path.GetTempPath());
         }
+    }
+    static void UserFacingMessages()
+    {
+        string network = UserMessages.Error(new System.Net.Http.HttpRequestException("Response status code 502"));
+        Assert("Network errors show a useful action instead of HTTP internals", network.Contains("网络") && !network.Contains("502"));
+        Assert("Timeout errors are described as connection failures", UserMessages.Error(new TaskCanceledException("internal timeout")).Contains("连接超时"));
+        Assert("Permission errors explain folder access", UserMessages.Error(new UnauthorizedAccessException("Access denied")).Contains("权限"));
+        Assert("File-in-use errors explain how to continue", UserMessages.Error(new System.ComponentModel.Win32Exception(32)).Contains("退出游戏"));
+        Assert("Unexpected errors do not reveal stack traces or implementation details", !UserMessages.Error(new InvalidOperationException("System.Internal.DangerousMethod")).Contains("System.Internal"));
+        var settings = Settings.Create(Path.Combine(Path.GetTempPath(), "MessageFixture"), "genshin", [new("cn", Path.Combine(Path.GetTempPath(), "MessageFixture", "CN"))]);
+        var checkedFiles = new { clients = new[] { new { region = "cn", verified_files = 12, failed_files = new[] { "a.blk", "b.blk", "c.blk", "d.blk" } } }, pending_transaction = true, state = new { internal_detail = "not for the UI" } };
+        string summary = string.Join('\n', ResultSummary.Format(settings, "check", checkedFiles));
+        Assert("File summaries report failures and repair guidance without raw JSON", summary.Contains("异常 4") && summary.Contains("进行修复") && !summary.Contains("verified_files") && !summary.Contains("internal_detail"));
+        Assert("Pending updates remain visible in user summaries", summary.Contains("未完成的更新"));
+        Assert("Long failure lists stay concise", summary.Contains("另有 1") && !summary.Contains("d.blk"));
+        string missing = string.Join('\n', ResultSummary.Format(settings, "check", new { clients = new[] { new { region = "cn", status = "internal" } } }));
+        Assert("Missing file records explain the required first action", missing.Contains("先运行") && !missing.Contains("正常"));
+        string usage = string.Join('\n', ResultSummary.Format(settings, "usage", new { allocated_bytes = 1073741824L }));
+        Assert("Disk usage is shown as a readable deduplicated size", usage.Contains("GiB") && usage.Contains("去重") && !usage.Contains("allocated_bytes"));
+        Assert("Empty cache cleanup has a clear result", ResultSummary.Format(settings, "clear-cache", new { removed_bytes = 0L }).Single().Contains("没有可清理"));
     }
 }

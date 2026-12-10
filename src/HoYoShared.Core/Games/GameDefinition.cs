@@ -32,7 +32,7 @@ public sealed record GameDefinition(string Id, string Name, string DirectoryName
             return;
         string relative = client.DataDirectory + "/" + AudioScanPath;
         if (files.Any(x => x.Name.Equals(relative, StringComparison.OrdinalIgnoreCase)))
-            throw new IOException("语音记录已成为官方资源文件，请更新此游戏的适配规则。");
+            throw new IOException("游戏的语音文件结构已更新，请升级 HoYo Shared 后重试。");
         string path = Paths.Safe(stage, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllLines(path, languages.Select(language => language switch
