@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0-preview.9
+
+- Remove the in-window title banner, retain the native Windows title bar and reduce the default window to 640×480 device-independent pixels.
+- Place the resource-directory explanation directly beneath its field and client versions beneath the detect/save buttons; align all three rows to the left.
+- Tighten typography, spacing and log height while retaining resizable windows and scrolling for longer client lists.
+
 ## 0.6.0-preview.8
 
 - Remove the download-source hint from directory setup and use neutral resource-list progress text; keep download-source selection unchanged.

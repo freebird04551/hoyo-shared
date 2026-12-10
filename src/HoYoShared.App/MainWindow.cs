@@ -36,41 +36,21 @@ public sealed class MainWindow : Window
         game = GameCatalog.Get(gameId ?? configuredGame ?? Library.Load().SelectedGame);
         Title = "HoYo Shared · 米游资源管理器";
         var workArea = SystemParameters.WorkArea;
-        Width = Math.Min(840, Math.Max(1, workArea.Width - 32));
-        Height = Math.Min(540, Math.Max(1, workArea.Height - 32));
-        MinWidth = Math.Min(640, Width);
-        MinHeight = Math.Min(420, Height);
+        Width = Math.Min(640, Math.Max(1, workArea.Width - 32));
+        Height = Math.Min(480, Math.Max(1, workArea.Height - 32));
+        MinWidth = Math.Min(560, Width);
+        MinHeight = Math.Min(360, Height);
         WindowStartupLocation = WindowStartupLocation.Manual;
         Left = workArea.Left + (workArea.Width - Width) / 2;
         Top = workArea.Top + (workArea.Height - Height) / 2;
         WindowStyle = WindowStyle.SingleBorderWindow;
         ResizeMode = ResizeMode.CanResize;
         FontFamily = new FontFamily("Microsoft YaHei UI");
-        FontSize = 14;
+        FontSize = 13;
         Background = Brush("#F3F5F9");
         var all = new DockPanel { Background = Background };
         Content = all;
-        var header = new Border { Background = Brush("#152A45"), Padding = new Thickness(20, 14, 20, 14), ToolTip = "按住顶部可拖动窗口，双击可最大化或还原" };
-        header.MouseLeftButtonDown += (_, e) =>
-        {
-            if (e.ClickCount == 2)
-            {
-                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-                e.Handled = true;
-            }
-            else if (e.LeftButton == MouseButtonState.Pressed)
-            {
-                DragMove();
-                e.Handled = true;
-            }
-        };
-        DockPanel.SetDock(header, Dock.Top);
-        all.Children.Add(header);
-        var hp = new StackPanel();
-        header.Child = hp;
-        hp.Children.Add(new TextBlock { Text = "HOYO  SHARED", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
-        hp.Children.Add(new TextBlock { Text = "米游资源管理器", Foreground = Brush("#BDD0E7"), Margin = new Thickness(0, 4, 0, 0) });
-        var footer = new Border { Padding = new Thickness(18, 8, 18, 8), Background = Brushes.White };
+        var footer = new Border { Padding = new Thickness(14, 6, 14, 6), Background = Brushes.White };
         DockPanel.SetDock(footer, Dock.Bottom);
         all.Children.Add(footer);
         footer.Child = status;
@@ -78,14 +58,14 @@ public sealed class MainWindow : Window
         status.Text = "正在查找游戏…";
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         all.Children.Add(scroll);
-        var body = new StackPanel { Margin = new Thickness(16, 12, 16, 12) };
+        var body = new StackPanel { Margin = new Thickness(14, 10, 14, 10) };
         scroll.Content = body;
-        summary.FontSize = 17;
+        summary.FontSize = 15;
         summary.FontWeight = FontWeights.SemiBold;
-        summary.Margin = new Thickness(0, 0, 0, 10);
+        summary.Margin = new Thickness(0, 0, 0, 8);
         body.Children.Add(summary);
-        var libraryRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        libraryRow.Children.Add(new TextBlock { Text = "游戏", Width = 52, VerticalAlignment = VerticalAlignment.Center });
+        var libraryRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        libraryRow.Children.Add(new TextBlock { Text = "游戏", Width = 44, VerticalAlignment = VerticalAlignment.Center });
         games.ItemsSource = GameCatalog.All;
         games.SelectedItem = game;
         libraryRow.Children.Add(games);
@@ -95,21 +75,21 @@ public sealed class MainWindow : Window
         box.Child = locations;
         var setupFields = new StackPanel();
         locations.Content = setupFields;
-        setupFields.Margin = new Thickness(0, 10, 0, 0);
+        setupFields.Margin = new Thickness(0, 8, 0, 0);
         setupFields.Children.Add(fields);
         AddField(setupFields, "资源目录", work);
-        sources.TextWrapping = TextWrapping.Wrap;
-        sources.Foreground = Brush("#526176");
-        sources.FontSize = 12;
-        sources.Margin = new Thickness(0, 6, 0, 8);
-        setupFields.Children.Add(sources);
+        var help = new TextBlock { Text = "存放共享资源、缓存和校验记录，须与游戏位于同一 NTFS 分区。", FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 0, 0, 8) };
+        setupFields.Children.Add(help);
         var setup = new WrapPanel();
         setupFields.Children.Add(setup);
         setup.Children.Add(Button("重新识别", () => Detect(true)));
         setup.Children.Add(Button("保存目录", Use));
-        var help = new TextBlock { Text = "存放共享资源、缓存和校验记录，须与游戏位于同一 NTFS 分区。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("#526176"), Margin = new Thickness(0, 10, 0, 0) };
-        setupFields.Children.Add(help);
-        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
+        sources.TextWrapping = TextWrapping.Wrap;
+        sources.Foreground = Brush("#526176");
+        sources.FontSize = 11;
+        sources.Margin = new Thickness(0, 4, 0, 0);
+        setupFields.Children.Add(sources);
+        var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 6) };
         body.Children.Add(actions);
         update = Button("检查并更新两服", () => Operate("update"), true);
         actions.Children.Add(update);
@@ -118,7 +98,7 @@ public sealed class MainWindow : Window
         actions.Children.Add(Button("实际磁盘占用", () => Operate("usage")));
         actions.Children.Add(Button("清理下载缓存", () => Operate("clear-cache")));
         cancel.Margin = new Thickness(0, 0, 6, 6);
-        cancel.Padding = new Thickness(11, 7, 11, 7);
+        cancel.Padding = new Thickness(9, 6, 9, 6);
         cancel.Click += (_, _) => { cancellation?.Cancel(); status.Text = "正在取消…"; };
         actions.Children.Add(cancel);
         var lb = Card();
@@ -128,7 +108,7 @@ public sealed class MainWindow : Window
         log.TextWrapping = TextWrapping.Wrap;
         log.FontFamily = new FontFamily("Consolas, Microsoft YaHei UI");
         log.FontSize = 12;
-        log.Height = 130;
+        log.Height = 100;
         log.BorderThickness = new Thickness(0);
         log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         lb.Child = log;
@@ -156,19 +136,19 @@ public sealed class MainWindow : Window
         };
     }
     static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
-    static Border Card() => new() { Background = Brushes.White, CornerRadius = new CornerRadius(10), Padding = new Thickness(14), BorderBrush = Brush("#E1E7EE"), BorderThickness = new Thickness(1) };
+    static Border Card() => new() { Background = Brushes.White, CornerRadius = new CornerRadius(10), Padding = new Thickness(12), BorderBrush = Brush("#E1E7EE"), BorderThickness = new Thickness(1) };
     Button Button(string text, Func<Task> action, bool primary = false)
     {
-        var b = new Button { Content = text, Padding = new Thickness(11, 7, 11, 7), Margin = new Thickness(0, 0, 6, 6), Background = primary ? Brush("#186D81") : Brushes.White, Foreground = primary ? Brushes.White : Brush("#243A52"), BorderBrush = Brush("#CAD5E2"), Cursor = Cursors.Hand };
+        var b = new Button { Content = text, Padding = new Thickness(9, 6, 9, 6), Margin = new Thickness(0, 0, 6, 6), Background = primary ? Brush("#186D81") : Brushes.White, Foreground = primary ? Brushes.White : Brush("#243A52"), BorderBrush = Brush("#CAD5E2"), Cursor = Cursors.Hand };
         b.Click += async (_, _) => { try { await action(); } catch (Exception e) { Error(e); } };
         controls.Add(b);
         return b;
     }
     void AddField(Panel panel, string title, TextBox text)
     {
-        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 9) };
+        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
         panel.Children.Add(row);
-        var label = new TextBlock { Text = title, Width = 100, VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock { Text = title, Width = 90, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(label, Dock.Left);
         row.Children.Add(label);
         var browse = Button("选择", async () =>
@@ -187,10 +167,10 @@ public sealed class MainWindow : Window
             }
         });
         browse.Margin = new Thickness(8, 0, 0, 0);
-        browse.Padding = new Thickness(14, 5, 14, 5);
+        browse.Padding = new Thickness(12, 4, 12, 4);
         DockPanel.SetDock(browse, Dock.Right);
         row.Children.Add(browse);
-        text.Padding = new Thickness(8, 5, 8, 5);
+        text.Padding = new Thickness(6, 4, 6, 4);
         text.VerticalContentAlignment = VerticalAlignment.Center;
         text.BorderBrush = Brush("#CAD5E2");
         row.Children.Add(text);
