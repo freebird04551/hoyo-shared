@@ -81,6 +81,8 @@ GenshinShared.exe --root "D:\Games\Genshin" launch-global
 
 `probe` 读取两服在线正式清单并缓存元数据，不改变客户端。`check` 按已保存清单检查，`verify` 强制重新计算文件 MD5。控制台自动化建议指定 `--output` 获取 JSON；失败返回非零退出码。
 
+每次只接受一个操作。路径参数中的值不会被当成操作名称；未知参数、重复参数和缺失的参数值会明确报错。
+
 ## 从源码构建
 
 Windows 10/11 x64，.NET 10 SDK 或兼容的后续 SDK：

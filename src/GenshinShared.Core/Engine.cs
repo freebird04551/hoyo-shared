@@ -71,7 +71,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 continue;
             foreach (var ch in e.Chunks)
             {
-                if (ch.Offset < 0 || ch.Size < 0 || ch.Offset > e.Size - ch.Size || !Proto.Md5(ch.Md5))
+                if (ch.Offset < 0 || ch.Size < 0 || ch.Offset > e.Size - ch.Size || !Hashes.IsDigest(ch.Md5))
                     continue;
                 if (!index.TryGetValue((ch.Md5, ch.Size), out var list))
                     index[(ch.Md5, ch.Size)] = list = [];
@@ -126,7 +126,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
     {
-        Proto.Validate(entry);
+        ManifestParser.Validate(entry);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string temp = target + ".csharp-part";
         try
@@ -338,10 +338,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 if (Paths.Static(e))
                     Native.Link(source, dest);
-                else if (!hashes.Matches(dest, e))
+                else
                     Native.Copy(source, dest);
             }
-            else if (!hashes.Matches(dest, e))
+            else
             {
                 var provider = item.Region == "global" && same != null ? same with
                 {
@@ -366,8 +366,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             throw new IOException("旧版管理器有未完成的更新，请先使用旧版恢复后再接管。");
         Recover();
         Log("获取两服官方正式版本及国服下载清单…");
-        var cn = await official.Metadata("cn", c.Languages, Path.Combine(c.DataDir, "manifests"), ct);
-        var global = await official.Metadata("global", c.Languages, Path.Combine(c.DataDir, "manifests"), ct);
+        var (cn, global) = await ReadManifests();
         if (cn.Version != global.Version)
             throw new IOException("两服正式版本尚未同步，已保留当前客户端，稍后重试。");
         var hashes = new Hashes(c.DataDir);
@@ -453,10 +452,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         foreach (var e in global.Entries.Where(Paths.Static))
         {
             ct.ThrowIfCancellationRequested();
-            var match = Preferred(e, cnByName);
-            if (match == null)
+            if (Preferred(e, cnByName) is not { } match)
                 continue;
-            string source = Paths.Safe(c.GlobalDir, e.Name), target = Paths.Safe(c.CnDir, cnByName[Paths.Normalize(e.Name)].Name);
+            string source = Paths.Safe(c.GlobalDir, e.Name), target = Paths.Safe(c.CnDir, match.Name);
             if (!hashes.Matches(source, e) || !hashes.Matches(target, e))
                 throw new IOException("共享文件校验失败。");
             string obj = Publish(source, e, hashes);
@@ -492,15 +490,14 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             ct.ThrowIfCancellationRequested();
             string md5 = Path.GetFileNameWithoutExtension(file);
-            if (Path.GetExtension(file) == ".asset" && Proto.Md5(md5) && Path.GetFileName(Path.GetDirectoryName(file)) == md5[..2] && Native.Stat(file).Links == 1)
+            if (Path.GetExtension(file) == ".asset" && Hashes.IsDigest(md5) && Path.GetFileName(Path.GetDirectoryName(file)) == md5[..2] && Native.Stat(file).Links == 1)
                 File.Delete(file);
         }
     }
     public async Task<object> Probe()
     {
         using var guard = Lock(c);
-        var cn = await official.Metadata("cn", c.Languages, Path.Combine(c.DataDir, "manifests"), ct);
-        var global = await official.Metadata("global", c.Languages, Path.Combine(c.DataDir, "manifests"), ct);
+        var (cn, global) = await ReadManifests();
         var catalog = cn.Entries.ToDictionary(e => Paths.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
         return new
         {
@@ -512,6 +509,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             download_source = "cn",
             synchronized = cn.Version == global.Version
         };
+    }
+    async Task<(Manifest Cn, Manifest Global)> ReadManifests()
+    {
+        string cache = Path.Combine(c.DataDir, "manifests");
+        var cn = await official.Metadata("cn", c.Languages, cache, ct);
+        var global = await official.Metadata("global", c.Languages, cache, ct);
+        return (cn, global);
     }
     public object Check(bool full = false)
     {
@@ -531,7 +535,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 });
                 continue;
             }
-            int ok = 0;
+            int ok = 0, processed = 0;
             List<string> failed = [];
             foreach (var e in meta.Entries)
             {
@@ -540,8 +544,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     ok++;
                 else
                     failed.Add(e.Name);
-                if (ok % 200 == 0)
-                    Log($"校验 {pair.Item1}：{ok}/{meta.Entries.Count}");
+                if (++processed % 200 == 0)
+                    Log($"校验 {pair.Item1}：{processed}/{meta.Entries.Count}");
             }
             results.Add(new
             {
@@ -603,7 +607,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 ct.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(f);
-                if (name.Length == 38 && name.EndsWith(".chunk") && Proto.Md5(name[..32]))
+                if (name.Length == 38 && name.EndsWith(".chunk") && Hashes.IsDigest(name[..32]))
                 {
                     _ = Paths.Safe(dir, name);
                     size += new FileInfo(f).Length;

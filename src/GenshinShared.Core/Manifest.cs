@@ -1,0 +1,38 @@
+using System.Text.Json.Serialization;
+
+namespace GenshinShared.Core;
+
+public sealed record Download
+{
+    public string UrlPrefix { get; init; } = "";
+    public string UrlSuffix { get; init; } = "";
+    public int Compression { get; init; }
+    public int Encryption { get; init; }
+}
+public sealed record Chunk
+{
+    [JsonPropertyName("1")] public string Id { get; init; } = "";
+    [JsonPropertyName("2")] public string Md5 { get; init; } = "";
+    [JsonPropertyName("3")]
+    public long Offset { get; init; }
+    [JsonPropertyName("4")]
+    public long CompressedSize { get; init; }
+    [JsonPropertyName("5")]
+    public int Size { get; init; }
+    [JsonPropertyName("7")] public string CompressedMd5 { get; init; } = "";
+}
+public sealed record Entry
+{
+    public string Name { get; init; } = "";
+    public long Size { get; init; }
+    public string Md5 { get; init; } = "";
+    public List<Chunk> Chunks { get; init; } = [];
+    public Download Download { get; init; } = new();
+    public string Category { get; init; } = "game";
+}
+public sealed record Manifest
+{
+    public string Version { get; init; } = "";
+    public string Build { get; init; } = "";
+    public List<Entry> Entries { get; init; } = [];
+}

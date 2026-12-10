@@ -60,8 +60,27 @@ public static class Program
         passed++;
         Console.WriteLine("PASS " + name);
     }
+    static void RejectArguments(string name, params string[] args)
+    {
+        try
+        { AppOptions.Parse(args); }
+        catch (ArgumentException) { Assert(name, true); return; }
+        throw new Exception(name);
+    }
     static async Task Run()
     {
+        Assert("No arguments opens the manager", !AppOptions.Parse([]).IsConsole);
+        var values = AppOptions.Parse(["--root", "check", "--output", "update", "usage"]);
+        Assert("Option values are never mistaken for commands", values.Root == "check" && values.Output == "update" && values.Action == "usage" && values.IsConsole);
+        Assert("Launch commands retain their progress window", !AppOptions.Parse(["launch-cn"]).IsConsole);
+        Assert("Detection is a console operation", AppOptions.Parse(["--detect"]).IsConsole);
+        RejectArguments("Unknown operation is rejected", "not-a-command");
+        RejectArguments("Removed demo entry is rejected", "--demo");
+        RejectArguments("Missing option value is rejected", "--root");
+        RejectArguments("Repeated options are rejected", "--root", "one", "--root", "two");
+        RejectArguments("Conflicting operations are rejected", "check", "update");
+        RejectArguments("Detection cannot silently replace an operation", "--detect", "update");
+        RejectArguments("GUI cannot silently ignore output option", "--output", "ignored.json");
         string root = Path.Combine(Path.GetTempPath(), "GenshinSharedUiTests-" + Guid.NewGuid().ToString("N"));
         var settings = Settings.Create(root, Path.Combine(root, "Global"), Path.Combine(root, "CN"));
         Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
@@ -71,7 +90,18 @@ public static class Program
         string mode = "launch";
         try
         {
-            window = new MainWindow(root, null, null, false, false)
+            var originalError = Console.Error;
+            using (var errorOutput = new StringWriter())
+            {
+                try
+                {
+                    Console.SetError(errorOutput);
+                    int code = CommandLine.Error(new IOException("original failure"), root);
+                    Assert("Unwritable result file preserves the original error", code == 1 && errorOutput.ToString().Contains("original failure") && errorOutput.ToString().Contains("无法写入结果文件"));
+                }
+                finally { Console.SetError(originalError); }
+            }
+            window = new MainWindow(root)
             {
                 ShowActivated = false,
                 ShowInTaskbar = false,
@@ -133,7 +163,7 @@ public static class Program
             window.Close();
             var launchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             bool closed = false;
-            window = new MainWindow(root, "launch-global", null, false, false)
+            window = new MainWindow(root, "launch-global")
             {
                 ShowActivated = false,
                 ShowInTaskbar = false,

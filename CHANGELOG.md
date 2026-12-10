@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-beta.4
+
+- Share operation dispatch between the desktop and command-line entry points; avoid repeated installation discovery.
+- Separate startup, window UI, official manifest models/parsing and native Windows file APIs; remove embedded preview/demo and one-off debug entry points.
+- Remove obsolete checks against freshly recreated staging directories, reuse metadata-fetch logic and avoid repeated failure-progress logging.
+- Validate command-line arguments explicitly and read the package version from the shared project configuration; package known inputs directly without a persistent staging copy.
+
 ## 0.2.0-beta.3
 
 - Use a compact default window that fits the available desktop area; allow smaller sizes while keeping standard title-bar controls and resizing.

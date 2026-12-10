@@ -11,25 +11,9 @@ public sealed record DiscoveryResult(string WorkRoot, string GlobalDir, string C
 public static class Discovery
 {
     public static string ProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GenshinShared", "profile.json");
-    public static ulong Varint(ReadOnlySpan<byte> bytes, ref int pos)
-    {
-        ulong value = 0;
-        for (int n = 0; n < 10; n++)
-        {
-            if (pos >= bytes.Length)
-                throw new InvalidDataException("记录截断。");
-            byte b = bytes[pos++];
-            if (n == 9 && b > 1)
-                throw new InvalidDataException("整数溢出。");
-            value |= (ulong)(b & 127) << (n * 7);
-            if (b < 128)
-                return value;
-        }
-        throw new InvalidDataException("整数长度无效。");
-    }
     static ReadOnlySpan<byte> Blob(ReadOnlySpan<byte> bytes, ref int pos)
     {
-        int n = checked((int)Varint(bytes, ref pos));
+        int n = checked((int)BinaryData.Varint(bytes, ref pos));
         if (n > bytes.Length - pos)
             throw new InvalidDataException("记录长度无效。");
         var b = bytes.Slice(pos, n);
@@ -47,7 +31,7 @@ public static class Discovery
             throw new InvalidDataException("启动器记录截断。");
         var data = bytes.AsSpan(0, end);
         int pos = 4;
-        Varint(data, ref pos);
+        BinaryData.Varint(data, ref pos);
         byte[]? found = null;
         while (pos < end)
         {
@@ -111,40 +95,40 @@ public static class Discovery
                 if (record is null)
                     continue;
                 foreach (var key in new[] { "installPath", "persistentInstallPath" })
-                if (record.RootElement.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String)
-                    Add(spec.Item1, p.GetString(), "官方启动器安装记录");
+                    if (record.RootElement.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String)
+                        Add(spec.Item1, p.GetString(), "官方启动器安装记录");
             }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OverflowException or UnauthorizedAccessException) { notes.Add(spec.Item2 + " 启动器记录无法解析，将尝试注册表和常用目录。"); }
         }
         List<string> launchers = [];
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
-        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
-        {
-            try
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
             {
-                using var registry = RegistryKey.OpenBaseKey(hive, view);
-                using var uninstall = registry.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
-                if (uninstall is null)
-                    continue;
-                foreach (var key in uninstall.GetSubKeyNames())
+                try
                 {
-                    using var item = uninstall.OpenSubKey(key);
-                    string name = item?.GetValue("DisplayName") as string ?? "";
-                    if (!new[] { "HoYoPlay", "米哈游启动器", "Genshin", "原神" }.Any(x => name.Contains(x, StringComparison.OrdinalIgnoreCase)))
+                    using var registry = RegistryKey.OpenBaseKey(hive, view);
+                    using var uninstall = registry.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
+                    if (uninstall is null)
                         continue;
-                    if (item?.GetValue("InstallLocation") is not string location || !Directory.Exists(location))
-                        continue;
-                    if (File.Exists(Path.Combine(location, "launcher.exe")))
-                        launchers.Add(Path.Combine(location, "launcher.exe"));
-                    foreach (var p in new[] { location, Path.Combine(location, "games", "Genshin Impact game") })
+                    foreach (var key in uninstall.GetSubKeyNames())
                     {
-                        Add("cn", p, "启动器注册表", Path.Combine(location, "launcher.exe"));
-                        Add("global", p, "启动器注册表", Path.Combine(location, "launcher.exe"));
+                        using var item = uninstall.OpenSubKey(key);
+                        string name = item?.GetValue("DisplayName") as string ?? "";
+                        if (!new[] { "HoYoPlay", "米哈游启动器", "Genshin", "原神" }.Any(x => name.Contains(x, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        if (item?.GetValue("InstallLocation") is not string location || !Directory.Exists(location))
+                            continue;
+                        if (File.Exists(Path.Combine(location, "launcher.exe")))
+                            launchers.Add(Path.Combine(location, "launcher.exe"));
+                        foreach (var p in new[] { location, Path.Combine(location, "games", "Genshin Impact game") })
+                        {
+                            Add("cn", p, "启动器注册表", Path.Combine(location, "launcher.exe"));
+                            Add("global", p, "启动器注册表", Path.Combine(location, "launcher.exe"));
+                        }
                     }
                 }
+                catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException) { notes.Add("部分安装记录不可读，已跳过。"); }
             }
-            catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException) { notes.Add("部分安装记录不可读，已跳过。"); }
-        }
         // Bounded paths only. No recursive full-disk traversal or account databases.
         foreach (var drive in DriveInfo.GetDrives().Where(x => x.IsReady && x.DriveType == DriveType.Fixed))
         {
@@ -201,14 +185,14 @@ public static class Discovery
         }
         // Match launcher ownership by its parent directory name; never guess an EXE elsewhere.
         for (int i = 0; i < candidates.Count; i++)
-        if (!File.Exists(candidates[i].Launcher))
-        {
-            string word = candidates[i].Region == "cn" ? "miHoYo" : "HoYoPlay";
-            candidates[i] = candidates[i] with
+            if (!File.Exists(candidates[i].Launcher))
             {
-                Launcher = launchers.FirstOrDefault(x => x.Contains(word, StringComparison.OrdinalIgnoreCase)) ?? ""
-            };
-        }
+                string word = candidates[i].Region == "cn" ? "miHoYo" : "HoYoPlay";
+                candidates[i] = candidates[i] with
+                {
+                    Launcher = launchers.FirstOrDefault(x => x.Contains(word, StringComparison.OrdinalIgnoreCase)) ?? ""
+                };
+            }
         return new(work, global, cn, config != null, candidates, notes.Distinct().ToList());
     }
     public static Settings Use(DiscoveryResult result, string work, string global, string cn)
@@ -230,8 +214,8 @@ public static class Discovery
         if (!ValidClient(global, "global") && !ValidClient(cn, "cn"))
             throw new IOException("至少需要一服完整安装的游戏。");
         foreach (var spec in new[] { (global, "global"), (cn, "cn") })
-        if (Directory.Exists(spec.Item1) && Directory.EnumerateFileSystemEntries(spec.Item1).Any() && !ValidClient(spec.Item1, spec.Item2))
-            throw new IOException("未安装的一服目标目录必须为空。");
+            if (Directory.Exists(spec.Item1) && Directory.EnumerateFileSystemEntries(spec.Item1).Any() && !ValidClient(spec.Item1, spec.Item2))
+                throw new IOException("未安装的一服目标目录必须为空。");
         var c = Settings.Create(work, global, cn) with
         {
             CnLauncher = result.Candidates.FirstOrDefault(x => x.Region == "cn" && Paths.Equal(x.Path, cn))?.Launcher ?? "",
@@ -239,8 +223,8 @@ public static class Discovery
         };
         c.Validate();
         foreach (var p in new[] { c.SharedDir, c.DataDir, c.CacheDir, c.BackupDir, Path.Combine(work, "Manager") })
-        if (Directory.Exists(p) && Directory.EnumerateFileSystemEntries(p).Any())
-            throw new IOException("管理目录含未知文件，请选择空目录或导入已有配置。");
+            if (Directory.Exists(p) && Directory.EnumerateFileSystemEntries(p).Any())
+                throw new IOException("管理目录含未知文件，请选择空目录或导入已有配置。");
         foreach (var p in new[] { c.SharedDir, c.DataDir, c.CacheDir, c.BackupDir, Path.Combine(work, "Manager") })
             Directory.CreateDirectory(p);
         Json.Write(Path.Combine(c.DataDir, "settings.json"), c);

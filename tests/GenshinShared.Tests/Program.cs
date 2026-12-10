@@ -3,7 +3,6 @@ using System.Text;
 using GenshinShared.Core;
 using ZstdSharp;
 
-if (args.Length == 2 && args[0] == "--stat") { Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Native.Stat(args[1]), Json.Options)); return 0; }
 int count = 0;
 void Test(string name, Action action) { action(); count++; Console.WriteLine("PASS " + name); }
 void Assert(bool ok) { if (!ok) throw new Exception("Assertion failed"); }
@@ -31,7 +30,7 @@ try
     Test("MMKV tombstone", () => Assert(Discovery.ReadLauncher(Map(("hk4e_cn", Value("{}")), ("hk4e_cn", null)), "hk4e_cn") == null));
     Test("MMKV truncation", () => Throws(() => Discovery.ReadLauncher([255, 255, 255, 127, 0], "hk4e_cn")));
     Test("MMKV missing game", () => Assert(Discovery.ReadLauncher(Map(("hk4e_global", Value("{}"))), "hk4e_cn") == null));
-    Test("Varint overflow", () => Throws(() => { int p = 0; Discovery.Varint(Enumerable.Repeat((byte)255, 10).ToArray(), ref p); }));
+    Test("Varint overflow", () => Throws(() => { int p = 0; BinaryData.Varint(Enumerable.Repeat((byte)255, 10).ToArray(), ref p); }));
     foreach (string bad in new[] { "../escape", "/root", "C:/file", "a/../b", "a/./b", "a//b", "a:ads", "a./b", "a /b", "CON.txt", "LPT1/x", "a?b" })
         Test("Reject path " + bad, () => Throws(() => Paths.Safe(root, bad)));
     Test("Safe Unicode path", () => Assert(Paths.Inside(Paths.Safe(root, "YuanShen_Data/截图/a.blk"), root)));
@@ -45,11 +44,11 @@ try
     var entry = new Entry { Name = "GenshinImpact_Data/StreamingAssets/AssetBundles/a.blk", Size = bytes.Length, Md5 = md5, Chunks = [chunk] };
     byte[] cm = Cat(S(1, "chunk-id"), S(2, md5), N(4, (ulong)bytes.Length), N(5, (ulong)bytes.Length));
     byte[] em = Cat(S(1, entry.Name), B(2, cm), N(4, (ulong)bytes.Length), S(5, md5));
-    Test("Parse real protobuf field layout", () => { var e = Proto.Parse(B(1, em)).Single(); Assert(e == e with { } && e.Chunks[0].Md5 == md5 && e.Size == bytes.Length); });
-    Test("Reject incomplete protobuf", () => Throws(() => Proto.Fields([10, 255])));
-    Test("Reject uncovered file", () => Throws(() => Proto.Validate(entry with { Size = bytes.Length + 1 })));
-    Test("Reject overlapping chunks", () => Throws(() => Proto.Validate(entry with { Chunks = [chunk, chunk] })));
-    Test("Reject oversized chunks", () => Throws(() => Proto.Validate(entry with { Chunks = [chunk with { Size = 70 * 1024 * 1024 }] })));
+    Test("Parse real protobuf field layout", () => { var e = ManifestParser.Parse(B(1, em)).Single(); Assert(e.Name == entry.Name && e.Chunks[0].Id == "chunk-id" && e.Chunks[0].Md5 == md5 && e.Size == bytes.Length); });
+    Test("Reject incomplete protobuf", () => Throws(() => ManifestParser.Fields([10, 255])));
+    Test("Reject uncovered file", () => Throws(() => ManifestParser.Validate(entry with { Size = bytes.Length + 1 })));
+    Test("Reject overlapping chunks", () => Throws(() => ManifestParser.Validate(entry with { Chunks = [chunk, chunk] })));
+    Test("Reject oversized chunks", () => Throws(() => ManifestParser.Validate(entry with { Chunks = [chunk with { Size = 70 * 1024 * 1024 }] })));
     Test("Static assets only", () => Assert(Paths.Static(entry) && !Paths.Static(entry with { Name = "GenshinImpact.exe" }) && !Paths.Static(entry with { Name = "GenshinImpact_Data/Persistent/a.blk" })));
     var national = entry with
     {
@@ -176,6 +175,27 @@ try
             Assert(rejected && launchMessages.Count == 1 && launchMessages[0].Contains("正在启动国际服"));
         });
     }
+    Test("Shared operation entry returns local check results", () =>
+    {
+        var result = ManagerActions.ExecuteAsync(setup, "check", _ => { }).GetAwaiter().GetResult();
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(result, Json.Options);
+        Assert(json.GetProperty("clients").GetArrayLength() == 2 && json.GetProperty("clients")[0].GetProperty("failed_files").GetArrayLength() == 0);
+    });
+    Test("Shared operation entry rejects unknown actions", () => Throws(() => ManagerActions.ExecuteAsync(setup, "unknown", _ => { }).GetAwaiter().GetResult()));
+
+    var progressRoot = Path.Combine(root, "Progress");
+    var progressSettings = Settings.Create(progressRoot, Path.Combine(progressRoot, "Global"), Path.Combine(progressRoot, "CN"));
+    var missing = new Manifest { Version = "1.0.0", Entries = Enumerable.Range(0, 250).Select(i => entry with { Name = $"missing-{i}.bin" }).ToList() };
+    Json.Write(Path.Combine(progressSettings.DataDir, "manifests", "installed-cn-manifest.json"), missing);
+    var progressMessages = new List<string>();
+    using (var checker = new Engine(progressSettings, progressMessages.Add))
+    {
+        Test("Missing files do not flood verification progress", () =>
+        {
+            var result = System.Text.Json.JsonSerializer.SerializeToElement(checker.Check(), Json.Options);
+            Assert(progressMessages.Count == 1 && progressMessages[0].Contains("200/250") && result.GetProperty("clients")[0].GetProperty("failed_files").GetArrayLength() == 250);
+        });
+    }
     var broken = cnFiles with
     {
         Version = "3.0.0",
@@ -190,6 +210,17 @@ try
     {
         Test("Corrupt download aborts update", () => Throws(() => updater.Update().GetAwaiter().GetResult()));
         Test("Failed update retains both old versions and runtime", () => Assert(Paths.Version(setup.CnDir) == "2.0.0" && Paths.Version(setup.GlobalDir) == "2.0.0" && File.Exists(Path.Combine(setup.GlobalDir, "screenshot.txt"))));
+    }
+    string obsolete = Path.Combine(setup.CacheDir, "staging", "CSharpGlobal", "obsolete.tmp");
+    File.WriteAllText(obsolete, "obsolete content from an interrupted attempt");
+    byte[] retryBytes = Encoding.UTF8.GetBytes("new invalid delivery");
+    using (var retry = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, new() { { Hashes.Digest(retryBytes), retryBytes } })) { IdleCheck = () => { } })
+    {
+        Test("Retry rebuilds staging without carrying obsolete files", () =>
+        {
+            retry.Update().GetAwaiter().GetResult();
+            Assert(Paths.Version(setup.CnDir) == "3.0.0" && Paths.Version(setup.GlobalDir) == "3.0.0" && !File.Exists(Path.Combine(setup.GlobalDir, "obsolete.tmp")) && File.Exists(Path.Combine(setup.GlobalDir, "screenshot.txt")));
+        });
     }
     Console.WriteLine($"{count} tests passed.");
     return 0;

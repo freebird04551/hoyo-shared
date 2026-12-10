@@ -1,9 +1,6 @@
-using System.ComponentModel;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Win32.SafeHandles;
 
 namespace GenshinShared.Core;
 
@@ -58,9 +55,9 @@ public sealed record Settings
                 throw new IOException("配置必须保存真实目录，不能保存目录联接别名：" + p);
         }
         for (int i = 0; i < leaves.Length; i++)
-        for (int j = i + 1; j < leaves.Length; j++)
-            if (Paths.Inside(leaves[i], leaves[j]) || Paths.Inside(leaves[j], leaves[i]))
-                throw new IOException("游戏、共享池、缓存、备份及数据目录不能相互包含。");
+            for (int j = i + 1; j < leaves.Length; j++)
+                if (Paths.Inside(leaves[i], leaves[j]) || Paths.Inside(leaves[j], leaves[i]))
+                    throw new IOException("游戏、共享池、缓存、备份及数据目录不能相互包含。");
         var volumes = leaves.Select(Native.Volume).ToArray();
         if (volumes.Any(x => x.Serial != volumes[0].Serial || x.Format != "NTFS"))
             throw new IOException("两服及管理目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
@@ -154,109 +151,9 @@ public static class Paths
     public static bool Static(Entry e) => e.Name.Contains("/StreamingAssets/", StringComparison.Ordinal) && new[] { ".blk", ".usm", ".pck", ".chroma" }.Contains(Path.GetExtension(e.Name).ToLowerInvariant());
 }
 
-public static class Native
-{
-    [StructLayout(LayoutKind.Sequential)]
-    struct Info
-    {
-        public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct Standard
-    {
-        public long Allocation, Length; public uint Links; public byte Delete, Directory;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct Identity
-    {
-        public ulong Volume, Low, High;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct Compression
-    {
-        public long Size; public ushort Format; public byte Unit, Chunk, Cluster, R0, R1, R2;
-    }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out Info info);
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Standard info, uint size);
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Identity info, uint size);
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Compression info, uint size);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, System.Text.StringBuilder s, uint count, uint flags);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateHardLinkW(string target, string source, IntPtr security);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumeInformationW(string path, System.Text.StringBuilder? name, uint count, out uint serial, out uint max, out uint flags, System.Text.StringBuilder format, uint size);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumePathNameW(string path, System.Text.StringBuilder output, uint length);
-    static SafeFileHandle Open(string p)
-    {
-        var h = CreateFileW(p, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
-        if (h.IsInvalid)
-            throw new Win32Exception(Marshal.GetLastWin32Error(), p);
-        return h;
-    }
-    public static string FinalPath(string p)
-    {
-        using var h = Open(p);
-        var b = new System.Text.StringBuilder(32768);
-        if (GetFinalPathNameByHandleW(h, b, (uint)b.Capacity, 0) == 0)
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        string s = b.ToString();
-        return s.StartsWith("\\\\?\\UNC\\") ? "\\\\" + s[8..] : s.StartsWith("\\\\?\\") ? s[4..] : s;
-    }
-    public static (uint Serial, string Format) Volume(string p)
-    {
-        while (!Directory.Exists(p))
-            p = Path.GetDirectoryName(p) ?? throw new IOException("找不到分区。");
-        var b = new System.Text.StringBuilder(32768);
-        if (!GetVolumePathNameW(p, b, (uint)b.Capacity))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        var f = new System.Text.StringBuilder(64);
-        if (!GetVolumeInformationW(b.ToString(), null, 0, out var serial, out _, out _, f, 64))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        return (serial, f.ToString());
-    }
-    public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links, string LegacyKey);
-    public static FileInfo Stat(string p)
-    {
-        using var h = Open(p);
-        if (!GetFileInformationByHandle(h, out var i) || !GetFileInformationByHandleEx(h, 1, out Standard s, (uint)Marshal.SizeOf<Standard>()))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        long time = ((long)(uint)i.Write.dwHighDateTime << 32) | (uint)i.Write.dwLowDateTime;
-        if (!GetFileInformationByHandleEx(h, 18, out Identity identity, (uint)Marshal.SizeOf<Identity>()))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        UInt128 index = ((UInt128)identity.High << 64) | identity.Low;
-        string id = $"{identity.Volume}:{index}";
-        if ((i.Attributes & 0xA00) != 0 && GetFileInformationByHandleEx(h, 8, out Compression compression, (uint)Marshal.SizeOf<Compression>()))
-            s.Allocation = compression.Size;
-        return new(id, $"{id}:{s.Length}:{time}", s.Length, s.Allocation, s.Links, $"{id}:{s.Length}:{(time - 116444736000000000L) * 100}");
-    }
-    public static void Link(string source, string target)
-    {
-        if (File.Exists(target) && Stat(source).Id == Stat(target).Id)
-            return;
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        string tmp = target + "." + Guid.NewGuid().ToString("N") + ".link";
-        try
-        {
-            if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            File.Move(tmp, target, true);
-        }
-        finally { File.Delete(tmp); }
-    }
-    public static void Copy(string source, string target)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        string tmp = target + "." + Guid.NewGuid().ToString("N") + ".copy";
-        try
-        {
-            File.Copy(source, tmp);
-            File.Move(tmp, target, true);
-        }
-        finally { File.Delete(tmp); }
-    }
-}
-
 public sealed class Hashes
 {
+    public static bool IsDigest(string value) => value.Length == 32 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     readonly string path; readonly Dictionary<string, string> values; readonly Dictionary<string, string> legacy;
     public Hashes(string data)
     {
