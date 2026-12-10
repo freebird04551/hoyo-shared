@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0-preview.1
+
+- Focus the application on resource sharing, updates, verification, disk accounting and download-cache cleanup.
+- Remove game launch actions and launch commands, official-uninstall integration, shortcut creation/deployment and the background shortcut STA worker.
+- Remove pause-state management and recovery UI as well; refuse workspaces with nonempty old pause records instead of silently reinstalling their clients.
+- Remove obsolete executable-deployment metadata and replace feature-specific tests with focused resource-maintenance and legacy-state coverage.
+- Game entry points no longer run maintenance automatically. Use the official launchers or direct game shortcuts and run HoYo Shared manually when resource maintenance is needed.
+
 ## 0.5.0-preview.4
 
 - Move directory discovery/configuration I/O and shortcut installation off the UI thread; use a background STA for Windows shortcut COM work.

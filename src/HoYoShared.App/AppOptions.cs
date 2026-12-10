@@ -4,7 +4,7 @@ namespace HoYoShared.App;
 
 internal sealed record AppOptions(string? Root, string? Output, string? Action, bool Detect, string? Game = null)
 {
-    public bool IsConsole => Detect || Action is not null && !Action.StartsWith("launch-", StringComparison.Ordinal);
+    public bool IsConsole => Detect || Action is not null;
 
     public static AppOptions Parse(string[] args)
     {

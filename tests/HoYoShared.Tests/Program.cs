@@ -158,39 +158,7 @@ try
         Test("Shared bytes download through CN manifest provider", () => Assert(fake.Requests.Any(x => x.StartsWith("https://cn.mihoyo.com/")) && !fake.Requests.Any(x => x.StartsWith("https://global.hoyoverse.com/"))));
         Test("Successful transaction cleans only its backups", () => Assert(!File.Exists(Path.Combine(setup.DataDir, "csharp-transaction.json")) && !Directory.EnumerateFileSystemEntries(setup.BackupDir).Any()));
         int requests = fake.Requests.Count;
-        Test("Up-to-date launch preparation requires no download", () => { updater.Update().GetAwaiter().GetResult(); Assert(fake.Requests.Count == requests); });
-    }
-    var launchMessages = new List<string>();
-    bool requested = false;
-    using (var launcher = new Engine(setup, launchMessages.Add)
-    {
-        ProcessLauncher = info =>
-        {
-            Assert(launchMessages.Last().Contains("正在启动官服"));
-            Assert(info.FileName == Path.Combine(setup.CnDir, "YuanShen.exe") && info.WorkingDirectory == setup.CnDir && info.UseShellExecute);
-            requested = true;
-        }
-    })
-    {
-        Test("Launch stage is reported before calling Windows", () => { launcher.StartGame("cn"); Assert(requested); });
-        Test("Submitted request is distinguished from game readiness", () => Assert(launchMessages.Last() == "官服启动请求已提交。"));
-    }
-    launchMessages.Clear();
-    using (var launcher = new Engine(setup, launchMessages.Add)
-    {
-        ProcessLauncher = _ => throw new System.ComponentModel.Win32Exception(1223)
-    })
-    {
-        Test("Cancelled Windows launch cannot report a successful request", () =>
-        {
-            bool rejected = false;
-            try
-            {
-                launcher.StartGame("global");
-            }
-            catch (System.ComponentModel.Win32Exception) { rejected = true; }
-            Assert(rejected && launchMessages.Count == 1 && launchMessages[0].Contains("正在启动国际服"));
-        });
+        Test("Up-to-date resource maintenance requires no download", () => { updater.Update().GetAwaiter().GetResult(); Assert(fake.Requests.Count == requests); });
     }
     Test("Shared operation entry returns local check results", () =>
     {
@@ -305,9 +273,6 @@ try
         Json.Write(Path.Combine(triple.DataDir, "csharp-transaction.json"), new Transaction(tripleId, "switching", "2.0.0", tripleItems));
         Test("Interrupted three-client switch restores every old client", () => { updateThree.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
     }
-    bool biliLaunch = false;
-    using (var launcher = new Engine(triple, _ => { }) { ProcessLauncher = info => { biliLaunch = info.WorkingDirectory == triple.BiliDir && info.FileName == Path.Combine(triple.BiliDir, "YuanShen.exe"); } })
-        Test("Bili launch uses its independent game directory", () => { launcher.StartGame("bili"); Assert(biliLaunch); });
     Test("Channel SDK resources never enter the static pool", () => Assert(!Paths.Static(entry with { Category = "channel-sdk" })));
     foreach (var invalid in new[] { SdkArchive("../outside.dll", login), SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login, false) })
     {
@@ -316,7 +281,7 @@ try
         Test("Malformed SDK package is rejected before game mutation", () => Throws(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5)).Resolve(biliFiles with { Sdk = package }, _ => { }, default).GetAwaiter().GetResult()));
     }
     count += MultiGameTests.Run(root);
-    count += OfficialUninstallTests.Run(root);
+    count += ConfigurationTests.Run(root);
     count += VerificationTests.Run(root);
     count += ProcessingTests.Run(root);
     Console.WriteLine($"{count} tests passed.");

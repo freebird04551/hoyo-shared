@@ -42,24 +42,33 @@ public sealed record Settings
     public int LayoutVersion { get; init; } = 2;
     [JsonIgnore] public string Root => Path.GetDirectoryName(DataDir)!;
     [JsonIgnore] public GameDefinition Game => GameCatalog.Get(GameId);
-    [JsonIgnore] public ClientManagementState Management { get; init; } = new();
     [JsonIgnore] public string ScopeName => ClientsInOrder.Count switch { 0 => "无管理客户端", 1 => "客户端", 2 => "两服", 3 => "三服", int count => count + "个客户端" };
     [JsonIgnore]
-    public IReadOnlyList<ClientInstall> ConfiguredClients => Clients.Count > 0
+    public IReadOnlyList<ClientInstall> ClientsInOrder => Clients.Count > 0
         ? Clients.Select(x => new ClientInstall(Game.Client(x.Id), x.Directory, x.Launcher)).ToArray()
         : GameId == "genshin" ? BiliDir.Length == 0
             ? [new(Game.Client("global"), GlobalDir, GlobalLauncher), new(Game.Client("cn"), CnDir, CnLauncher)]
             : [new(Game.Client("global"), GlobalDir, GlobalLauncher), new(Game.Client("cn"), CnDir, CnLauncher), new(Game.Client("bili"), BiliDir, BiliLauncher)]
         : [];
-    [JsonIgnore] public IReadOnlyList<ClientInstall> ClientsInOrder => ConfiguredClients.Where(x => !Management.IsDisabled(x.Info.Id)).ToArray();
     public static Settings Load(string root)
     {
         var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此工作目录尚未配置。");
-        c = c with { Management = ClientManagement.Load(c) };
         c.Validate();
         if (!Paths.Equal(c.DataDir, Path.Combine(root, "Data")))
             throw new IOException("配置中的 Data 目录与工作目录不一致。");
+        string legacy = Path.Combine(c.DataDir, "client-management.json");
+        if (File.Exists(legacy))
+        {
+            using var record = JsonDocument.Parse(File.ReadAllText(legacy));
+            if (record.RootElement.ValueKind != JsonValueKind.Object || !record.RootElement.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() != 0)
+                throw new IOException("工作区仍含旧版暂停记录，请先使用旧版处理后再升级，避免误补回客户端。");
+        }
         return c;
+    }
+    public static void EnsureCurrent(Settings settings)
+    {
+        if (File.Exists(Path.Combine(settings.DataDir, "settings.json")) && JsonSerializer.Serialize(Load(settings.Root), Json.Options) != JsonSerializer.Serialize(settings, Json.Options))
+            throw new IOException("工作区配置已变化，请重新识别后重试。");
     }
     public static Settings Create(string root, string global, string cn) => new() { GlobalDir = Paths.Canonical(global), CnDir = Paths.Canonical(cn), DataDir = Path.Combine(root, "Data"), CacheDir = Path.Combine(root, "Cache"), BackupDir = Path.Combine(root, "Backups"), SharedDir = Path.Combine(root, "Shared") };
     public static Settings Create(string root, string game, IEnumerable<ClientPath> clients) => new()
@@ -71,9 +80,9 @@ public sealed record Settings
     };
     public void Validate()
     {
-        if (ConfiguredClients.Count == 0 || ConfiguredClients.Select(x => x.Info.Id).Distinct().Count() != ConfiguredClients.Count)
+        if (ClientsInOrder.Count == 0 || ClientsInOrder.Select(x => x.Info.Id).Distinct().Count() != ClientsInOrder.Count)
             throw new IOException("请至少配置一个客户端，渠道不能重复。");
-        string[] leaves = [.. ConfiguredClients.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
+        string[] leaves = [.. ClientsInOrder.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
         foreach (string p in leaves)
         {
             if (string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p) || Paths.Equal(p, Path.GetPathRoot(p)!))

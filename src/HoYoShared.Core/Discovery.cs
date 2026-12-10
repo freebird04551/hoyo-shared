@@ -243,7 +243,7 @@ public static class Discovery
         foreach (var candidate in candidates.ToArray())
             Root(Path.GetDirectoryName(candidate.Path));
         foreach (var profile in profiles)
-            foreach (var client in profile.ConfiguredClients)
+            foreach (var client in profile.ClientsInOrder)
                 Add(client.Info, client.Directory, "现有工作目录", client.Launcher);
         var config = profiles.FirstOrDefault();
         string work = config?.Root ?? "";
@@ -255,7 +255,7 @@ public static class Discovery
             while (Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())
                 work = proposed + "-" + number++;
         }
-        var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ConfiguredClients.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
+        var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ClientsInOrder.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
             ?? candidates.FirstOrDefault(c => c.Region == x.Id)?.Path ?? "");
         for (int i = 0; i < candidates.Count; i++)
         {
@@ -309,14 +309,13 @@ public static class Discovery
             var existing = Settings.Load(work);
             if (existing.GameId != game.Id)
                 throw new IOException("此工作目录属于另一款游戏。");
-            clients = PreserveManagement(existing, clients);
-            clients = clients.Select(x => !File.Exists(x.Launcher) && existing.ConfiguredClients.FirstOrDefault(old => old.Info.Id == x.Id && Paths.Equal(old.Directory, x.Directory)) is { } previous
+            clients = clients.Select(x => !File.Exists(x.Launcher) && existing.ClientsInOrder.FirstOrDefault(old => old.Info.Id == x.Id && Paths.Equal(old.Directory, x.Directory)) is { } previous
                 ? x with { Launcher = previous.Launcher } : x).ToList();
-            bool changed = !existing.ConfiguredClients.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
+            bool changed = !existing.ClientsInOrder.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
                 .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
             if (changed && (File.Exists(new WorkspaceLayout(existing).TransactionFile) || File.Exists(Path.Combine(existing.DataDir, "auto-transaction.json"))))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
-            foreach (var old in existing.ConfiguredClients)
+            foreach (var old in existing.ClientsInOrder)
                 if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
                     throw new IOException("已有客户端路径与配置不一致，请先完成目录迁移。");
             settings = existing with { Clients = clients };
@@ -343,7 +342,7 @@ public static class Discovery
         settings.Validate();
         token.ThrowIfCancellationRequested();
         Library.ValidateOwnership(settings);
-        foreach (var client in clients.Where(x => !settings.Management.IsDisabled(x.Id)))
+        foreach (var client in clients)
             if (Directory.Exists(client.Directory) && Directory.EnumerateFileSystemEntries(client.Directory).Any()
                 && !IsChannel(client.Directory, game.Client(client.Id), true))
                 throw new IOException("所选目录与游戏或渠道不匹配：" + client.Id);
@@ -360,19 +359,4 @@ public static class Discovery
         return settings;
     }
 
-    internal static List<ClientPath> PreserveManagement(Settings existing, List<ClientPath> selected)
-    {
-        var clients = selected.ToList();
-        foreach (var old in existing.ConfiguredClients.Where(x => existing.Management.IsDisabled(x.Info.Id)))
-        {
-            if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next)
-            {
-                if (!Paths.Equal(next.Directory, old.Directory))
-                    throw new IOException("此客户端已暂停或停止管理，请先在“官方卸载”中恢复管理再修改路径。");
-            }
-            else
-                clients.Add(new(old.Info.Id, old.Directory, old.Launcher));
-        }
-        return clients;
-    }
 }

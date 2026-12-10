@@ -15,7 +15,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
-    internal Action<ProcessStartInfo> ProcessLauncher { get; init; } = info => Process.Start(info);
     string TransactionFile => layout.TransactionFile;
     string MetaPath(string region) => layout.Manifest(region);
     string ClientRoot(string region) => c.ClientsInOrder.Single(x => x.Info.Id == region).Directory;
@@ -37,7 +36,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         catch { f.Dispose(); throw new IOException("另一个管理器正在工作，请稍后重试。"); }
     }
     public static void EnsureIdle() => EnsureIdle(null);
-    public static void EnsureGameIdle(GameDefinition game) => EnsureProcessesIdle(game.Clients.Select(x => Path.GetFileNameWithoutExtension(x.Executable)), "请先退出此游戏的所有客户端：");
     static void EnsureIdle(GameDefinition? game)
     {
         var names = (game == null ? GameCatalog.All : [game]).SelectMany(profile => profile.Clients).Select(x => Path.GetFileNameWithoutExtension(x.Executable)).Concat(["launcher", "HYP"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -411,13 +409,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (!layout.Legacy)
             c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
     }
-    public async Task Update(string? launch = null)
+    public async Task Update()
     {
         c.Validate();
         using var guard = Lock(c);
-        ClientManagement.EnsureCurrent(c);
-        if (c.ClientsInOrder.Count == 0 || (launch != null && c.Management.IsDisabled(launch)))
-            throw new IOException("目标客户端已暂停或停止管理，请在“官方卸载”中恢复管理后再检查更新。");
+        Settings.EnsureCurrent(c);
+        if (c.ClientsInOrder.Count == 0)
+            throw new IOException("请先配置至少一个客户端目录。");
         IdleCheck();
         if (File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")) || (Json.Read<JsonElement?>(Path.Combine(c.DataDir, "state.json")) is { } legacy && legacy.TryGetProperty("reason", out var reason) && reason.GetString() == "committing"))
             throw new IOException("旧版管理器有未完成的更新，请先使用旧版恢复后再接管。");
@@ -563,8 +561,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         Json.Write(layout.StateFile, new { game_id = c.GameId, ready = true, version, shared_files = shared, shared_bytes = bytes, saved_bytes = savedBytes, clients = c.ClientsInOrder.Select(x => new { region = x.Info.Id, version = metadata[x.Info.Id].Version, sdk_version = metadata[x.Info.Id].Sdk?.Version }), checked_at = DateTimeOffset.Now });
         string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
         Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 个资源对象（{bytes / 1073741824.0:F2} GiB）。");
-        if (launch != null)
-            StartGame(launch);
     }
     void CollectPool()
     {
@@ -589,9 +585,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public async Task<object> Probe()
     {
         using var guard = Lock(c);
-        ClientManagement.EnsureCurrent(c);
+        Settings.EnsureCurrent(c);
         if (c.ClientsInOrder.Count == 0)
-            throw new IOException("没有正在管理的客户端，请先恢复管理。");
+            throw new IOException("请先配置至少一个客户端目录。");
         official.Progress = progress.Transfer;
         var metadata = await ReadManifests();
         var cn = metadata["cn"];
@@ -629,7 +625,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public object Check(bool full = false)
     {
         using var guard = Lock(c);
-        ClientManagement.EnsureCurrent(c);
+        Settings.EnsureCurrent(c);
         var verification = new VerificationProgress(Log);
         using var hashes = new Hashes(c.DataDir, layout.HashCacheName, ct, verification.Read);
         List<object> results = [];
@@ -676,7 +672,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         return new
         {
             clients = results,
-            management = c.Management,
             pending_transaction = File.Exists(TransactionFile),
             state = Json.Read<JsonElement?>(layout.StateFile)
         };
@@ -688,7 +683,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;
         progress.Report("扫描客户端与工作区，按真实文件 ID 统计占用…", true);
-        var roots = c.ConfiguredClients.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var roots = c.ClientsInOrder.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
         foreach (var root in top)
             foreach (var path in Paths.Files(root, ct, path => progress.Report("统计目录：" + path)))
@@ -718,9 +713,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     public long ClearCache()
     {
         using var guard = Lock(c);
-        ClientManagement.EnsureCurrent(c);
-        if (c.Management.Entries.Any(x => x.Phase == "pending"))
-            throw new IOException("请先确认或取消官方卸载，再清理缓存。");
+        Settings.EnsureCurrent(c);
         if (File.Exists(TransactionFile) || File.Exists(Path.Combine(c.DataDir, "auto-transaction.json")))
             throw new IOException("有未完成的更新，请先继续更新。");
         long size = 0;
@@ -743,19 +736,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
         progress.Report($"下载缓存清理完成：{removed} 个，{size / 1048576.0:F1} MiB。", true);
         return size;
-    }
-    public void StartGame(string region)
-    {
-        ct.ThrowIfCancellationRequested();
-        ClientManagement.EnsureCurrent(c);
-        var client = c.ClientsInOrder.SingleOrDefault(x => x.Info.Id == region) ?? throw new ArgumentException("该客户端尚未配置。", nameof(region));
-        string root = client.Directory;
-        string name = client.Info.Name;
-        Log($"资源已就绪，正在启动{name}；如有 Windows 权限提示，请确认。");
-        ProcessLauncher(new ProcessStartInfo(Path.Combine(root, client.Info.Executable)) { WorkingDirectory = root, UseShellExecute = true });
-        // Once ShellExecute returns the request has been submitted. This is not
-        // a claim that the game has reached its login screen.
-        emit($"{name}启动请求已提交。");
     }
     public void Dispose() => official.Dispose();
 }

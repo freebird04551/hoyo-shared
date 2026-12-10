@@ -17,10 +17,10 @@ public static class Program
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             app.DispatcherUnhandledException += (_, error) =>
             {
-                MessageBox.Show(error.Exception.Message, "Genshin Shared");
+                MessageBox.Show(error.Exception.Message, "HoYo Shared");
                 error.Handled = true;
             };
-            app.Run(new MainWindow(options.Root, options.Action, options.Game));
+            app.Run(new MainWindow(options.Root, options.Game));
             return 0;
         }
         catch (Exception error)

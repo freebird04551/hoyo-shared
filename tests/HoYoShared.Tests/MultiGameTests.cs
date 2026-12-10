@@ -101,8 +101,7 @@ internal static class MultiGameTests
             var cnManifest = new Manifest { Version = "2.0.0", Entries = [FileEntry(cn.DataDirectory + bundleName, resource, true), FileEntry(cn.Executable, executable, true)] };
             var glManifest = new Manifest { Version = game.Id == "honkai3" ? "1.0.0" : "2.0.0", Entries = [FileEntry(global.DataDirectory + bundleName, resource, false), FileEntry(global.Executable, executable, false)] };
             using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
-            string? launched = null;
-            using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { }, ProcessLauncher = info => launched = info.FileName };
+            using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
             engine.Update().GetAwaiter().GetResult();
             var cnp = settings.ClientsInOrder.Single(x => x.Info.Id == "cn");
             var glp = settings.ClientsInOrder.Single(x => x.Info.Id == "global");
@@ -116,8 +115,6 @@ internal static class MultiGameTests
                 Test(game.Id + " writes the declared audio marker for a new client", () => File.ReadAllText(Paths.Safe(glp.Directory, global.DataDirectory + "/" + game.AudioScanPath)).Trim() == "Chinese");
             var checkedClients = JsonSerializer.SerializeToElement(engine.Check(), Json.Options).GetProperty("clients");
             Test(game.Id + " verifies both installed client manifests", () => checkedClients.GetArrayLength() == 2 && checkedClients.EnumerateArray().All(x => x.GetProperty("failed_files").GetArrayLength() == 0));
-            engine.StartGame("global");
-            Test(game.Id + " launches its configured executable", () => launched == Path.Combine(glp.Directory, global.Executable));
             Test(game.Id + " rejects foreign-game static paths", () => !game.CanShare(cnManifest.Entries[0] with { Name = "YuanShen_Data/StreamingAssets/common.unity3d" }));
             Test(game.Id + " maintains isolated transaction ownership", () => !File.Exists(new WorkspaceLayout(settings).TransactionFile) && Json.Read<PoolMarker>(Path.Combine(settings.SharedDir, new WorkspaceLayout(settings).PoolMarker))?.GameId == game.Id);
             if (game.Id == "starrail")
@@ -156,7 +153,7 @@ internal static class MultiGameTests
             Test("A single overseas client can use CN downloads without installing CN", () => single.ClientsInOrder.Count == 1 && !File.Exists(new WorkspaceLayout(single).Manifest("cn")) && source.Requests.All(x => x.Contains("mihoyo.com")));
         }
         Test("Duplicate channels are rejected before resource operations", () => Reject(() => (single with { Clients = [single.Clients[0], single.Clients[0]] }).Validate()));
-        Test("An unavailable game channel cannot be launched", () => Reject(() => ManagerActions.ExecuteAsync(single, "launch-bili", _ => { }).GetAwaiter().GetResult()));
+        Test("Removed launch operations are rejected", () => Reject(() => ManagerActions.ExecuteAsync(single, "launch-bili", _ => { }).GetAwaiter().GetResult()));
 
         byte[] login = Encoding.UTF8.GetBytes("Star Rail Bilibili channel SDK fixture");
         using var archiveStream = new MemoryStream();
