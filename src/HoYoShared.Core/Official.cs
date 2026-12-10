@@ -3,13 +3,20 @@ using ZstdSharp;
 
 namespace HoYoShared.Core;
 
+public sealed record TransferProgress(string Host, long Bytes, long? Total, int Attempt, bool Retry = false);
+
 public class Official : IDisposable
 {
     static readonly string[] DownloadDomains = ["mihoyo.com", "hoyoverse.com", "yuanshen.com", "bhsr.com", "starrails.com", "juequling.com", "zenlesszonezero.com", "bh3.com", "honkaiimpact3.com", "hygxbgd.com"];
-    readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
+    readonly HttpClient http;
     readonly GameDefinition game;
-    public Official(GameDefinition? game = null)
+    public Action<TransferProgress>? Progress { get; set; }
+    internal TimeSpan ReadTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    internal Func<int, TimeSpan> RetryDelay { get; init; } = attempt => TimeSpan.FromSeconds(attempt + 1);
+    public Official(GameDefinition? game = null) : this(game, new HttpClientHandler { AllowAutoRedirect = false }) { }
+    internal Official(GameDefinition? game, HttpMessageHandler handler)
     {
+        http = new(handler) { Timeout = TimeSpan.FromSeconds(60) };
         this.game = game ?? GameCatalog.Get("genshin");
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"HoYoShared/{typeof(Official).Assembly.GetName().Version!.ToString(3)}");
     }
@@ -28,6 +35,7 @@ public class Official : IDisposable
                 for (int redirect = 0; redirect < 6; redirect++)
                 {
                     ValidateUrl(uri);
+                    Progress?.Invoke(new(uri.Host, 0, null, attempt + 1));
                     using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
                     if ((int)response.StatusCode is >= 300 and < 400)
                     {
@@ -41,17 +49,27 @@ public class Official : IDisposable
                     using var output = new MemoryStream();
                     byte[] buffer = new byte[64 * 1024];
                     int n;
-                    while ((n = await stream.ReadAsync(buffer, ct)) > 0)
+                    while (true)
                     {
+                        using var readCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        readCancellation.CancelAfter(ReadTimeout);
+                        try { n = await stream.ReadAsync(buffer, readCancellation.Token).AsTask().WaitAsync(ReadTimeout, ct); }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException("官方下载读取超时，连接长时间未返回数据。"); }
+                        if (n == 0) break;
                         if (output.Length + n > limit)
                             throw new InvalidDataException("响应超出大小限制。");
                         await output.WriteAsync(buffer.AsMemory(0, n), ct);
+                        Progress?.Invoke(new(uri.Host, output.Length, response.Content.Headers.ContentLength, attempt + 1));
                     }
                     return output.ToArray();
                 }
                 throw new IOException("重定向次数过多。");
             }
-            catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && (e is HttpRequestException or TaskCanceledException)) { await Task.Delay(TimeSpan.FromSeconds(attempt + 1), ct); }
+            catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && (e is HttpRequestException or TaskCanceledException or TimeoutException))
+            {
+                Progress?.Invoke(new(new Uri(url).Host, 0, null, attempt + 2, true));
+                await Task.Delay(RetryDelay(attempt), ct);
+            }
         }
     }
     async Task<JsonDocument> Api(string url, CancellationToken ct)
@@ -133,6 +151,7 @@ public class Official : IDisposable
             var result = new List<Entry>();
             foreach (var e in parsed)
             {
+                ct.ThrowIfCancellationRequested();
                 ManifestParser.Validate(e);
                 result.Add(e with
                 {

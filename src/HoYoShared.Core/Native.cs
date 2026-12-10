@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -34,6 +35,8 @@ public static class Native
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, ref uint info, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, System.Text.StringBuilder s, uint count, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateHardLinkW(string target, string source, IntPtr security);
+    delegate uint CopyProgress(long size, long transferred, long streamSize, long streamTransferred, uint stream, uint reason, IntPtr source, IntPtr target, IntPtr data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CopyFileExW(string source, string target, CopyProgress progress, IntPtr data, ref int cancel, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumeInformationW(string path, System.Text.StringBuilder? name, uint count, out uint serial, out uint max, out uint flags, System.Text.StringBuilder format, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumePathNameW(string path, System.Text.StringBuilder output, uint length);
     static SafeFileHandle Open(string p)
@@ -93,16 +96,31 @@ public static class Native
         }
         finally { File.Delete(tmp); }
     }
-    public static void Copy(string source, string target)
+    public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null)
     {
+        token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".copy";
         try
         {
-            File.Copy(source, tmp);
+            Exception? callbackError = null;
+            int cancel = 0;
+            bool copied = CopyFileExW(source, tmp, (size, transferred, _, _, _, _, _, _, _) =>
+            {
+                if (token.IsCancellationRequested)
+                    return 1;
+                try { progress?.Invoke(transferred, size); return 0; }
+                catch (Exception error) { callbackError = error; return 1; }
+            }, IntPtr.Zero, ref cancel, 1);
+            int code = Marshal.GetLastWin32Error();
+            if (callbackError != null)
+                ExceptionDispatchInfo.Capture(callbackError).Throw();
+            token.ThrowIfCancellationRequested();
+            if (!copied)
+                throw new Win32Exception(code);
             File.Move(tmp, target, true);
         }
-        finally { File.Delete(tmp); }
+        finally { if (File.Exists(tmp)) DeleteName(tmp); }
     }
     internal static void DeleteName(string path)
     {

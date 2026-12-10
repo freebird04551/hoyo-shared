@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Threading;
 using HoYoShared.Core;
 using Microsoft.Win32;
 
@@ -28,12 +27,14 @@ public sealed class MainWindow : Window
     readonly ComboBox uninstallClients = new() { DisplayMemberPath = "Label", MinWidth = 180, Margin = new Thickness(0, 8, 0, 8) };
     readonly TextBlock uninstallInfo = new() { TextWrapping = TextWrapping.Wrap };
     readonly Button beginUninstall, completeUninstall, resumeManagement;
-    bool busy, maintenanceBusy;
+    bool busy, maintenanceBusy, closeRequested;
     readonly string? explicitRoot, launch;
     DiscoveryResult? detected;
     Settings? config;
     CancellationTokenSource? cancellation;
     internal Func<Settings, string, Action<string>, CancellationToken, Task> OperationExecutor { get; init; } = ExecuteOperation;
+    internal Func<DiscoveryResult, string, ClientPath[], CancellationToken, Settings> SettingsSaver { get; init; } = (found, root, clients, token) => Discovery.Use(found, root, clients, token);
+    internal Func<Settings, Action<string>, CancellationToken, Task> ShortcutCreator { get; init; } = (settings, report, token) => StaTask.Run(() => DesktopShortcuts.Create(settings, token, report), token);
     internal Func<Settings, OfficialUninstall> UninstallFactory { get; init; } = settings => new(settings);
     internal Func<string, bool>? ConfirmResume { get; init; }
     sealed record UninstallChoice(string Id, string Label);
@@ -132,7 +133,7 @@ public sealed class MainWindow : Window
         actions.Children.Add(Button("创建桌面快捷方式", Shortcuts));
         cancel.Margin = new Thickness(0, 0, 6, 6);
         cancel.Padding = new Thickness(11, 7, 11, 7);
-        cancel.Click += (_, _) => cancellation?.Cancel();
+        cancel.Click += (_, _) => { cancellation?.Cancel(); status.Text = "正在取消，请等待当前文件安全处理完成…"; };
         actions.Children.Add(cancel);
         body.Children.Add(uninstall);
         var maintenance = new StackPanel { Margin = new Thickness(10, 4, 10, 0) };
@@ -175,6 +176,7 @@ public sealed class MainWindow : Window
             try
             {
                 await Detect();
+                if (closeRequested) return;
                 if (launch != null)
                 {
                     if (config?.Management.IsDisabled(launch["launch-".Length..]) == true)
@@ -191,8 +193,8 @@ public sealed class MainWindow : Window
         };
         Closing += (_, e) =>
         {
-            if (maintenanceBusy) { e.Cancel = true; status.Text = "正在保存管理状态或打开官方启动器，请稍后关闭。"; }
-            else if (cancellation != null) { cancellation.Cancel(); e.Cancel = true; status.Text = "正在停止任务，请等待当前文件处理完成后关闭。"; }
+            if (cancellation != null) { closeRequested = true; cancellation.Cancel(); e.Cancel = true; status.Text = "正在停止任务，完成当前安全步骤后自动关闭。"; }
+            else if (maintenanceBusy) { closeRequested = true; e.Cancel = true; status.Text = "正在保存管理状态或打开官方启动器，完成后自动关闭。"; }
         };
     }
     static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
@@ -245,12 +247,22 @@ public sealed class MainWindow : Window
     }
     async Task Detect(bool suggestNewClients = false)
     {
-        SetBusy(true);
-        try
+        DiscoveryResult? found = null;
+        Settings? saved = null;
+        string versions = "";
+        await Auxiliary("正在读取官方安装记录…", async (_, token) =>
         {
-            status.Text = "正在读取官方安装记录…";
-            detected = await Task.Run(() => Discovery.Find(explicitRoot, game.Id));
-            config = detected.ExistingProfile ? Settings.Load(detected.WorkRoot) : null;
+            await Task.Run(() =>
+            {
+                found = Discovery.Find(explicitRoot, game.Id, token);
+                saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
+                if (saved != null)
+                    versions = string.Join("，", saved.ClientsInOrder.Select(x => $"{x.Info.Name} {Paths.Version(x.Directory)}"));
+            }, token);
+        }, () =>
+        {
+            detected = found!;
+            config = saved;
             foreach (var pair in clientPaths)
                 pair.Value.Text = config != null && !suggestNewClients
                     ? config.ConfiguredClients.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? ""
@@ -264,28 +276,61 @@ public sealed class MainWindow : Window
             if (detected.Notes.Count > 0)
                 Append(string.Join(Environment.NewLine, detected.Notes));
             if (config != null)
-                Append("已读取现有配置。" + string.Join("，", config.ClientsInOrder.Select(x => $"{x.Info.Name} {Paths.Version(x.Directory)}")) + "。识别过程未修改游戏。");
+                Append("已读取现有配置。" + versions + "。识别过程未修改游戏。");
             else
                 Append("仅管理填写了目录的渠道；保存配置不会迁移游戏，资源处理在检查更新时执行。");
             status.Text = config != null ? "已连接工作目录 · 官服优先下载" : "等待确认目录";
             LoadUninstall();
-        }
-        finally { SetBusy(false); }
+        });
     }
-    Task Use()
+    async Task Use()
     {
-        config = Discovery.Use(detected ?? new("", "", "", false, [], []) { GameId = game.Id }, work.Text,
-            clientPaths.Select(x => new ClientPath(x.Key, x.Value.Text)));
-        foreach (var pair in clientPaths)
-            pair.Value.Text = config.ConfiguredClients.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
-        work.Text = config.Root;
-        locations.IsExpanded = false;
-        summary.Text = game.Name + " · 配置已就绪";
-        status.Text = "已连接工作目录 · 官服优先下载";
-        Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");
-        LoadUninstall();
-        SetBusy(false);
-        return Task.CompletedTask;
+        var found = detected ?? new("", "", "", false, [], []) { GameId = game.Id };
+        string root = work.Text;
+        var clients = clientPaths.Select(x => new ClientPath(x.Key, x.Value.Text)).ToArray();
+        Settings? saved = null;
+        await Auxiliary("正在核对并保存目录配置；写入完成后响应取消…", async (_, token) =>
+        {
+            saved = await Task.Run(() => SettingsSaver(found, root, clients, token), token);
+        }, () =>
+        {
+            config = saved!;
+            foreach (var pair in clientPaths)
+                pair.Value.Text = config.ConfiguredClients.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
+            work.Text = config.Root;
+            locations.IsExpanded = false;
+            summary.Text = game.Name + " · 配置已就绪";
+            status.Text = "已连接工作目录 · 官服优先下载";
+            Append("配置已保存，未迁移游戏，也未修改官方启动器安装记录。");
+            LoadUninstall();
+        });
+    }
+    async Task Auxiliary(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete)
+    {
+        if (busy) return;
+        var operation = cancellation = new CancellationTokenSource();
+        maintenanceBusy = true;
+        SetBusy(true);
+        status.Text = initial;
+        using var progress = new UiProgressSession(Dispatcher, initial, AppendLines, value => status.Text = value,
+            () => ReferenceEquals(cancellation, operation) && !operation.IsCancellationRequested);
+        try
+        {
+            await execute(progress.Report, operation.Token);
+            progress.Finish();
+            complete();
+        }
+        catch (OperationCanceledException) { progress.Finish(); status.Text = "任务已取消"; Append("已取消，已完成的写入和现存客户端保留。"); }
+        catch { progress.Finish(); status.Text = "操作未完成 · 详情见日志"; throw; }
+        finally
+        {
+            progress.Finish();
+            cancellation = null;
+            operation.Dispose();
+            maintenanceBusy = false;
+            SetBusy(false);
+            if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
+        }
     }
     void Append(string message)
     {
@@ -325,7 +370,10 @@ public sealed class MainWindow : Window
         if (busy)
             return;
         if (config == null)
+        {
             await Use();
+            if (config == null || closeRequested) return;
+        }
         var selected = config ?? throw new IOException("请先配置工作目录。");
         bool ClientChanged(KeyValuePair<string, TextBox> field)
         {
@@ -339,23 +387,13 @@ public sealed class MainWindow : Window
         bool closeAfterSuccess = false;
         string scope = selected.ScopeName;
         status.Text = action.StartsWith("launch-", StringComparison.Ordinal) || action == "update" ? $"正在检查{scope}资源…" : "正在处理…";
-        var progress = new ProgressBuffer();
-        void FlushProgress(bool finish = false)
-        {
-            var batch = progress.Drain(finish);
-            if (batch.Lines.Length > 0)
-                AppendLines(batch.Lines);
-            if (ReferenceEquals(cancellation, operation) && batch.Latest != null)
-                status.Text = batch.Latest;
-        }
-        var progressTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
-        progressTimer.Tick += (_, _) => FlushProgress();
-        progressTimer.Start();
+        using var progress = new UiProgressSession(Dispatcher, status.Text, AppendLines, value => status.Text = value,
+            () => ReferenceEquals(cancellation, operation) && !operation.IsCancellationRequested);
         try
         {
             var token = cancellation.Token;
             await Task.Run(() => OperationExecutor(selected, action, progress.Report, token));
-            FlushProgress(true);
+            progress.Finish();
             status.Text = action.StartsWith("launch-", StringComparison.Ordinal)
                 ? game.Client(action["launch-".Length..]).Name + "启动请求已提交"
                 : action switch
@@ -369,15 +407,15 @@ public sealed class MainWindow : Window
                 };
             closeAfterSuccess = launch != null && action.StartsWith("launch-", StringComparison.Ordinal);
         }
-        catch (OperationCanceledException) { FlushProgress(true); Append("已取消。暂存与旧客户端保留，下次更新可继续。"); status.Text = "任务已取消"; }
-        catch { FlushProgress(true); status.Text = "操作未完成 · 详情见日志"; throw; }
+        catch (OperationCanceledException) { progress.Finish(); Append("已取消。已完成的校验与现存客户端保留；未完成更新在下次检查时恢复或继续。"); status.Text = "任务已取消"; }
+        catch { progress.Finish(); status.Text = "操作未完成 · 详情见日志"; throw; }
         finally
         {
-            progressTimer.Stop();
-            progress.Drain(true);
+            progress.Finish();
             operation.Dispose();
             cancellation = null;
             SetBusy(false);
+            if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
         }
         if (closeAfterSuccess)
             Close();
@@ -445,6 +483,7 @@ public sealed class MainWindow : Window
         maintenanceBusy = true;
         SetBusy(true);
         status.Text = action == "begin" ? "正在暂停自动修复并打开官方启动器…" : "正在保存客户端管理状态…";
+        using var progress = new UiProgressSession(Dispatcher, status.Text, AppendLines, value => status.Text = value, () => maintenanceBusy);
         try
         {
             var service = UninstallFactory(selected);
@@ -455,6 +494,7 @@ public sealed class MainWindow : Window
                 "resume" => service.Resume(choice.Id, entry?.Session ?? ""),
                 _ => throw new ArgumentException("未知卸载操作。", nameof(action))
             });
+            progress.Finish();
             status.Text = action switch
             {
                 "begin" => "自动修复已暂停 · 请在官方启动器卸载后回到这里确认",
@@ -469,10 +509,10 @@ public sealed class MainWindow : Window
         {
             try
             {
-                config = Settings.Load(selected.Root);
+                config = await Task.Run(() => Settings.Load(selected.Root));
                 LoadUninstall();
             }
-            finally { maintenanceBusy = false; SetBusy(false); }
+            finally { progress.Finish(); maintenanceBusy = false; SetBusy(false); if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close()); }
         }
     }
     static async Task ExecuteOperation(Settings selected, string action, Action<string> report, CancellationToken token)
@@ -481,11 +521,13 @@ public sealed class MainWindow : Window
         if (result != null)
             report(JsonSerializer.Serialize(result, Json.Options));
     }
-    Task Shortcuts()
+    internal async Task Shortcuts()
     {
         var selected = config ?? throw new IOException("请先保存配置。");
-        DesktopShortcuts.Create(selected);
-        Append($"已创建{selected.ScopeName}桌面快捷方式，启动前自动检查并更新。");
-        return Task.CompletedTask;
+        await Auxiliary("正在创建桌面快捷方式…", (report, token) => ShortcutCreator(selected, report, token), () =>
+        {
+            status.Text = "桌面快捷方式已创建";
+            Append($"已创建{selected.ScopeName}桌面快捷方式，启动前自动检查并更新。");
+        });
     }
 }

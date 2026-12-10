@@ -340,6 +340,71 @@ public static class Program
             Assert("Stopping every client leaves the workspace and recovery controls usable", !Button(window, "暂无管理客户端").IsEnabled && !Button(window, "启动官服").IsEnabled && Button(window, "取消卸载／恢复管理").IsEnabled);
             await window.ManageUninstall("resume");
             Assert("Last-client restore returns normal update controls", Button(window, "检查并更新客户端").IsEnabled && Button(window, "启动官服").IsEnabled);
+            window.Close();
+            var saveEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var saveGate = new ManualResetEventSlim();
+            int uiThread = Environment.CurrentManagedThreadId, saverThread = uiThread;
+            bool maintenanceClosed = false;
+            window = new MainWindow(root)
+            {
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
+                SettingsSaver = (_, _, _, _) => { saverThread = Environment.CurrentManagedThreadId; saveEntered.SetResult(); saveGate.Wait(); return Settings.Load(root); }
+            };
+            window.Closed += (_, _) => maintenanceClosed = true;
+            window.Show();
+            await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            Locations(window).IsExpanded = true; window.UpdateLayout();
+            Click(Button(window, "使用这些目录"));
+            await saveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            bool saveInput = false;
+            await window.Dispatcher.InvokeAsync(() => saveInput = true, System.Windows.Threading.DispatcherPriority.Input);
+            Assert("Saving and validating paths never blocks UI input", saverThread != uiThread && saveInput && Button(window, "取消任务").IsEnabled);
+            await Until(() => Footer(window).Text.Contains("等待当前步骤响应"));
+            Assert("A long step with no new message shows an honest elapsed wait", Footer(window).Text.Contains("保存目录配置") && !Footer(window).Text.Contains("100%"));
+            window.Close();
+            Assert("Closing during an atomic configuration save waits for safe completion", !maintenanceClosed);
+            saveGate.Set();
+            await Until(() => maintenanceClosed);
+            Assert("The window closes automatically after the pending save finishes", maintenanceClosed);
+
+            var shortcutEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool shortcutSta = false;
+            window = new MainWindow(root)
+            {
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
+                ShortcutCreator = (_, report, token) => StaTask.Run(() =>
+                {
+                    shortcutSta = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA && Environment.CurrentManagedThreadId != uiThread;
+                    report("正在写入桌面快捷方式…"); shortcutEntered.SetResult();
+                    token.WaitHandle.WaitOne(); token.ThrowIfCancellationRequested();
+                }, token)
+            };
+            window.Show();
+            await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            var shortcutTask = window.Shortcuts();
+            await shortcutEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            bool shortcutInput = false;
+            await window.Dispatcher.InvokeAsync(() => shortcutInput = true, System.Windows.Threading.DispatcherPriority.Input);
+            Assert("Shortcut work runs on a background STA while the window remains responsive", shortcutSta && shortcutInput);
+            Click(Button(window, "取消任务"));
+            await shortcutTask;
+            Assert("Shortcut cancellation clears the busy state", Footer(window).Text == "任务已取消" && !Button(window, "取消任务").IsEnabled);
+            await StaTask.Run(() => DesktopShortcuts.Save(three, manager, desktop), default);
+            Assert("Actual Windows shortcuts can be saved from the background STA", File.Exists(Path.Combine(desktop, "原神（官服）.lnk")) && File.Exists(Path.Combine(desktop, "原神（B服）.lnk")));
+            window.Close();
+            var closeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool operationClosed = false;
+            window = new MainWindow(root)
+            {
+                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
+                OperationExecutor = async (_, _, _, token) => { closeEntered.SetResult(); await Task.Delay(Timeout.Infinite, token); }
+            };
+            window.Closed += (_, _) => operationClosed = true;
+            window.Show(); await Until(() => Footer(window).Text.Contains("已连接工作目录"));
+            var running = window.Operate("usage");
+            await closeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.Close(); await running; await Until(() => operationClosed);
+            Assert("Closing a running operation cancels and exits without a second close click", operationClosed);
             Console.WriteLine($"{passed} UI regression tests passed.");
         }
         finally

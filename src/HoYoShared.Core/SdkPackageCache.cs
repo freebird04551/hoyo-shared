@@ -15,6 +15,8 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
     {
         if (manifest.Sdk is not { } sdk)
             return manifest;
+        var progress = new StageProgress(report);
+        progress.Report("校验 B服登录组件缓存…", true);
         if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > 256 * 1024 * 1024)
             throw new InvalidDataException("SDK 包信息无效。");
         string directory = Paths.Safe(Root, sdk.Md5);
@@ -28,7 +30,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
             {
                 token.ThrowIfCancellationRequested();
                 string path = FilePath(sdk, file);
-                if (!File.Exists(path) || new FileInfo(path).Length != file.Size || Hashes.Digest(path) != file.Md5)
+                if (!File.Exists(path) || new FileInfo(path).Length != file.Size || Hashes.Digest(path, token, read => progress.Bytes("校验登录组件 " + file.Name, read, file.Size)) != file.Md5)
                 { valid = false; break; }
             }
             if (valid)
@@ -39,7 +41,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
         report("准备 B服官方登录组件…");
         Directory.CreateDirectory(Root);
         string archive = Paths.Safe(Root, sdk.Md5 + ".zip");
-        if (!File.Exists(archive) || new FileInfo(archive).Length != sdk.Size || Hashes.Digest(archive) != sdk.Md5)
+        if (!File.Exists(archive) || new FileInfo(archive).Length != sdk.Size || Hashes.Digest(archive, token, read => progress.Bytes("校验登录组件压缩包", read, sdk.Size)) != sdk.Md5)
         {
             byte[] data = await official.Get(sdk.Url, checked((int)sdk.Size + 1), token);
             if (data.LongLength != sdk.Size || Hashes.Digest(data) != sdk.Md5)
@@ -64,6 +66,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                 {
                     token.ThrowIfCancellationRequested();
                     string name = item.FullName.Replace('\\', '/');
+                    progress.Report($"解压 B服登录组件 {files.Count + 1}/{zip.Entries.Count}：{name}", true);
                     if (((item.ExternalAttributes >> 16) & 0xf000) == 0xa000)
                         throw new InvalidDataException("SDK 包包含链接。");
                     if (name.EndsWith('/'))
@@ -85,11 +88,12 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                             if ((written += count) > item.Length)
                                 throw new InvalidDataException("SDK 文件超出声明大小。");
                             await output.WriteAsync(buffer.AsMemory(0, count), token);
+                            progress.Bytes("解压登录组件 " + name, written, item.Length);
                         }
                     }
                     if (new FileInfo(path).Length != item.Length)
                         throw new InvalidDataException("SDK 解压大小不一致。");
-                    files.Add(new() { Name = name, Size = item.Length, Md5 = Hashes.Digest(path), Category = "channel-sdk" });
+                    files.Add(new() { Name = name, Size = item.Length, Md5 = Hashes.Digest(path, token, read => progress.Bytes("校验解压组件 " + name, read, item.Length)), Category = "channel-sdk" });
                 }
             }
             string versionFile = Paths.Safe(stage, sdk.PkgVersionFileName);
@@ -113,6 +117,8 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                 throw new InvalidDataException("SDK 包与文件清单不一致。");
             var resolved = sdk with { Files = files };
             Json.Write(Path.Combine(stage, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", resolved, profile.Id));
+            token.ThrowIfCancellationRequested();
+            progress.Report("替换已校验的登录组件缓存；此步骤完成后响应取消…", true);
             if (Directory.Exists(directory))
                 Paths.DeleteTree(directory, Root);
             Directory.Move(stage, directory);

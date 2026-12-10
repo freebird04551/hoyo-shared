@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0-preview.4
+
+- Move directory discovery/configuration I/O and shortcut installation off the UI thread; use a background STA for Windows shortcut COM work.
+- Reuse the bounded UI progress pump for auxiliary operations, display elapsed waiting during silent steps and automatically close after cancellation finishes safely.
+- Add byte progress and safe cancellation to native file copies; expose reconstruction, SDK, indexing, sharing, backup cleanup, pool maintenance, usage and cache-cleanup phases.
+- Add a 60-second response-body idle-read timeout and bounded retries, with received-byte reporting and cancellation.
+- Keep directory switching/rollback and ownership-sensitive cleanup at explicit safe cancellation boundaries; publish completion state only after maintenance finishes.
+
 ## 0.5.0-preview.3
 
 - Replace per-file Dispatcher callbacks with a thread-safe bounded progress buffer drained every 200 ms at background priority, keeping UI input responsive during large update bursts.

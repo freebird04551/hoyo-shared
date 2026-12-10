@@ -21,6 +21,9 @@
 src/
   HoYoShared.App/
     MainWindow.cs             游戏选择、客户端目录、进度与任务取消
+    ProgressBuffer.cs         有界进度缓冲，防止逐文件消息淹没界面
+    UiProgressSession.cs      批量刷新、等待时长及操作结束隔离
+    StaTask.cs                快捷方式 COM 的独立后台 STA
     DesktopShortcuts.cs       Windows 快捷方式与各渠道图标
     AppOptions.cs             命令行参数校验
     CommandLine.cs            JSON 输出和操作调用
@@ -38,6 +41,7 @@ src/
     SophonCategories.cs       按官方分类选择资源与语音
     SdkPackageCache.cs        渠道 SDK 验证、隔离缓存与解压
     Engine.cs                 重建、硬链接、暂存、事务与恢复
+    StageProgress.cs          多阶段节流反馈及当前网络请求字节量
     Storage.cs / Native.cs    原子写入、路径验证、校验缓存和 NTFS
 tests/
   HoYoShared.Tests/           离线资源、真实硬链接和事务测试

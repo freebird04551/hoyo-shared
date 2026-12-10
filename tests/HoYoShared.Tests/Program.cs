@@ -318,6 +318,7 @@ try
     count += MultiGameTests.Run(root);
     count += OfficialUninstallTests.Run(root);
     count += VerificationTests.Run(root);
+    count += ProcessingTests.Run(root);
     Console.WriteLine($"{count} tests passed.");
     return 0;
 }

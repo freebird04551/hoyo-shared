@@ -79,8 +79,9 @@ public static class Discovery
 
     public static bool ValidClient(string path, string region) => IsChannel(path, Clients.Get(region));
 
-    public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null)
+    public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         List<Candidate> candidates = [];
         List<string> notes = [];
         List<Settings> profiles = [];
@@ -97,6 +98,7 @@ public static class Discovery
             _ = Settings.Load(explicitRoot);
         void Root(string? path)
         {
+            token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(Path.Combine(path, "Data", "settings.json")))
                 return;
             try
@@ -110,6 +112,7 @@ public static class Discovery
         }
         void Add(ClientInfo client, string? path, string source, string launcher = "")
         {
+            token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(path))
                 return;
             try
@@ -195,6 +198,7 @@ public static class Discovery
                         continue;
                     foreach (string key in uninstall.GetSubKeyNames())
                     {
+                        token.ThrowIfCancellationRequested();
                         using var item = uninstall.OpenSubKey(key);
                         string name = item?.GetValue("DisplayName") as string ?? "";
                         if (!new[] { "HoYoPlay", "米哈游", "bilibili", game.Name, game.DirectoryName }.Any(x => name.Contains(x, StringComparison.OrdinalIgnoreCase)))
@@ -214,6 +218,7 @@ public static class Discovery
             }
         foreach (var drive in DriveInfo.GetDrives().Where(x => x.IsReady && x.DriveType == DriveType.Fixed))
         {
+            token.ThrowIfCancellationRequested();
             string disk = drive.RootDirectory.FullName;
             var locations = new[]
             {
@@ -283,12 +288,14 @@ public static class Discovery
         return Use(result, work, clients);
     }
 
-    public static Settings Use(DiscoveryResult result, string work, IEnumerable<ClientPath> selected)
+    public static Settings Use(DiscoveryResult result, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var game = GameCatalog.Get(result.GameId);
         work = Paths.Canonical(work);
         var clients = selected.Where(x => !string.IsNullOrWhiteSpace(x.Directory)).Select(x =>
         {
+            token.ThrowIfCancellationRequested();
             _ = game.Client(x.Id);
             string path = Paths.Canonical(x.Directory);
             string launcher = File.Exists(x.Launcher) ? x.Launcher : result.Candidates.FirstOrDefault(c => c.Region == x.Id && Paths.Equal(c.Path, path))?.Launcher ?? "";
@@ -334,12 +341,14 @@ public static class Discovery
             settings = Settings.Create(work, game.Id, clients);
         }
         settings.Validate();
+        token.ThrowIfCancellationRequested();
         Library.ValidateOwnership(settings);
         foreach (var client in clients.Where(x => !settings.Management.IsDisabled(x.Id)))
             if (Directory.Exists(client.Directory) && Directory.EnumerateFileSystemEntries(client.Directory).Any()
                 && !IsChannel(client.Directory, game.Client(client.Id), true))
                 throw new IOException("所选目录与游戏或渠道不匹配：" + client.Id);
         string[] management = [settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir];
+        token.ThrowIfCancellationRequested();
         if (!File.Exists(file))
             foreach (string directory in management)
                 if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())

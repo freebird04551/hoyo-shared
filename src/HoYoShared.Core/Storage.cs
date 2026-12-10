@@ -132,38 +132,52 @@ public static class Paths
         string n = s.Split('.')[0].ToUpperInvariant();
         return n is "CON" or "PRN" or "AUX" or "NUL" || (n.Length == 4 && (n.StartsWith("COM") || n.StartsWith("LPT")) && n[3] is >= '0' and <= '9');
     }
-    public static IEnumerable<string> Files(string root)
+    public static IEnumerable<string> Files(string root, CancellationToken token = default, Action<string>? visited = null)
     {
+        token.ThrowIfCancellationRequested();
         if (!Directory.Exists(root))
             yield break;
         foreach (var p in Directory.EnumerateFileSystemEntries(root))
         {
+            token.ThrowIfCancellationRequested();
             var a = File.GetAttributes(p);
             if ((a & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("目录中存在链接，已停止：" + p);
+            visited?.Invoke(p);
             if ((a & FileAttributes.Directory) != 0)
             {
-                foreach (var q in Files(p))
+                foreach (var q in Files(p, token, visited))
                     yield return q;
             }
             else
                 yield return p;
         }
     }
-    public static void DeleteTree(string path, string expectedParent)
+    public static void DeleteTree(string path, string expectedParent, CancellationToken token = default, Action<string>? progress = null)
     {
         if (!Paths.Equal(Path.GetDirectoryName(path)!, expectedParent) || !Paths.Equal(path, Canonical(path)))
             throw new IOException("清理目录超出预期范围。");
-        var files = Files(path).ToList(); // Validate the complete tree before mutation.
+        var directories = new List<string>();
+        var files = Files(path, token, entry =>
+        {
+            progress?.Invoke("检查清理目录：" + entry);
+            if (Directory.Exists(entry)) directories.Add(entry);
+        }).ToList(); // Validate the complete tree before mutation.
         if (!Directory.Exists(path))
             return;
-        var directories = Directory.GetDirectories(path, "*", SearchOption.AllDirectories).OrderByDescending(x => x.Length).Append(path).ToList();
+        directories.Add(path);
         foreach (var file in files)
-            Native.DeleteName(file);
-        foreach (var directory in directories)
         {
+            token.ThrowIfCancellationRequested();
+            Native.DeleteName(file);
+            progress?.Invoke("清理文件：" + file);
+        }
+        foreach (var directory in directories.OrderByDescending(x => x.Length))
+        {
+            token.ThrowIfCancellationRequested();
             File.SetAttributes(directory, File.GetAttributes(directory) & ~FileAttributes.ReadOnly);
             Directory.Delete(directory);
+            progress?.Invoke("清理目录：" + directory);
         }
     }
     public static string Version(string root) => ConfigValue(root, "game_version");
