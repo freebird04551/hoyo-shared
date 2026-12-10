@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0-beta.2
+
+- Use the Bilibili launcher's channel-badged icon for Bilibili desktop shortcuts instead of the shared base game's icon.
+- Report three-client shortcut creation correctly when Bilibili is configured.
+
 ## 0.3.0-beta.1
 
 - Add optional Bilibili-client discovery, including standalone HYP records, channel-14 classification and incomplete downloads.

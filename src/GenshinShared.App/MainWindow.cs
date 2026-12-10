@@ -313,14 +313,16 @@ public sealed class MainWindow : Window
                     link.TargetPath = installed;
                     link.Arguments = "--root \"" + config.Root + "\" launch-" + r;
                     link.WorkingDirectory = Path.GetDirectoryName(installed);
-                    link.IconLocation = Path.Combine(client.Directory, client.Info.Executable) + ",0";
+                    string icon = client.Info.Id == "bili" && File.Exists(client.Launcher)
+                        ? client.Launcher : Path.Combine(client.Directory, client.Info.Executable);
+                    link.IconLocation = icon + ",0";
                     link.Save();
                 }
                 finally { Marshal.FinalReleaseComObject(link); }
             }
         }
         finally { Marshal.FinalReleaseComObject(shell); }
-        Append("已创建两服桌面快捷方式，启动前自动检查并更新。");
+        Append(config.BiliDir.Length > 0 ? "已创建三服桌面快捷方式，启动前自动检查并更新。" : "已创建两服桌面快捷方式，启动前自动检查并更新。");
         return Task.CompletedTask;
     }
 }
