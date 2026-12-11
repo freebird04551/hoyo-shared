@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2
+
+- Check for a new software version once after opening the window, without blocking game maintenance or installing a background service.
+- Add compact footer controls to check again and visit the fixed GitHub release page; users download and replace the program themselves.
+- Keep automatic failures quiet, report manual failures, cancel requests on close and bound request duration and response size.
+- Add 34 regression tests for update metadata, numeric version comparison, cancellation, failures and UI behavior.
+
 ## 0.8.1
 
 - Remove unnecessary client-object projections in discovery, preflight, recovery validation, disk usage and cache maintenance.

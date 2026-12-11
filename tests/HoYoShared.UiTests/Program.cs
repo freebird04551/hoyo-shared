@@ -43,7 +43,7 @@ public static class Program
     }
     static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
-    static TextBlock Footer(Window w) => ((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom).Child as TextBlock ?? throw new Exception("Missing footer");
+    static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     static async Task Until(Func<bool> ready)
     {
@@ -71,6 +71,7 @@ public static class Program
     }
     static async Task Run()
     {
+        passed += await SoftwareUpdateTests.Run();
         UserFacingMessages();
         Assert("No arguments opens the resource manager", !AppOptions.Parse([]).IsConsole);
         string optionRoot = Path.Combine(Path.GetTempPath(), "check");
@@ -103,6 +104,7 @@ public static class Program
         {
             window = new MainWindow(root)
             {
+                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
                 OperationExecutor = async (_, action, report, token) =>
                 {
@@ -208,6 +210,17 @@ public static class Program
             Assert("Expanding settings restores space for actions and the complete log", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             if (Environment.GetEnvironmentVariable("HOYO_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
+                var examples = new Dictionary<string, string>
+                {
+                    ["官服客户端"] = @"E:\Program Files\miHoYo Launcher\games\Genshin Impact Game",
+                    ["国际服客户端"] = @"E:\Program Files\HoYoPlay\games\Genshin Impact game",
+                    ["B服客户端"] = @"E:\Program Files\Genshin Impact bilibili\games\Genshin Impact Game",
+                    ["资源目录"] = @"E:\HoYoShared\Games\Genshin"
+                };
+                foreach (var row in Descendants<DockPanel>(window))
+                    if (row.Children.OfType<TextBlock>().FirstOrDefault()?.Text is { } label && examples.TryGetValue(label, out string? path))
+                        row.Children.OfType<TextBox>().Single().Text = path;
+                Descendants<TextBlock>(window).Single(x => x.FontSize == 11 && x.Text.Contains("官服") && x.Text.Contains("国际服")).Text = "官服 7.2.0 · 国际服 7.2.0 · B服 7.2.0";
                 Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "";
                 window.UpdateLayout();
                 var visual = (FrameworkElement)window.Content;
@@ -224,6 +237,7 @@ public static class Program
             bool closed = false;
             window = new MainWindow(root)
             {
+                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
                 SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Settings.Load(root); }
             };
@@ -241,6 +255,7 @@ public static class Program
             closed = false;
             window = new MainWindow(root)
             {
+                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
                 OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); return null; }
             };

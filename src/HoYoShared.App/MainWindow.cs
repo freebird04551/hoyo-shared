@@ -11,7 +11,7 @@ namespace HoYoShared.App;
 public sealed class MainWindow : Window
 {
     internal const int LogLineLimit = 80, LogCharacterLimit = 16000;
-    readonly TextBox work = new(), log = new(); readonly TextBlock status = new(), versions = new();
+    readonly TextBox work = new(), log = new(); readonly TextBlock status = new() { Name = "StatusText" }, versions = new();
     readonly Queue<string> logLines = [];
     readonly Dictionary<string, (string[] Lines, int Characters)> pageLogs = [];
     int logCharacters;
@@ -20,15 +20,19 @@ public sealed class MainWindow : Window
     readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly TabControl games = new() { Margin = new Thickness(8, 8, 8, 0), BorderThickness = new Thickness(0), Padding = new Thickness(0) };
     readonly Button update;
+    readonly Button releasePage, softwareUpdate;
     GameDefinition game;
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
     readonly Expander locations = new() { Header = "游戏与资源目录", IsExpanded = true };
-    bool busy, closeRequested;
+    bool busy, closeRequested, automaticSoftwareCheckStarted;
     readonly string? explicitRoot;
     Settings? config;
     CancellationTokenSource? cancellation;
+    CancellationTokenSource? softwareCancellation;
     internal Func<Settings, string, Action<string>, CancellationToken, Task<object?>> OperationExecutor { get; init; } = ExecuteOperation;
     internal Func<string, string, ClientPath[], CancellationToken, Settings> SettingsSaver { get; init; } = (gameId, root, clients, token) => Discovery.Use(gameId, root, clients, token);
+    internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
+    internal Action OpenReleasePage { get; init; } = () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SoftwareUpdates.ReleasePage) { UseShellExecute = true });
     public MainWindow(string? root = null, string? gameId = null)
     {
         explicitRoot = root;
@@ -55,7 +59,15 @@ public sealed class MainWindow : Window
         var footer = new Border { Padding = new Thickness(14, 6, 14, 6), Background = Brushes.White };
         DockPanel.SetDock(footer, Dock.Bottom);
         all.Children.Add(footer);
-        footer.Child = status;
+        var footerContent = new DockPanel();
+        footer.Child = footerContent;
+        releasePage = FooterButton("前往 GitHub", () => { OpenReleasePage(); return Task.CompletedTask; });
+        releasePage.Visibility = Visibility.Collapsed;
+        footerContent.Children.Add(releasePage);
+        softwareUpdate = FooterButton("检查软件更新", () => CheckSoftwareUpdates());
+        softwareUpdate.ToolTip = "当前版本 " + SoftwareUpdates.CurrentVersion;
+        footerContent.Children.Add(softwareUpdate);
+        footerContent.Children.Add(status);
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.Text = "正在查找游戏…";
         games.Background = Background;
@@ -142,14 +154,28 @@ public sealed class MainWindow : Window
                 await Detect();
             }
             catch (Exception error) { Error(error); }
+            await CheckSoftwareUpdates(true);
         };
         Closing += (_, e) =>
         {
-            if (cancellation != null) { closeRequested = true; cancellation.Cancel(); e.Cancel = true; status.Text = "任务停止后自动关闭…"; }
+            closeRequested = true;
+            softwareCancellation?.Cancel();
+            if (cancellation != null) { cancellation.Cancel(); e.Cancel = true; status.Text = "任务停止后自动关闭…"; }
         };
     }
     static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
     static Border Card() => new() { Background = Brushes.White, CornerRadius = new CornerRadius(10), Padding = new Thickness(12), BorderBrush = Brush("#E1E7EE"), BorderThickness = new Thickness(1) };
+    Button FooterButton(string text, Func<Task> action)
+    {
+        var button = Button(text, action);
+        button.FontSize = 11;
+        button.Margin = new Thickness(8, 0, 0, 0);
+        button.Padding = new Thickness(0);
+        button.Background = Brushes.Transparent;
+        button.BorderThickness = new Thickness(0);
+        DockPanel.SetDock(button, Dock.Right);
+        return button;
+    }
     Button Button(string text, Func<Task> action, bool primary = false)
     {
         var b = new Button { Content = text, Padding = new Thickness(9, 6, 9, 6), Margin = new Thickness(0, 0, 6, 6), Background = primary ? Brush("#186D81") : Brushes.White, Foreground = primary ? Brushes.White : Brush("#243A52"), BorderBrush = Brush("#CAD5E2"), Cursor = Cursors.Hand };
@@ -281,6 +307,39 @@ public sealed class MainWindow : Window
             Append("目录已保存。");
         });
     }
+    internal async Task CheckSoftwareUpdates(bool automatic = false)
+    {
+        if (automatic && automaticSoftwareCheckStarted) return;
+        if (automatic) automaticSoftwareCheckStarted = true;
+        if (softwareCancellation != null || closeRequested) return;
+        using var operation = new CancellationTokenSource();
+        softwareCancellation = operation;
+        softwareUpdate.IsEnabled = false;
+        if (!automatic && !busy) status.Text = "正在检查软件更新…";
+        try
+        {
+            var latest = await SoftwareUpdateChecker(operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            bool available = latest > SoftwareUpdates.CurrentVersion;
+            releasePage.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            string message = available
+                ? $"发现新版 {latest}（当前 {SoftwareUpdates.CurrentVersion}），请前往 GitHub 下载替换。"
+                : $"当前版本 {SoftwareUpdates.CurrentVersion}，暂无软件更新。";
+            softwareUpdate.ToolTip = message;
+            if (!busy && (!automatic || available)) { status.Text = message; Append(message); }
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            softwareUpdate.ToolTip = "软件更新检查失败：" + UserMessages.Error(error);
+            if (!automatic && !busy && !closeRequested) { status.Text = "软件更新检查失败"; Append(UserMessages.Error(error)); }
+        }
+        finally
+        {
+            softwareCancellation = null;
+            if (!closeRequested) softwareUpdate.IsEnabled = !busy;
+        }
+    }
     async Task RunTask(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete, string cancelledMessage = "已取消。")
     {
         if (busy) return;
@@ -386,6 +445,7 @@ public sealed class MainWindow : Window
         this.busy = busy;
         foreach (var control in controls)
             control.IsEnabled = !busy;
+        softwareUpdate.IsEnabled = !busy && softwareCancellation == null;
         cancel.IsEnabled = cancellation != null;
         update.Content = "检查并更新" + (config?.ScopeName ?? "已选区服");
         work.IsEnabled = !busy;
