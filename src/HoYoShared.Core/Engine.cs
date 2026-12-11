@@ -60,7 +60,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (active.Count > 0)
             throw new IOException("请先退出各服游戏和官方启动器（包括托盘）：" + string.Join("、", active.Distinct()));
     }
-    public static Entry? Preferred(Entry e, IReadOnlyDictionary<string, Entry> cn, GameDefinition game) => cn.TryGetValue(game.Normalize(e.Name), out var other) && e.Size == other.Size && e.Md5 == other.Md5 ? other : null;
     public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn)
     {
         var providers = new Dictionary<(string, int), (Entry, Chunk)>();

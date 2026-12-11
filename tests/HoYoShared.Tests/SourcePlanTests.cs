@@ -12,6 +12,7 @@ internal static class SourcePlanTests
         var settings = Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global")), new("bili", Path.Combine(root, "Bili"))]);
         byte[] bytes = [1, 2, 3];
         Entry EntryFor(string region) => new() { Name = settings.Game.Client(region).DataDirectory + "/StreamingAssets/common.blk", Md5 = Hashes.Digest(bytes), Size = bytes.Length,
+            Chunks = [new() { Id = region + "-chunk", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = bytes.Length }],
             Download = new() { UrlPrefix = "https://" + region + ".mihoyo.com" } };
         var cn = EntryFor("cn"); var global = EntryFor("global");
         var login = new Entry { Name = "plugins/login.dll", Md5 = Hashes.Digest(bytes), Size = bytes.Length, Category = "channel-sdk" };
@@ -26,6 +27,10 @@ internal static class SourcePlanTests
         Test("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
         var download = sources.DownloadEntry(item, global);
         Test("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
+        Test("Prepared downloads use the real official-server chunk layout", download.Chunks.Single().Id == "cn-chunk");
+        Test("Whole-file download preference rejects mismatched checksums or sizes",
+            sources.DownloadEntry(item, global with { Md5 = new string('0', 32) }).Download.UrlPrefix == global.Download.UrlPrefix
+            && sources.DownloadEntry(item, global with { Size = global.Size + 1 }).Download.UrlPrefix == global.Download.UrlPrefix);
         string national = Paths.Safe(settings.ClientDirectory("cn"), cn.Name);
         Write(national, bytes);
         Test("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));

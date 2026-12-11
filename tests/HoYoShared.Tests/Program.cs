@@ -110,9 +110,6 @@ try
         Name = entry.Name.Replace("GenshinImpact_Data", "YuanShen_Data"),
         Chunks = [chunk with { Id = "cn-id" }]
     };
-    var catalog = new Dictionary<string, Entry> { { genshin.Normalize(national.Name), national } };
-    Test("CN whole file uses actual CN chunk boundaries", () => Assert(Engine.Preferred(entry, catalog, genshin)!.Chunks[0].Id == "cn-id"));
-    Test("Different file hash cannot reuse whole file", () => Assert(Engine.Preferred(entry with { Md5 = new string('0', 32) }, catalog, genshin) == null));
     Test("CN chunk provider identity", () => Assert(Engine.Providers(new() { Entries = [national] })[(md5, bytes.Length)].Item2.Id == "cn-id"));
     using (var compressor = new Compressor())
     {
