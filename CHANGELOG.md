@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0-rc.7
+
+- Reuse preparation path lookups and the official download catalog instead of rebuilding them for each file or client.
+- Avoid redundant client projections, shared-object path resolution and cache-cleanup arrays.
+- Inline the single-use runtime-file forwarding helper and remove checks already performed immediately before the same operation.
+- Keep the existing interface, maintenance protections and supported actions unchanged.
+
 ## 0.8.0-rc.6
 
 - Recheck game and launcher activity at write boundaries and during long preparation and sharing operations, including same-version maintenance.

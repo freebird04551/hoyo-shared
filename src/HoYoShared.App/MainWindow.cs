@@ -213,11 +213,11 @@ public sealed class MainWindow : Window
             {
                 found = Discovery.Find(explicitRoot, game.Id, token);
                 saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
-                var installed = saved?.ClientsInOrder;
+                var installed = saved?.Clients;
                 var labels = new List<string>();
                 foreach (var client in game.Clients)
                 {
-                    string? directory = installed != null ? installed.FirstOrDefault(x => x.Info.Id == client.Id)?.Directory
+                    string? directory = installed != null ? installed.FirstOrDefault(x => x.Id == client.Id)?.Directory
                         : found.ClientDirectories.GetValueOrDefault(client.Id);
                     if (string.IsNullOrEmpty(directory)) continue;
                     string version = Paths.Version(directory);
@@ -231,7 +231,7 @@ public sealed class MainWindow : Window
             config = saved;
             foreach (var pair in clientPaths)
                 pair.Value.Text = config != null && !suggestNewClients
-                    ? config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? ""
+                    ? config.Clients.FirstOrDefault(x => x.Id == pair.Key)?.Directory ?? ""
                     : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
             work.Text = detected.WorkRoot;
             locations.IsExpanded = true;
@@ -275,7 +275,7 @@ public sealed class MainWindow : Window
         {
             config = saved!;
             foreach (var pair in clientPaths)
-                pair.Value.Text = config.ClientsInOrder.FirstOrDefault(x => x.Info.Id == pair.Key)?.Directory ?? "";
+                pair.Value.Text = config.Clients.FirstOrDefault(x => x.Id == pair.Key)?.Directory ?? "";
             work.Text = config.Root;
             status.Text = "已保存";
             Append("目录已保存。");
@@ -358,7 +358,7 @@ public sealed class MainWindow : Window
         var selected = config ?? throw new IOException("请先设置游戏与资源目录。");
         bool ClientChanged(KeyValuePair<string, TextBox> field)
         {
-            string path = selected.ClientsInOrder.FirstOrDefault(x => x.Info.Id == field.Key)?.Directory ?? "";
+            string path = selected.Clients.FirstOrDefault(x => x.Id == field.Key)?.Directory ?? "";
             return path.Length == 0 ? field.Value.Text.Length > 0 : field.Value.Text.Length == 0 || !Paths.Equal(path, field.Value.Text);
         }
         if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || clientPaths.Any(ClientChanged))

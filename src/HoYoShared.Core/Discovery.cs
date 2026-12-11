@@ -244,17 +244,16 @@ public static class Discovery
         var original = File.Exists(file) ? Settings.Load(work) : null;
         if (original != null)
         {
-            var existing = original;
-            if (existing.GameId != game.Id)
+            if (original.GameId != game.Id)
                 throw new IOException("此资源目录属于另一款游戏。");
-            bool changed = !existing.ClientsInOrder.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
+            bool changed = !original.Clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id)
                 .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
-            if (changed && File.Exists(new WorkspaceLayout(existing).TransactionFile))
+            if (changed && File.Exists(new WorkspaceLayout(original).TransactionFile))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
-            foreach (var old in existing.ClientsInOrder)
-                if (clients.FirstOrDefault(x => x.Id == old.Info.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
+            foreach (var old in original.Clients)
+                if (clients.FirstOrDefault(x => x.Id == old.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
                     throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的资源目录。");
-            settings = existing with { Clients = clients };
+            settings = original with { Clients = clients };
         }
         else
         {

@@ -42,8 +42,7 @@ internal static class CacheMaintenance
                 var marker = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"));
                 if (marker is not { Tool: "HoYoSharedSdk" } || marker.GameId != settings.GameId || marker.Package?.Md5 != name)
                 { unknown.Add(name); continue; }
-                var files = Paths.Files(directory, token).ToArray();
-                long size = files.Sum(file => new FileInfo(file).Length);
+                long size = Paths.Files(directory, token).Sum(file => new FileInfo(file).Length);
                 Paths.DeleteTree(directory, packages, token, report);
                 removed += size;
                 owned.Add(name);

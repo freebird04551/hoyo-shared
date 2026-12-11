@@ -250,11 +250,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             yield return (file, name);
         }
     }
-    void Preserve(string root, string stage, Manifest? old, Manifest latest)
-    {
-        foreach (var file in RuntimeFiles(root, old, latest))
-            Copy(file.Path, Paths.Safe(stage, file.Name), "保留运行文件");
-    }
     void ValidateTransaction(Transaction t)
     {
         if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.ClientsInOrder.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.ClientsInOrder.Any(client => client.Info.Id == x.Region)))
@@ -356,7 +351,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             BeforeWrite();
             if (!kept.Contains(Path.GetRelativePath(item.Stage, path).Replace('\\', '/'))) Native.DeleteName(path);
         }
-        var cnFiles = metadata["cn"].Entries.ToDictionary(x => c.Game.Normalize(x.Name), StringComparer.OrdinalIgnoreCase);
         int i = 0;
         foreach (var e in files)
         {
@@ -373,17 +367,16 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
             else
             {
-                var cn = Preferred(e, cnFiles, c.Game);
-                var provider = cn != null ? cn with { Name = e.Name } : e;
                 if (File.Exists(dest)) Native.DeleteName(dest);
-                await Reconstruct(provider, dest, index, providers);
+                await Reconstruct(sources.DownloadEntry(e), dest, index, providers);
             }
             if (!hashes.Matches(dest, e))
                 throw new IOException("暂存文件校验失败：" + e.Name);
             if (common)
                 Native.Link(Publish(dest, e, hashes), dest);
         }
-        Preserve(item.Root, item.Stage, Json.Read<Manifest>(layout.Manifest(item.Region)), latest);
+        foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
+            Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
         c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
@@ -407,7 +400,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var downloads = new HashSet<(string, int)>();
         foreach (var item in transaction.Items)
         {
-            ValidateStage(item, transaction);
             var latest = metadata[item.Region];
             foreach (var entry in latest.Files)
             {
@@ -518,7 +510,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 AddIndex(index, metadata[item.Region], item.Stage, ct, name => progress.Report("整理更新文件：" + name));
             }
             BeforeWrite(true);
-            ct.ThrowIfCancellationRequested();
             tx = tx with { Phase = "switching" };
             Json.Write(layout.TransactionFile, tx, durable: true);
             Directory.CreateDirectory(c.BackupDir);

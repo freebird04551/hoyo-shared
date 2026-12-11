@@ -5,6 +5,12 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
 {
     readonly Dictionary<string, Dictionary<string, Entry>> catalogs = metadata.ToDictionary(x => x.Key,
         x => x.Value.Files.ToDictionary(e => settings.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase));
+    readonly Dictionary<string, string[]> peerRoots = metadata.Keys.ToDictionary(id => id,
+        id => transaction.Items.SingleOrDefault(x => x.Region == id) is { } item ? new[] { item.Stage, item.Root }
+            : settings.Clients.Where(x => x.Id == id).Select(x => x.Directory).ToArray());
+    readonly Dictionary<string, Entry> cnFiles = metadata["cn"].Entries.ToDictionary(x => settings.Game.Normalize(x.Name), StringComparer.OrdinalIgnoreCase);
+
+    public Entry DownloadEntry(Entry entry) => Engine.Preferred(entry, cnFiles, settings.Game) is { } preferred ? preferred with { Name = entry.Name } : entry;
 
     public (string? Path, bool Common) Find(SwitchItem item, Entry entry)
     {
@@ -13,7 +19,11 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
         bool common = settings.Game.CanShare(entry) && peers.Any(x => settings.Game.CanShare(x.Entry!));
         string stage = Paths.Safe(item.Stage, entry.Name);
         if (hashes.Matches(stage, entry)) return (stage, common);
-        if (common && hashes.Matches(objectPath(entry), entry)) return (objectPath(entry), common);
+        if (common)
+        {
+            string pooled = objectPath(entry);
+            if (hashes.Matches(pooled, entry)) return (pooled, common);
+        }
         string own = Paths.Safe(item.Root, entry.Name);
         if (hashes.Matches(own, entry)) return (own, common);
         if (metadata[item.Region].Sdk is { } sdk && sdk.Files.Any(x => x.Name.Equals(entry.Name, StringComparison.OrdinalIgnoreCase)))
@@ -24,9 +34,7 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
         }
         foreach (var peer in peers)
         {
-            var step = transaction.Items.SingleOrDefault(x => x.Region == peer.Region);
-            var roots = step == null ? settings.Clients.Where(x => x.Id == peer.Region).Select(x => x.Directory) : new[] { step.Stage, step.Root };
-            foreach (string root in roots)
+            foreach (string root in peerRoots[peer.Region])
             {
                 string path = Paths.Safe(root, peer.Entry!.Name);
                 if (hashes.Matches(path, entry)) return (path, common);
