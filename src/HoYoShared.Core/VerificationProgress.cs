@@ -33,10 +33,13 @@ internal sealed class VerificationProgress(Action<string> report)
     {
         if (phase == null)
         {
-            if (timer.Elapsed < TimeSpan.FromSeconds(1))
-                return;
-            report($"读取校验 {(entry.Size == 0 ? 100 : Math.Clamp(bytes * 100.0 / entry.Size, 0, 100)):F1}% · {bytes / 1048576.0:F1}/{entry.Size / 1048576.0:F1} MiB · {entry.Name}");
-            timer.Restart();
+            lock (timer)
+            {
+                if (timer.Elapsed < TimeSpan.FromSeconds(1))
+                    return;
+                report($"读取校验 {(entry.Size == 0 ? 100 : Math.Clamp(bytes * 100.0 / entry.Size, 0, 100)):F1}% · {bytes / 1048576.0:F1}/{entry.Size / 1048576.0:F1} MiB · {entry.Name}");
+                timer.Restart();
+            }
             return;
         }
         currentBytes = Math.Min(bytes, entry.Size);

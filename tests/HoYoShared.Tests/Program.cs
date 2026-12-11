@@ -352,6 +352,7 @@ try
     count += VerificationTests.Run(root);
     count += ProcessingTests.Run(root);
     count += UpdateOptimizationTests.Run(root);
+    count += ReconstructionTests.Run(root);
     count += RecoveryTests.Run(root);
     count += CrashRecoveryTests.Run(root);
     Console.WriteLine($"{count} tests passed.");
@@ -365,7 +366,7 @@ sealed class FixtureOfficial(Manifest cn, Manifest global, Dictionary<string, by
     public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(region switch { "cn" => cn, "global" => global, "bili" => bili ?? throw new InvalidOperationException("Missing Bili fixture"), _ => throw new ArgumentException() });
     public override Task<byte[]> Get(string url, int limit, CancellationToken token)
     {
-        Requests.Add(url);
+        lock (Requests) Requests.Add(url);
         return Task.FromResult(data.GetValueOrDefault(url.Split('/').Last()) ?? Encoding.UTF8.GetBytes("corrupt delivery"));
     }
 }

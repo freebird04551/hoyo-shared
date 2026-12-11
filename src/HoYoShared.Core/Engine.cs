@@ -15,6 +15,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
     readonly Stopwatch idleTimer = Stopwatch.StartNew();
+    readonly object idleGate = new();
     bool updating;
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
     internal Action<string> TransactionBoundary { get; init; } = _ => { };
@@ -28,10 +29,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     void BeforeWrite(bool force = false)
     {
         ct.ThrowIfCancellationRequested();
-        if (updating && (force || idleTimer.Elapsed >= TimeSpan.FromSeconds(1)))
+        lock (idleGate)
         {
-            IdleCheck();
-            idleTimer.Restart();
+            if (updating && (force || idleTimer.Elapsed >= TimeSpan.FromSeconds(1)))
+            {
+                IdleCheck();
+                idleTimer.Restart();
+            }
         }
     }
     public static IDisposable Lock(Settings c) => WorkspaceLease.Acquire(c);
@@ -86,19 +90,19 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
         }
     }
-    async Task<byte[]> Fetch(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders)
+    async Task<byte[]> Fetch(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
     {
-        ct.ThrowIfCancellationRequested();
+        token.ThrowIfCancellationRequested();
         if (index.TryGetValue((chunk.Md5, chunk.Size), out var locations))
         {
             foreach (var loc in locations)
             {
                 try
                 {
-                    await using var f = new FileStream(loc.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    await using var f = new FileStream(loc.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.RandomAccess);
                     f.Position = loc.Offset;
                     byte[] raw = new byte[chunk.Size];
-                    await f.ReadExactlyAsync(raw, ct);
+                    await f.ReadExactlyAsync(raw, token);
                     if (Hashes.Digest(raw) == chunk.Md5)
                         return raw;
                 }
@@ -108,13 +112,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         string cached = Paths.Safe(c.CacheDir, "chunks/" + chunk.Md5 + ".chunk");
         if (File.Exists(cached) && new FileInfo(cached).Length == chunk.Size)
         {
-            var raw = await File.ReadAllBytesAsync(cached, ct);
+            var raw = await File.ReadAllBytesAsync(cached, token);
             if (Hashes.Digest(raw) == chunk.Md5)
                 return raw;
         }
         var provider = cnProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
         var (file, ch) = provider;
-        byte[] compressed = await official.Get(file.Download.UrlPrefix.TrimEnd('/') + "/" + ch.Id + file.Download.UrlSuffix, checked((int)Math.Max(ch.CompressedSize + 1024, 16 * 1024 * 1024)), ct);
+        byte[] compressed = await official.Get(file.Download.UrlPrefix.TrimEnd('/') + "/" + ch.Id + file.Download.UrlSuffix, checked((int)Math.Max(ch.CompressedSize + 1024, 16 * 1024 * 1024)), token);
         if (ch.CompressedMd5.Length > 0 && Hashes.Digest(compressed) != ch.CompressedMd5)
             throw new InvalidDataException("下载资源块校验失败。");
         byte[] data = Official.Decode(compressed, file.Download, ch.Size);
@@ -124,16 +128,18 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         string temp = cached + "." + Guid.NewGuid().ToString("N") + ".part";
         try
         {
-            await File.WriteAllBytesAsync(temp, data, ct);
+            await File.WriteAllBytesAsync(temp, data, token);
             File.Move(temp, cached, true);
         }
         finally { File.Delete(temp); }
         return data;
     }
-    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
+    public Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
+        => Reconstruct(entry, target, index, providers, hashes, ct, 8);
+    async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes, CancellationToken token, int parallelChunks)
     {
-        ct.ThrowIfCancellationRequested();
-        using var ownedHashes = hashes == null ? new Hashes(c.DataDir, ct, (e, read) => progress.Bytes("校验重建文件 " + e.Name, read, e.Size)) : null;
+        token.ThrowIfCancellationRequested();
+        using var ownedHashes = hashes == null ? new Hashes(c.DataDir, token, (e, read) => progress.Bytes("校验重建文件 " + e.Name, read, e.Size)) : null;
         official.Progress = progress.Transfer;
         ManifestParser.Validate(entry);
         progress.Bytes("重建 " + entry.Name, 0, entry.Size, true);
@@ -145,27 +151,48 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 file.SetLength(entry.Size);
                 long written = 0;
-                // Batches cap retained raw chunks at eight; large archives never enter memory.
-                foreach (var batch in entry.Chunks.Chunk(8))
+                // A rolling window keeps reads running while completed chunks are written.
+                using var reads = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var pending = new Queue<Task<(long Offset, byte[] Bytes)>>();
+                int next = 0;
+                void Fill()
                 {
-                    var data = await Task.WhenAll(batch.Select(async ch => (ch.Offset, Bytes: await Fetch(entry, ch, index, providers))));
-                    foreach (var part in data)
+                    while (pending.Count < parallelChunks && next < entry.Chunks.Count)
                     {
-                        BeforeWrite();
-                        file.Position = part.Offset;
-                        await file.WriteAsync(part.Bytes, ct);
-                        written += part.Bytes.Length;
-                        progress.Bytes("重建 " + entry.Name, written, entry.Size);
+                        var chunk = entry.Chunks[next++];
+                        pending.Enqueue(Read(chunk));
                     }
                 }
-                await file.FlushAsync(ct);
+                async Task<(long, byte[])> Read(Chunk chunk) => (chunk.Offset, await Fetch(entry, chunk, index, providers, reads.Token));
+                try
+                {
+                    Fill();
+                    while (pending.Count > 0)
+                    {
+                        var part = await pending.Dequeue();
+                        BeforeWrite();
+                        file.Position = part.Offset;
+                        await file.WriteAsync(part.Bytes, token);
+                        written += part.Bytes.Length;
+                        progress.Bytes("重建 " + entry.Name, written, entry.Size);
+                        part = default;
+                        Fill();
+                    }
+                }
+                finally
+                {
+                    reads.Cancel();
+                    try { await Task.WhenAll(pending); } catch { /* Preserve the failing read or cancellation. */ }
+                }
+                await file.FlushAsync(token);
                 progress.Report("正在将重建文件写入磁盘：" + entry.Name, true);
                 file.Flush(true);
             }
             progress.Report("校验重建文件：" + entry.Name, true);
-            if (!(hashes ?? ownedHashes!).Matches(temp, entry, true))
+            if (!(hashes ?? ownedHashes!).Matches(temp, entry, true, token))
                 throw new InvalidDataException("重建文件校验失败：" + entry.Name);
-            BeforeWrite(true);
+            token.ThrowIfCancellationRequested();
+            BeforeWrite();
             File.Move(temp, target, true);
             progress.Bytes("重建完成 " + entry.Name, entry.Size, entry.Size, true);
         }
@@ -354,10 +381,35 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             if (!kept.Contains(Path.GetRelativePath(item.Stage, path).Replace('\\', '/'))) Native.DeleteName(path);
         }
         progress.StartPreparation(c.Game.Client(item.Region).Name, files);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Two files, four chunks each: keep the previous eight-chunk memory bound.
+        var pending = new List<Task<(Entry Entry, string Destination, bool Common)>>(2);
+        async Task<(Entry, string, bool)> Rebuild(Entry entry, string destination, bool common)
+        {
+            await Reconstruct(sources.DownloadEntry(entry), destination, index, providers, hashes, cancellation.Token, 4);
+            return (entry, destination, common);
+        }
+        void Complete(Entry entry, string destination, bool common)
+        {
+            BeforeWrite();
+            if (!hashes.Matches(destination, entry))
+                throw new IOException("暂存文件校验失败：" + entry.Name);
+            if (common)
+                Native.Link(Publish(destination, entry, hashes), destination);
+            progress.Prepared(entry);
+        }
+        async Task CompleteNext()
+        {
+            var task = await Task.WhenAny(pending);
+            pending.Remove(task);
+            var result = await task;
+            Complete(result.Entry, result.Destination, result.Common);
+        }
         try
         {
             foreach (var e in files)
             {
+                while (pending.Any(task => task.IsCompleted)) await CompleteNext();
                 Log("正在准备：" + e.Name);
                 string dest = Paths.Safe(item.Stage, e.Name);
                 var (source, common) = sources.Find(item, e);
@@ -372,20 +424,23 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                         Native.Link(source, dest);
                     else
                         Copy(source, dest, "复制独立文件");
+                    Complete(e, dest, common);
                 }
                 else
                 {
                     if (File.Exists(dest)) Native.DeleteName(dest);
-                    await Reconstruct(sources.DownloadEntry(e), dest, index, providers, hashes);
+                    pending.Add(Rebuild(e, dest, common));
+                    if (pending.Count == 2) await CompleteNext();
                 }
-                if (!hashes.Matches(dest, e))
-                    throw new IOException("暂存文件校验失败：" + e.Name);
-                if (common)
-                    Native.Link(Publish(dest, e, hashes), dest);
-                progress.Prepared(e);
             }
+            while (pending.Count > 0) await CompleteNext();
         }
-        finally { progress.EndPreparation(); }
+        finally
+        {
+            cancellation.Cancel();
+            try { await Task.WhenAll(pending); } catch { /* Preserve the original failure. */ }
+            progress.EndPreparation();
+        }
         foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);

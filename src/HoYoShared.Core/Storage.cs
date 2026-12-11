@@ -241,6 +241,7 @@ public sealed class Hashes : IDisposable
 {
     public static bool IsDigest(string value) => value.Length == 32 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     readonly string path; readonly Dictionary<string, string> values;
+    readonly object gate = new();
     readonly CancellationToken token;
     readonly Action<Entry, long>? progress;
     readonly Stopwatch checkpoint = Stopwatch.StartNew();
@@ -280,17 +281,24 @@ public sealed class Hashes : IDisposable
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
-    public bool Matches(string p, Entry e, bool force = false)
+    public bool Matches(string p, Entry e, bool force = false, CancellationToken cancellation = default)
     {
         token.ThrowIfCancellationRequested();
+        cancellation.ThrowIfCancellationRequested();
         if (!File.Exists(p))
             return false;
         var before = Native.Stat(p);
         if (before.Length != e.Size)
             return false;
-        if (!force && values.TryGetValue(before.Fingerprint, out var cached))
-            return cached == e.Md5;
-        string digest = Digest(p, token, progress == null ? null : read => progress(e, read));
+        lock (gate)
+            if (!force && values.TryGetValue(before.Fingerprint, out var cached))
+                return cached == e.Md5;
+        string digest = Digest(p, token, progress == null && !cancellation.CanBeCanceled ? null : read =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            progress?.Invoke(e, read);
+        });
+        cancellation.ThrowIfCancellationRequested();
         if (Native.Stat(p).Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);
         Remember(before.Fingerprint, digest);
@@ -298,17 +306,23 @@ public sealed class Hashes : IDisposable
     }
     void Remember(string key, string digest)
     {
-        values[key] = digest;
-        if (++unsaved >= 64 || checkpoint.Elapsed >= TimeSpan.FromSeconds(5))
-            Save();
+        lock (gate)
+        {
+            values[key] = digest;
+            if (++unsaved >= 64 || checkpoint.Elapsed >= TimeSpan.FromSeconds(5))
+                Save();
+        }
     }
     public void Save()
     {
-        if (unsaved == 0)
-            return;
-        Json.Write(path, values);
-        unsaved = 0;
-        checkpoint.Restart();
+        lock (gate)
+        {
+            if (unsaved == 0)
+                return;
+            Json.Write(path, values);
+            unsaved = 0;
+            checkpoint.Restart();
+        }
     }
     public void Keep(IEnumerable<string> files)
     {
@@ -318,10 +332,13 @@ public sealed class Hashes : IDisposable
             token.ThrowIfCancellationRequested();
             if (File.Exists(file)) live.Add(Native.Stat(file).Fingerprint);
         }
-        foreach (string key in values.Keys.Where(x => !live.Contains(x)).ToArray())
+        lock (gate)
         {
-            values.Remove(key);
-            unsaved++;
+            foreach (string key in values.Keys.Where(x => !live.Contains(x)).ToArray())
+            {
+                values.Remove(key);
+                unsaved++;
+            }
         }
     }
     public void Dispose() => Save();

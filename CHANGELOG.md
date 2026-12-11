@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.11
+
+- Overlap two reconstructed files with a four-chunk rolling window each, keeping the previous total limit of eight retained raw chunks while overlapping reads, downloads, writes and checksum work.
+- Use asynchronous random-access reads for local chunks and throttle repeated process scans during staging; retain forced checks before live directory switching and sharing maintenance.
+- Protect concurrent hash-cache updates and checkpoints, and cancel and drain pending work before returning from a failed or cancelled reconstruction.
+- Retain resource-block checksums, durable file flushes, whole-file verification and atomic publication; cover bounded concurrency, corrupt chunks, rolling reads and independent cancellation in regression tests.
+
 ## 0.9.10
 
 - Show per-client preparation percentage and verified file counts throughout copying, reconstruction, downloads and checksum reads, including already prepared resources on resume.
