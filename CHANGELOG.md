@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0-rc.4
+
+- Keep the five resource maintenance actions and automatic directory detection; remove standalone metadata probes and permission-check commands while retaining update preflight internally.
+- Remove unused signing plumbing, hidden root overrides and an obsolete default-directory search rule.
+- Simplify discovery results and remove unused manifest and transfer fields, redundant UI states and allocations.
+
 ## 0.8.0-rc.3
 
 - Remove independent-file recovery commands, implementation and their release gate; keep resource sharing and maintenance focused.

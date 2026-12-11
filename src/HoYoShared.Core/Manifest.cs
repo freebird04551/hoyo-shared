@@ -33,7 +33,6 @@ public sealed record Entry
 public sealed record Manifest
 {
     public string Version { get; init; } = "";
-    public string Build { get; init; } = "";
     public List<Entry> Entries { get; init; } = [];
     public List<string> ExcludedFiles { get; init; } = [];
     public List<string> ExcludedCategories { get; init; } = [];

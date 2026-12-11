@@ -42,7 +42,7 @@ public sealed record Settings
     [JsonRequired] public int LayoutVersion { get; init; } = 3;
     [JsonIgnore] public string Root => Path.GetDirectoryName(DataDir)!;
     [JsonIgnore] public GameDefinition Game => GameCatalog.Get(GameId);
-    [JsonIgnore] public string ScopeName => ClientsInOrder.Count switch { 0 => "无管理客户端", 1 => "客户端", 2 => "两服", 3 => "三服", int count => count + "个客户端" };
+    [JsonIgnore] public string ScopeName => Clients.Count switch { 0 => "无管理客户端", 1 => "客户端", 2 => "两服", 3 => "三服", int count => count + "个客户端" };
     [JsonIgnore]
     public IReadOnlyList<ClientInstall> ClientsInOrder => Clients.Select(x => new ClientInstall(Game.Client(x.Id), x.Directory)).ToArray();
     public string ClientDirectory(string id) => Clients.Single(x => x.Id == id).Directory;
@@ -213,7 +213,7 @@ public static class Paths
         }
     }
     public static string Version(string root) => ConfigValue(root, "game_version");
-    public static string ConfigValue(string root, string key, string section = "General")
+    public static string ConfigValue(string root, string key)
     {
         string p = Path.Combine(root, "config.ini");
         if (!File.Exists(p))
@@ -223,7 +223,7 @@ public static class Paths
         {
             string s = l.Trim().TrimStart('\uFEFF');
             if (s.StartsWith('['))
-                general = s.Equals("[" + section + "]", StringComparison.OrdinalIgnoreCase);
+                general = s.Equals("[General]", StringComparison.OrdinalIgnoreCase);
             int equal = s.IndexOf('=');
             if (general && equal >= 0 && s[..equal].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
                 return s[(equal + 1)..].Trim();

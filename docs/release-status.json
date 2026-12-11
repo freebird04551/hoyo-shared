@@ -5,8 +5,6 @@
   "local_validation": {
     "date": "2026-12-11",
     "file_validation_version": "0.8.0-rc.2",
-    "installed_version": "0.8.0-rc.3",
-    "installed_startup": "pending-manual-confirmation",
     "verified_files": 32854,
     "failed_files": 0,
     "permission_preflight": "passed",

@@ -17,28 +17,13 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-      - name: Validate tag, test, sign if configured, and package
+      - name: Validate tag, test, and package
         shell: pwsh
-        env:
-          SIGNING_PFX: ${{ secrets.HOYO_SIGNING_PFX }}
-          SIGNING_PASSWORD: ${{ secrets.HOYO_SIGNING_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
           if ($env:GITHUB_REF_NAME -cne ('v' + $version)) { throw 'Tag and package version do not match.' }
-          $thumbprint = ''
-          $pfx = Join-Path $env:RUNNER_TEMP 'hoyo-shared-signing.pfx'
-          try {
-            if ($env:SIGNING_PFX) {
-              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX))
-              $password = ConvertTo-SecureString $env:SIGNING_PASSWORD -AsPlainText -Force
-              $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
-              $thumbprint = $certificate.Thumbprint
-            }
-            ./scripts/build.ps1 -CertificateThumbprint $thumbprint
-          } finally {
-            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
-          }
+          ./scripts/build.ps1
       - name: Verify actual disk-full behavior on an isolated VHD
         shell: pwsh
         run: ./scripts/Test-LowDisk.ps1

@@ -147,8 +147,8 @@ try
         }
     };
     byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
-    var cnFiles = new Manifest { Version = "2.0.0", Build = "cn-2", Entries = [Make("YuanShen_Data/StreamingAssets/a.blk", bytes, "https://cn.mihoyo.com"), Make("YuanShen.exe", executable, "https://cn.mihoyo.com")] };
-    var glFiles = new Manifest { Version = "2.0.0", Build = "gl-2", Entries = [Make("GenshinImpact_Data/StreamingAssets/a.blk", bytes, "https://global.hoyoverse.com"), Make("GenshinImpact.exe", executable, "https://global.hoyoverse.com")] };
+    var cnFiles = new Manifest { Version = "2.0.0", Entries = [Make("YuanShen_Data/StreamingAssets/a.blk", bytes, "https://cn.mihoyo.com"), Make("YuanShen.exe", executable, "https://cn.mihoyo.com")] };
+    var glFiles = new Manifest { Version = "2.0.0", Entries = [Make("GenshinImpact_Data/StreamingAssets/a.blk", bytes, "https://global.hoyoverse.com"), Make("GenshinImpact.exe", executable, "https://global.hoyoverse.com")] };
     var fake = new FixtureOfficial(cnFiles, glFiles, new() { { md5, bytes }, { Hashes.Digest(executable), executable } });
     using (var updater = new Engine(setup, _ => { }, source: fake) { IdleCheck = () => { } })
     {
@@ -245,7 +245,7 @@ try
     var sdkBytes = SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login);
     ChannelSdk Package(byte[] archive) => new() { Version = "5.0.4", Url = "https://launcher-webstatic.mihoyo.com/" + Hashes.Digest(archive) + ".zip", Md5 = Hashes.Digest(archive), Size = archive.Length };
     var sdkInfo = Package(sdkBytes);
-    var biliFiles = cnFiles with { Build = "bili-2", Sdk = sdkInfo };
+    var biliFiles = cnFiles with { Sdk = sdkInfo };
     var tripleData = new Dictionary<string, byte[]> { { md5, bytes }, { Hashes.Digest(executable), executable }, { sdkInfo.Md5 + ".zip", sdkBytes } };
     Test("Optional Bili directory validates on the shared volume", triple.Validate);
     Test("Bili directory cannot overlap another client", () => Throws(() => (triple with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));

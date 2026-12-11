@@ -5,8 +5,7 @@ using Microsoft.Win32;
 
 namespace HoYoShared.Core;
 
-public sealed record Candidate(string Region, string Path, string Version, string Source);
-public sealed record DiscoveryResult(string GameId, string WorkRoot, bool ExistingProfile, Dictionary<string, string> ClientDirectories, List<Candidate> Candidates, List<string> Notes);
+public sealed record DiscoveryResult(string GameId, string WorkRoot, bool ExistingProfile, Dictionary<string, string> ClientDirectories, List<string> Notes);
 
 public static class Discovery
 {
@@ -73,7 +72,7 @@ public static class Discovery
     {
         token.ThrowIfCancellationRequested();
         if (explicitRoot != null) explicitRoot = Paths.UserDirectory(explicitRoot);
-        List<Candidate> candidates = [];
+        List<ClientPath> candidates = [];
         List<string> notes = [];
         List<Settings> profiles = [];
         GameLibrary library;
@@ -110,8 +109,8 @@ public static class Discovery
             try
             {
                 path = Paths.Canonical(path);
-                if (!candidates.Any(x => x.Region == client.Id && Paths.Equal(x.Path, path)) && IsChannel(path, client, true))
-                    candidates.Add(new(client.Id, path, Paths.Version(path), source));
+                if (!candidates.Any(x => x.Id == client.Id && Paths.Equal(x.Directory, path)) && IsChannel(path, client, true))
+                    candidates.Add(new(client.Id, path));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
             { notes.Add(source + "：无法检查目录。"); }
@@ -131,7 +130,6 @@ public static class Discovery
             }
         }
         Root(explicitRoot);
-        Root(Environment.GetEnvironmentVariable("HOYO_SHARED_ROOT"));
         foreach (var entry in library.Workspaces.Where(x => x.GameId == game.Id))
             Root(entry.Root);
         string executableDirectory = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory)!;
@@ -195,7 +193,6 @@ public static class Discovery
             var locations = new[]
             {
                 Path.Combine(disk, "HoYoShared", "Games", game.DirectoryName),
-                Path.Combine(disk, "Games", "HoYoShared", "Games", game.DirectoryName),
                 Path.Combine(disk, "Games", game.DirectoryName),
                 Path.Combine(disk, "Program Files", "HoYoPlay"),
                 Path.Combine(disk, "Program Files", "miHoYo Launcher")
@@ -214,7 +211,7 @@ public static class Discovery
             }
         }
         foreach (var candidate in candidates.ToArray())
-            Root(Path.GetDirectoryName(candidate.Path));
+            Root(Path.GetDirectoryName(candidate.Directory));
         foreach (var profile in profiles)
             foreach (var client in profile.ClientsInOrder)
                 Add(client.Info, client.Directory, "现有资源目录");
@@ -222,13 +219,13 @@ public static class Discovery
         string work = config?.Root ?? "";
         if (work.Length == 0 && candidates.FirstOrDefault() is { } anchor)
         {
-            work = WorkspaceLayout.SuggestRoot(game.Id, anchor.Path, token);
+            work = WorkspaceLayout.SuggestRoot(game.Id, anchor.Directory, token);
         }
         var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ClientsInOrder.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
-            ?? candidates.FirstOrDefault(c => c.Region == x.Id)?.Path ?? "");
+            ?? candidates.FirstOrDefault(c => c.Id == x.Id)?.Directory ?? "");
         if (candidates.Count == 0)
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");
-        return new(game.Id, work, config != null, paths, candidates, notes.Distinct().ToList());
+        return new(game.Id, work, config != null, paths, notes.Distinct().ToList());
     }
     public static Settings Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
     {

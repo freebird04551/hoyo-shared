@@ -480,7 +480,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     if (!tracked.Contains(Path.GetRelativePath(client.Directory, file).Replace('\\', '/')))
                         need = checked(need + new FileInfo(file).Length);
             }
-            if (new DriveInfo(Path.GetPathRoot(c.CacheDir)!).AvailableFreeSpace < need + 2L * 1024 * 1024 * 1024)
+            if (new DriveInfo(Path.GetPathRoot(c.CacheDir)!).AvailableFreeSpace < need + Preflight.Reserve)
                 throw new IOException($"暂存空间不足，建议至少留出 {need / 1073741824.0 + 2:F1} GiB。");
             var index = new Dictionary<(string, int), List<LocalChunk>>();
             foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
@@ -577,30 +577,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             progress.Report($"检查共享资源：已扫描 {++processed} 项，回收 {removed} 个");
         }
         progress.Report($"共享资源检查完成：扫描 {processed} 项，回收 {removed} 个。", true);
-    }
-    public async Task<object> Probe()
-    {
-        using var guard = Lock(c);
-        Settings.EnsureCurrent(c);
-        if (c.ClientsInOrder.Count == 0)
-            throw new IOException("请先配置至少一个客户端目录。");
-        official.Progress = progress.Transfer;
-        var metadata = await ReadManifests();
-        var cn = metadata["cn"];
-        var global = metadata.GetValueOrDefault("global");
-        var catalog = cn.Entries.ToDictionary(e => c.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
-        return new
-        {
-            cn_version = cn.Version,
-            game_id = c.GameId,
-            global_version = global?.Version,
-            cn_files = cn.Entries.Count,
-            global_files = global?.Entries.Count,
-            common_static_files = global?.Entries.Count(e => c.Game.CanShare(e) && Preferred(e, catalog, c.Game) != null) ?? 0,
-            download_source = "cn",
-            synchronized = metadata.Values.Select(m => m.Version).Distinct().Count() == 1,
-            clients = metadata.Select(x => new { region = x.Key, version = x.Value.Version, files = x.Value.Entries.Count, sdk_version = x.Value.Sdk?.Version })
-        };
     }
     async Task<Dictionary<string, Manifest>> ReadManifests()
     {
@@ -733,15 +709,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
         progress.Report($"下载缓存清理完成：{removed} 个，{size / 1048576.0:F1} MiB。", true);
         return size;
-    }
-    public object CheckEnvironment()
-    {
-        c.Validate();
-        using var guard = Lock(c);
-        Settings.EnsureCurrent(c);
-        IdleCheck();
-        Preflight.Check(c, ct, message => progress.Report(message));
-        return new { ready = true, game_id = c.GameId };
     }
     public void Dispose() => official.Dispose();
 }

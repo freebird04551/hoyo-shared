@@ -3,7 +3,7 @@ using ZstdSharp;
 
 namespace HoYoShared.Core;
 
-public sealed record TransferProgress(string Host, long Bytes, long? Total, int Attempt, bool Retry = false);
+public sealed record TransferProgress(long Bytes, long? Total, int Attempt, bool Retry = false);
 
 public class Official : IDisposable
 {
@@ -35,7 +35,7 @@ public class Official : IDisposable
                 for (int redirect = 0; redirect < 6; redirect++)
                 {
                     ValidateUrl(uri);
-                    Progress?.Invoke(new(uri.Host, 0, null, attempt + 1));
+                    Progress?.Invoke(new(0, null, attempt + 1));
                     using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
                     if ((int)response.StatusCode is >= 300 and < 400)
                     {
@@ -59,7 +59,7 @@ public class Official : IDisposable
                         if (output.Length + n > limit)
                             throw new InvalidDataException("响应超出大小限制。");
                         await output.WriteAsync(buffer.AsMemory(0, n), ct);
-                        Progress?.Invoke(new(uri.Host, output.Length, response.Content.Headers.ContentLength, attempt + 1));
+                        Progress?.Invoke(new(output.Length, response.Content.Headers.ContentLength, attempt + 1));
                     }
                     return output.ToArray();
                 }
@@ -67,7 +67,7 @@ public class Official : IDisposable
             }
             catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && (e is HttpRequestException or TaskCanceledException or TimeoutException))
             {
-                Progress?.Invoke(new(new Uri(url).Host, 0, null, attempt + 2, true));
+                Progress?.Invoke(new(0, null, attempt + 2, true));
                 await Task.Delay(RetryDelay(attempt), ct);
             }
         }
@@ -187,7 +187,6 @@ public class Official : IDisposable
         return new()
         {
             Version = version,
-            Build = build.GetProperty("build_id").ToString(),
             Entries = entries,
             FullOnlyCategories = branch.GetProperty("categories").EnumerateArray().Where(x => !x.GetProperty("scenarios").EnumerateArray().Any(s => s.GetString() == "CATEGORY_SCENARIO_BASE")).Select(x => x.GetProperty("matching_field").GetString()!).ToList(),
             Sdk = sdk

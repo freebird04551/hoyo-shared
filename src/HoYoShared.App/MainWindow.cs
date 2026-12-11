@@ -11,7 +11,7 @@ namespace HoYoShared.App;
 public sealed class MainWindow : Window
 {
     internal const int LogLineLimit = 80, LogCharacterLimit = 16000;
-    readonly TextBox work = new(), log = new(); readonly TextBlock status = new(), sources = new();
+    readonly TextBox work = new(), log = new(); readonly TextBlock status = new(), versions = new();
     readonly Queue<string> logLines = [];
     readonly Dictionary<string, (string[] Lines, int Characters)> pageLogs = [];
     int logCharacters;
@@ -83,14 +83,14 @@ public sealed class MainWindow : Window
         setupFields.Children.Add(setup);
         setup.Children.Add(Button("重新识别", () => Detect(true)));
         setup.Children.Add(Button("保存目录", Use));
-        sources.TextWrapping = TextWrapping.Wrap;
-        sources.Foreground = Brush("#526176");
-        sources.FontSize = 11;
-        sources.Margin = new Thickness(0, 4, 0, 0);
-        setupFields.Children.Add(sources);
+        versions.TextWrapping = TextWrapping.Wrap;
+        versions.Foreground = Brush("#526176");
+        versions.FontSize = 11;
+        versions.Margin = new Thickness(0, 4, 0, 0);
+        setupFields.Children.Add(versions);
         var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 6) };
         body.Children.Add(actions);
-        update = Button("检查并更新两服", () => Operate("update"), true);
+        update = Button("检查并更新", () => Operate("update"), true);
         actions.Children.Add(update);
         actions.Children.Add(Button("本地检查", () => Operate("check")));
         actions.Children.Add(Button("完整校验", () => Operate("verify")));
@@ -121,7 +121,7 @@ public sealed class MainWindow : Window
                 previous.Content = null;
             page.Content = scroll;
             game = selected;
-            sources.Text = work.Text = "";
+            versions.Text = work.Text = "";
             logLines.Clear();
             logCharacters = 0;
             if (pageLogs.TryGetValue(game.Id, out var history))
@@ -206,7 +206,7 @@ public sealed class MainWindow : Window
     {
         DiscoveryResult? found = null;
         Settings? saved = null;
-        string versions = "";
+        string versionText = "";
         await RunTask("正在查找游戏…", async (_, token) =>
         {
             await Task.Run(() =>
@@ -223,7 +223,7 @@ public sealed class MainWindow : Window
                     string version = Paths.Version(directory);
                     labels.Add(client.Name + " " + (version.Length == 0 ? "未安装完成" : version));
                 }
-                versions = string.Join(" · ", labels);
+                versionText = string.Join(" · ", labels);
             }, token);
         }, () =>
         {
@@ -235,7 +235,7 @@ public sealed class MainWindow : Window
                     : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
             work.Text = detected.WorkRoot;
             locations.IsExpanded = true;
-            sources.Text = versions;
+            versions.Text = versionText;
             if (detected.Notes.Count > 0)
                 Append(string.Join(Environment.NewLine, detected.Notes));
             if (config == null) Append("请选择游戏目录并保存。");
@@ -387,8 +387,7 @@ public sealed class MainWindow : Window
         foreach (var control in controls)
             control.IsEnabled = !busy;
         cancel.IsEnabled = cancellation != null;
-        update.Content = config?.ClientsInOrder.Count == 0 ? "请先设置游戏目录" : "检查并更新" + (config?.ScopeName ?? "已选区服");
-        update.IsEnabled = !busy && (config == null || config.ClientsInOrder.Count > 0);
+        update.Content = "检查并更新" + (config?.ScopeName ?? "已选区服");
         work.IsEnabled = !busy;
         foreach (var page in games.Items.OfType<TabItem>())
             page.IsEnabled = !busy || ReferenceEquals(page, games.SelectedItem);
