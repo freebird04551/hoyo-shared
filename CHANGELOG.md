@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.5
+
+- Keep software update check results in the footer and tooltip without adding them to game task records.
+- Move tab spacing inside the template so rounded backgrounds and selection indicators render without clipping.
+
 ## 0.9.4
 
 - Keep the directory heading and chevron warm gold regardless of keyboard focus.

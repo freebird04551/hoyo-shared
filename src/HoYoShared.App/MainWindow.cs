@@ -377,13 +377,13 @@ public sealed class MainWindow : Window
                 ? $"发现新版 {latest}（当前 {SoftwareUpdates.CurrentVersion}），请前往 GitHub 下载替换。"
                 : $"当前版本 {SoftwareUpdates.CurrentVersion}，暂无软件更新。";
             softwareUpdate.ToolTip = message;
-            if (!busy && (!automatic || available)) { status.Text = message; Append(message); }
+            if (!busy && (!automatic || available)) status.Text = message;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception error)
         {
             softwareUpdate.ToolTip = "软件更新检查失败：" + UserMessages.Error(error);
-            if (!automatic && !busy && !closeRequested) { status.Text = "软件更新检查失败"; Append(UserMessages.Error(error)); }
+            if (!automatic && !busy && !closeRequested) status.Text = "软件更新检查失败";
         }
         finally
         {

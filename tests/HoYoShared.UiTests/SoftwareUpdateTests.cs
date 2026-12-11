@@ -94,6 +94,7 @@ internal static class SoftwareUpdateTests
             await Until(() => Button(window, "前往 GitHub").Visibility == Visibility.Visible);
             Assert("Automatic results never overwrite active game-maintenance progress or open a browser", !Status(window).Contains("发现新版") && Button(window, "取消任务").IsEnabled && opened == 0);
             maintenance.SetResult(); await running;
+            string taskHistory = Find<TextBox>(window).Single(x => x.IsReadOnly).Text;
             Button(window, "前往 GitHub").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Assert("The release page opens only after the user clicks its button", opened == 1);
             check = _ => Task.FromResult(SoftwareUpdates.CurrentVersion);
@@ -101,11 +102,15 @@ internal static class SoftwareUpdateTests
             Assert("Manual checks report the installed version and hide the download link when current", Status(window).Contains(SoftwareUpdates.CurrentVersion.ToString()) && Status(window).Contains("暂无软件更新") && Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
             check = _ => Task.FromResult(new Version(0, 0, 0)); await window.CheckSoftwareUpdates();
             Assert("A locally newer build is never offered a downgrade", Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
+            check = _ => Task.FromResult(new Version(SoftwareUpdates.CurrentVersion.Major + 1, 0, 0));
+            await window.CheckSoftwareUpdates();
+            Assert("Available updates remain visible in the footer and release link", Status(window).Contains("发现新版") && Button(window, "前往 GitHub").Visibility == Visibility.Visible);
             check = _ => Task.FromException<Version>(new HttpRequestException("fixture network failure"));
             await window.CheckSoftwareUpdates();
             Assert("A manual check failure is explicit and releases the check button", Status(window) == "软件更新检查失败" && Button(window, "检查软件更新").IsEnabled);
             check = _ => Task.FromException<Version>(new TaskCanceledException("fixture HTTP timeout")); await window.CheckSoftwareUpdates();
             Assert("Software network timeouts are not reported as user cancellation or success", Status(window) == "软件更新检查失败");
+            Assert("Software update successes and failures preserve game task history", Find<TextBox>(window).Single(x => x.IsReadOnly).Text == taskHistory);
             Assert("Software checks do not write game configuration", File.ReadAllText(Path.Combine(settings.DataDir, "settings.json")) == originalConfig);
             window.Close();
             calls = 0;

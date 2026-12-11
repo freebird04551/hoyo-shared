@@ -108,14 +108,14 @@
     <Style TargetType="TabItem">
         <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
         <Setter Property="Padding" Value="9,8" />
-        <Setter Property="Margin" Value="0,0,3,0" />
+        <Setter Property="Margin" Value="0" />
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabItem">
-                    <Border x:Name="Chrome" CornerRadius="8" Background="Transparent">
+                    <Border x:Name="Chrome" CornerRadius="8" Background="Transparent" Margin="0,0,3,0">
                         <Grid>
                             <ContentPresenter ContentSource="Header" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
                             <Border x:Name="Mark" Height="2" Background="{StaticResource Accent}" VerticalAlignment="Bottom" Margin="10,0,10,0" CornerRadius="1" Visibility="Collapsed" />

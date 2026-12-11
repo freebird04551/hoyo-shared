@@ -158,6 +158,14 @@ public static class Program
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
             AssertActionRow(window);
+            var tabs = Descendants<TabControl>(window).Single().Items.OfType<TabItem>().ToArray();
+            Assert("Every tab paints its complete rounded background inside its layout bounds", tabs.All(tab =>
+            {
+                var chrome = (Border)tab.Template.FindName("Chrome", tab);
+                var bounds = chrome.TransformToAncestor(tab).TransformBounds(new Rect(chrome.RenderSize));
+                var clip = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(tab);
+                return bounds.Right <= tab.ActualWidth + 1 && (clip == null || clip.Bounds.Contains(bounds));
+            }));
             double normalHeight = window.Height, normalActualHeight = window.ActualHeight, normalLogHeight = taskLog.ActualHeight;
             window.Height = Math.Min(normalHeight + 180, SystemParameters.WorkArea.Height - 32);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
