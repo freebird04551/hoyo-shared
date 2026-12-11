@@ -71,7 +71,7 @@ public sealed record Settings
         if (Clients.Any(x => x == null || string.IsNullOrWhiteSpace(x.Id) || string.IsNullOrWhiteSpace(x.Directory)))
             throw new IOException("客户端配置不完整，请检查区服和目录。");
         var clients = ClientsInOrder;
-        if (clients.Count == 0 || clients.Select(x => x.Info.Id).Distinct().Count() != clients.Count)
+        if (clients.Select(x => x.Info.Id).Distinct().Count() != clients.Count)
             throw new IOException("请至少填写一个区服的游戏目录，同一区服不能重复配置。");
         string[] leaves = [.. clients.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
         foreach (string p in leaves)
@@ -229,11 +229,11 @@ public sealed class Hashes : IDisposable
     readonly Action<Entry, long>? progress;
     readonly Stopwatch checkpoint = Stopwatch.StartNew();
     int unsaved;
-    public Hashes(string data, string cacheName = "hashes.json", CancellationToken token = default, Action<Entry, long>? progress = null)
+    public Hashes(string data, CancellationToken token = default, Action<Entry, long>? progress = null)
     {
         this.token = token;
         this.progress = progress;
-        path = Path.Combine(data, cacheName);
+        path = Path.Combine(data, "hashes.json");
         values = Json.Read<Dictionary<string, string>>(path) ?? [];
     }
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));

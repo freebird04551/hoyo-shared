@@ -26,10 +26,9 @@ public sealed class WorkspaceLayout(Settings settings)
     }
     public string TransactionFile => Path.Combine(settings.DataDir, "transaction.json");
     public string StateFile => Path.Combine(settings.DataDir, "state.json");
-    public string HashCacheName => "hashes.json";
-    public string StageMarker => ".hoyo-shared-stage.json";
-    public string MarkerTool => "HoYoShared";
-    public string PoolMarker => ".hoyo-pool.json";
+    public const string StageMarker = ".hoyo-shared-stage.json";
+    public const string MarkerTool = "HoYoShared";
+    public const string PoolMarker = ".hoyo-pool.json";
     public string Manifest(string client) => Path.Combine(settings.DataDir, "manifests", "installed-" + client + "-manifest.json");
     public string Stage(string client)
     {

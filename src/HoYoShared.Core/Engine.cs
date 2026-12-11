@@ -17,7 +17,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
     string TransactionFile => layout.TransactionFile;
     string MetaPath(string region) => layout.Manifest(region);
-    string ClientRoot(string region) => c.ClientDirectory(region);
     string StagePath(string region) => layout.Stage(region);
     void Log(string s)
     {
@@ -38,10 +37,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     static void EnsureIdle(GameDefinition game)
     {
         var names = game.Clients.Select(x => Path.GetFileNameWithoutExtension(x.Executable)).Concat(["launcher", "HYP"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        EnsureProcessesIdle(names, "请先退出各服游戏和官方启动器（包括托盘）：");
-    }
-    static void EnsureProcessesIdle(IEnumerable<string> names, string message)
-    {
         List<string> active = [];
         foreach (var p in Process.GetProcesses())
         {
@@ -56,9 +51,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
         }
         if (active.Count > 0)
-            throw new IOException(message + string.Join("、", active.Distinct()));
+            throw new IOException("请先退出各服游戏和官方启动器（包括托盘）：" + string.Join("、", active.Distinct()));
     }
-    public static Entry? Preferred(Entry e, IReadOnlyDictionary<string, Entry> cn, GameDefinition? game = null) => cn.TryGetValue((game ?? GameCatalog.Get("genshin")).Normalize(e.Name), out var other) && e.Size == other.Size && e.Md5 == other.Md5 ? other : null;
+    public static Entry? Preferred(Entry e, IReadOnlyDictionary<string, Entry> cn, GameDefinition game) => cn.TryGetValue(game.Normalize(e.Name), out var other) && e.Size == other.Size && e.Md5 == other.Md5 ? other : null;
     public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn)
     {
         var providers = new Dictionary<(string, int), (Entry, Chunk)>();
@@ -174,7 +169,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     void Pool()
     {
-        string marker = Paths.Safe(c.SharedDir, layout.PoolMarker);
+        string marker = Paths.Safe(c.SharedDir, WorkspaceLayout.PoolMarker);
         if (File.Exists(marker))
         {
             if (Json.Read<PoolMarker>(marker) is not { Tool: "HoYoSharedPool", Schema: 1 } owned || owned.GameId != c.GameId)
@@ -241,7 +236,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     void Preserve(string root, string stage, Manifest? old, Manifest latest)
     {
         var tracked = (old?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        tracked.UnionWith(["config.ini", ".hoyo-shared-stage.json"]);
+        tracked.UnionWith(["config.ini", WorkspaceLayout.StageMarker]);
         progress.Report("扫描需要保留的运行文件：" + root, true);
         foreach (string file in Paths.Files(root, ct, path => progress.Report("扫描运行文件：" + path)))
         {
@@ -262,14 +257,14 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             if (new[] { x.Root, x.Stage, x.Backup }.Any(p => string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p)))
                 throw new IOException("更新记录中的路径无效，已保留现有文件。");
-            if (!Paths.Equal(x.Root, ClientRoot(x.Region)) || !Paths.Equal(x.Stage, StagePath(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
+            if (!Paths.Equal(x.Root, c.ClientDirectory(x.Region)) || !Paths.Equal(x.Stage, StagePath(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
                 throw new IOException("更新记录中的目录与当前设置不一致，请确认资源目录。");
             foreach (var p in new[] { x.Root, x.Stage, x.Backup })
                 if (!Paths.Equal(p, Paths.Canonical(p)))
                     throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");
         }
     }
-    bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, layout.StageMarker)) is { } m && m.Tool == layout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
+    bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, WorkspaceLayout.StageMarker)) is { } m && m.Tool == WorkspaceLayout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
     public void Recover()
     {
         var t = Json.Read<Transaction>(TransactionFile);
@@ -346,7 +341,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             ct.ThrowIfCancellationRequested();
         }
         Directory.CreateDirectory(item.Stage);
-        Json.Write(Path.Combine(item.Stage, layout.StageMarker), new StageMarker(layout.MarkerTool, t.Id, item.Region, c.GameId));
+        Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, t.Id, item.Region, c.GameId));
         var peers = metadata.Where(x => x.Key != item.Region).OrderBy(x => x.Key == "cn" ? 0 : 1)
             .Select(x => (Region: x.Key, Files: x.Value.Files.ToDictionary(e => c.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase))).ToArray();
         var sdkNames = (latest.Sdk?.Files ?? []).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -414,8 +409,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         c.Validate();
         using var guard = Lock(c);
         Settings.EnsureCurrent(c);
-        if (c.ClientsInOrder.Count == 0)
-            throw new IOException("请先配置至少一个客户端目录。");
         IdleCheck();
         Recover();
         official.Progress = progress.Transfer;
@@ -426,7 +419,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             metadata[id] = await sdkCache.Resolve(metadata[id], Log, ct);
         string version = metadata.Values.Select(x => x.Version).Distinct().Count() == 1 ? metadata["cn"].Version : "mixed";
         var verification = new VerificationProgress(Log);
-        using var hashes = new Hashes(c.DataDir, layout.HashCacheName, ct, verification.Read);
+        using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         Pool();
         bool Valid(ClientInstall client)
         {
@@ -623,7 +616,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         using var guard = Lock(c);
         Settings.EnsureCurrent(c);
         var verification = new VerificationProgress(Log);
-        using var hashes = new Hashes(c.DataDir, layout.HashCacheName, ct, verification.Read);
+        using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         List<object> results = [];
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
         {

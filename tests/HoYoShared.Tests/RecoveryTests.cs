@@ -26,7 +26,7 @@ internal static class RecoveryTests
                 File.WriteAllText(original, item.Region);
                 identities.Add(item.Region, Native.Stat(original).Id);
                 Directory.CreateDirectory(item.Stage);
-                Json.Write(Path.Combine(item.Stage, layout.StageMarker), new StageMarker(layout.MarkerTool, id, item.Region, gameId));
+                Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, id, item.Region, gameId));
                 Directory.Move(item.Root, item.Backup);
                 Directory.Move(item.Stage, item.Root);
             }
@@ -63,12 +63,12 @@ internal static class RecoveryTests
             }
             Json.Write(layout.TransactionFile, transaction with { Phase = "committed" });
             var foreign = items[^1];
-            Json.Write(Path.Combine(foreign.Root, layout.StageMarker), new StageMarker(layout.MarkerTool, id, foreign.Region, "foreign-game"));
+            Json.Write(Path.Combine(foreign.Root, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, id, foreign.Region, "foreign-game"));
             Test(gameId + " checks all client ownership markers before deleting any backup", () =>
             {
                 Assert(Rejected(engine.Recover) && items.All(x => Directory.Exists(x.Backup)) && File.Exists(layout.TransactionFile));
             });
-            Json.Write(Path.Combine(foreign.Root, layout.StageMarker), new StageMarker(layout.MarkerTool, id, foreign.Region, gameId));
+            Json.Write(Path.Combine(foreign.Root, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, id, foreign.Region, gameId));
             Test(gameId + " clears only its committed backups after ownership is confirmed", () =>
             {
                 engine.Recover();

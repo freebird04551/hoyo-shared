@@ -49,12 +49,12 @@ internal static class ProcessingTests
             });
 
         var networkEvents = new List<TransferProgress>();
-        using (var network = new Official(null, new Handler(_ => new MemoryStream(content))) { Progress = networkEvents.Add })
+        using (var network = new Official(GameCatalog.Get("genshin"), new Handler(_ => new MemoryStream(content))) { Progress = networkEvents.Add })
             Test("Official downloads report received bytes without a live network", () => network.Get("https://fixture.mihoyo.com/a", content.Length, default).GetAwaiter().GetResult().SequenceEqual(content)
                 && networkEvents.Any(x => x.Bytes > 0 && x.Bytes < content.Length) && networkEvents[^1].Bytes == content.Length);
         var stalled = new Handler(_ => new StalledStream());
         int retries = 0;
-        using (var network = new Official(null, stalled) { ReadTimeout = TimeSpan.FromMilliseconds(25), RetryDelay = _ => TimeSpan.Zero, Progress = x => { if (x.Retry) retries++; } })
+        using (var network = new Official(GameCatalog.Get("genshin"), stalled) { ReadTimeout = TimeSpan.FromMilliseconds(25), RetryDelay = _ => TimeSpan.Zero, Progress = x => { if (x.Retry) retries++; } })
         {
             bool timedOut = false;
             try { network.Get("https://fixture.mihoyo.com/stalled", 1024, default).GetAwaiter().GetResult(); }
@@ -65,7 +65,7 @@ internal static class ProcessingTests
         {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var handler = new Handler(_ => new StalledStream(entered));
-            using var network = new Official(null, handler);
+            using var network = new Official(GameCatalog.Get("genshin"), handler);
             var pending = network.Get("https://fixture.mihoyo.com/cancel", 1024, cancellation.Token);
             entered.Task.GetAwaiter().GetResult(); cancellation.Cancel();
             Test("Cancelling a pending response body exits without retrying", () => Cancelled(() => pending.GetAwaiter().GetResult()) && handler.Calls == 1);
@@ -130,7 +130,7 @@ internal static class ProcessingTests
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
-    sealed class Source(Settings settings, byte[] data, Func<ClientInfo, Manifest> manifest) : Official
+    sealed class Source(Settings settings, byte[] data, Func<ClientInfo, Manifest> manifest) : Official(settings.Game)
     {
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifest(settings.Game.Client(region)));
         public override Task<byte[]> Get(string url, int limit, CancellationToken token) { token.ThrowIfCancellationRequested(); return Task.FromResult(data); }

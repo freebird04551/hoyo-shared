@@ -13,11 +13,11 @@ public class Official : IDisposable
     public Action<TransferProgress>? Progress { get; set; }
     internal TimeSpan ReadTimeout { get; init; } = TimeSpan.FromSeconds(60);
     internal Func<int, TimeSpan> RetryDelay { get; init; } = attempt => TimeSpan.FromSeconds(attempt + 1);
-    public Official(GameDefinition? game = null) : this(game, new HttpClientHandler { AllowAutoRedirect = false }) { }
-    internal Official(GameDefinition? game, HttpMessageHandler handler)
+    public Official(GameDefinition game) : this(game, new HttpClientHandler { AllowAutoRedirect = false }) { }
+    internal Official(GameDefinition game, HttpMessageHandler handler)
     {
         http = new(handler) { Timeout = TimeSpan.FromSeconds(60) };
-        this.game = game ?? GameCatalog.Get("genshin");
+        this.game = game;
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"HoYoShared/{typeof(Official).Assembly.GetName().Version!.ToString(3)}");
     }
     public static void ValidateUrl(Uri uri)

@@ -206,7 +206,7 @@ public static class Program
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
             Assert("Expanding settings restores space for actions and the complete log", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
-            if (Environment.GetEnvironmentVariable("GENSHIN_SHARED_PREVIEW") is { Length: > 0 } preview)
+            if (Environment.GetEnvironmentVariable("HOYO_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
                 Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "";
                 window.UpdateLayout();

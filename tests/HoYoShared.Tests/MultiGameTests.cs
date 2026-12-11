@@ -116,7 +116,7 @@ internal static class MultiGameTests
             var checkedClients = JsonSerializer.SerializeToElement(engine.Check(), Json.Options).GetProperty("clients");
             Test(game.Id + " verifies both installed client manifests", () => checkedClients.GetArrayLength() == 2 && checkedClients.EnumerateArray().All(x => x.GetProperty("failed_files").GetArrayLength() == 0));
             Test(game.Id + " rejects foreign-game static paths", () => !game.CanShare(cnManifest.Entries[0] with { Name = (game.Id == "genshin" ? "StarRail_Data" : "YuanShen_Data") + "/StreamingAssets/common.unity3d" }));
-            Test(game.Id + " maintains isolated transaction ownership", () => !File.Exists(new WorkspaceLayout(settings).TransactionFile) && Json.Read<PoolMarker>(Path.Combine(settings.SharedDir, new WorkspaceLayout(settings).PoolMarker))?.GameId == game.Id);
+            Test(game.Id + " maintains isolated transaction ownership", () => !File.Exists(new WorkspaceLayout(settings).TransactionFile) && Json.Read<PoolMarker>(Path.Combine(settings.SharedDir, WorkspaceLayout.PoolMarker))?.GameId == game.Id);
             if (game.Id == "starrail")
             {
                 var layout = new WorkspaceLayout(settings);
@@ -126,7 +126,7 @@ internal static class MultiGameTests
                 foreach (var item in items)
                 {
                     Directory.CreateDirectory(item.Stage);
-                    Json.Write(Path.Combine(item.Stage, layout.StageMarker), new StageMarker(layout.MarkerTool, transaction, item.Region, game.Id));
+                    Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, transaction, item.Region, game.Id));
                 }
                 Directory.Move(items[0].Root, items[0].Backup);
                 Directory.Move(items[0].Stage, items[0].Root);

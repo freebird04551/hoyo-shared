@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0-preview.2
+
+- Remove implicit Genshin defaults from download and resource-matching helpers; every call now identifies its game explicitly.
+- Remove the configurable hash-cache name and redundant per-workspace marker getters, keeping the current metadata filenames unchanged.
+- Inline obsolete single-use wrappers, remove repeated empty-client checks already covered by settings validation, and rename the test-only screenshot environment variable to HOYO_SHARED_PREVIEW.
+
 ## 0.7.0-preview.1
 
 - Require one configuration schema for all games: explicit game ID, client list and layout version 3; reject unknown and incomplete settings instead of importing legacy fields.

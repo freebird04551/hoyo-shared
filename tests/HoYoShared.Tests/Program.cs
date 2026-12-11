@@ -58,8 +58,8 @@ try
         Chunks = [chunk with { Id = "cn-id" }]
     };
     var catalog = new Dictionary<string, Entry> { { genshin.Normalize(national.Name), national } };
-    Test("CN whole file uses actual CN chunk boundaries", () => Assert(Engine.Preferred(entry, catalog)!.Chunks[0].Id == "cn-id"));
-    Test("Different file hash cannot reuse whole file", () => Assert(Engine.Preferred(entry with { Md5 = new string('0', 32) }, catalog) == null));
+    Test("CN whole file uses actual CN chunk boundaries", () => Assert(Engine.Preferred(entry, catalog, genshin)!.Chunks[0].Id == "cn-id"));
+    Test("Different file hash cannot reuse whole file", () => Assert(Engine.Preferred(entry with { Md5 = new string('0', 32) }, catalog, genshin) == null));
     Test("CN chunk provider identity", () => Assert(Engine.Providers(new() { Entries = [national] })[(md5, bytes.Length)].Item2.Id == "cn-id"));
     using (var compressor = new Compressor())
     {
@@ -301,7 +301,7 @@ try
 }
 finally { if (Directory.Exists(root) && Path.GetFileName(root).StartsWith("HoYoSharedTests-")) Paths.DeleteTree(root, Path.GetTempPath()); }
 
-sealed class FixtureOfficial(Manifest cn, Manifest global, Dictionary<string, byte[]> data, Manifest? bili = null) : Official
+sealed class FixtureOfficial(Manifest cn, Manifest global, Dictionary<string, byte[]> data, Manifest? bili = null) : Official(GameCatalog.Get("genshin"))
 {
     public List<string> Requests { get; } = [];
     public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(region switch { "cn" => cn, "global" => global, "bili" => bili ?? throw new InvalidOperationException("Missing Bili fixture"), _ => throw new ArgumentException() });

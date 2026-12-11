@@ -42,7 +42,7 @@ internal static class VerificationTests
         didCancel = false;
         try
         {
-            using var hashes = new Hashes(data, "hashes.json", cancellation.Token, (e, bytes) => { if (e.Name == entry.Name && bytes > 0) cancellation.Cancel(); });
+            using var hashes = new Hashes(data, cancellation.Token, (e, bytes) => { if (e.Name == entry.Name && bytes > 0) cancellation.Cancel(); });
             if (!hashes.Matches(smallFile, small)) throw new Exception("Small fixture mismatch");
             hashes.Matches(file, entry);
         }
@@ -50,12 +50,12 @@ internal static class VerificationTests
         var cache = Json.Read<Dictionary<string, string>>(Path.Combine(data, "hashes.json"))!;
         Test("Cancellation saves completed files but never caches a partially read file", () => didCancel && cache.ContainsKey(Native.Stat(smallFile).Fingerprint) && !cache.ContainsKey(Native.Stat(file).Fingerprint));
         int reads = 0;
-        using (var resumed = new Hashes(data, "hashes.json", progress: (_, _) => reads++))
+        using (var resumed = new Hashes(data, progress: (_, _) => reads++))
         {
             Test("A resumed check reuses completed-file cache without reading its bytes again", () => resumed.Matches(smallFile, small) && reads == 0);
             Test("The interrupted file is fully verified on resume", () => resumed.Matches(file, entry) && reads > 1);
         }
-        using (var checkpoint = new Hashes(Path.Combine(root, "Checkpoint"), "hashes.json"))
+        using (var checkpoint = new Hashes(Path.Combine(root, "Checkpoint")))
         {
             for (int i = 0; i < 64; i++)
             {
@@ -76,7 +76,7 @@ internal static class VerificationTests
         reporter.End();
         Test("A scan reports its file total immediately and complete capacity at the end", () => progress.First().Contains("0/2 文件") && progress.Last().Contains("2/2 文件") && progress.Last().Contains("100.0%"));
         File.WriteAllBytes(file, new byte[content.Length]);
-        using (var changed = new Hashes(data, "hashes.json"))
+        using (var changed = new Hashes(data))
             Test("A changed file cannot reuse the earlier successful hash result", () => !changed.Matches(file, entry));
         return passed;
     }

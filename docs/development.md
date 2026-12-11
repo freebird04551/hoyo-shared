@@ -13,4 +13,4 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 程序结构见 [架构说明](architecture.md)。界面显示用户摘要，命令行保留详细 JSON；错误堆栈保存在资源目录 Data/logs/hoyo-last-error.log，不在用户界面展示。
 
-测试项目可通过 GENSHIN_SHARED_PREVIEW 环境变量保存界面截图；生产程序不包含截图演示入口。
+测试项目可通过 HOYO_SHARED_PREVIEW 环境变量保存界面截图；生产程序不包含截图演示入口。
