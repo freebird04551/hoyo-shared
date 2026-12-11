@@ -59,7 +59,7 @@ internal static class LibraryTests
 
         Json.Write(file, original with { Workspaces = [deleted] });
         var settings = Settings.Create(existing, "starrail", [new("cn", Path.Combine(root, "Client"))]);
-        Library.Remember(settings, file);
+        Library.Save(settings, file);
         loaded = Json.Read<GameLibrary>(file)!;
         Test("Saving directories also prunes deleted records without recursively taking the lock", () => loaded.Workspaces.SequenceEqual([live]) && loaded.SelectedGame == "starrail");
         return passed;

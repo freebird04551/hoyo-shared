@@ -103,13 +103,22 @@ public static class Library
         }
     }
 
-    public static void Remember(Settings settings) => Remember(settings, FilePath);
-    internal static void Remember(Settings settings, string file)
+    public static void Save(Settings settings) => Save(settings, FilePath);
+    internal static void Save(Settings settings, string file)
     {
         using var guard = Lock(file);
         var library = RemoveMissing(Read(file));
         ValidateOwnership(settings, library.Workspaces);
         var entries = library.Workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)).Append(new WorkspaceReference(settings.GameId, settings.Root)).ToList();
-        Json.Write(file, library with { SelectedGame = settings.GameId, Workspaces = entries });
+        Json.Write(file, library with { SelectedGame = settings.GameId, Workspaces = entries }, durable: true);
+        try { Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings, durable: true); }
+        catch (Exception saveError)
+        {
+            // Index first: a crash can leave a missing configuration, never an
+            // unregistered valid configuration that bypasses ownership checks.
+            try { Json.Write(file, library, durable: true); }
+            catch (Exception rollbackError) { throw new IOException("目录配置未能保存，目录记录回写失败。请重新识别后重试。", new AggregateException(saveError, rollbackError)); }
+            throw;
+        }
     }
 }

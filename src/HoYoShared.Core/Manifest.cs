@@ -37,6 +37,7 @@ public sealed record Manifest
     public List<string> ExcludedFiles { get; init; } = [];
     public List<string> ExcludedCategories { get; init; } = [];
     public List<string> FullOnlyCategories { get; init; } = [];
+    public List<string> CachedManifests { get; init; } = [];
     public ChannelSdk? Sdk { get; init; }
     [JsonIgnore]
     public IEnumerable<Entry> Files

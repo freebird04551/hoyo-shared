@@ -241,10 +241,10 @@ public static class Discovery
         }).ToList();
         Settings settings;
         string file = Path.Combine(work, "Data", "settings.json");
-        using var guard = File.Exists(file) ? Engine.Lock(Settings.Load(work)) : null;
-        if (File.Exists(file))
+        var original = File.Exists(file) ? Settings.Load(work) : null;
+        if (original != null)
         {
-            var existing = Settings.Load(work);
+            var existing = original;
             if (existing.GameId != game.Id)
                 throw new IOException("此资源目录属于另一款游戏。");
             bool changed = !existing.ClientsInOrder.Select(x => (x.Info.Id, x.Directory)).OrderBy(x => x.Id)
@@ -277,10 +277,11 @@ public static class Discovery
             foreach (string directory in management)
                 if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
                     throw new IOException("所选资源目录已包含其他文件，请选择空文件夹或此前使用的资源目录。");
-        foreach (string directory in management)
-            Directory.CreateDirectory(directory);
-        Json.Write(file, settings);
-        Library.Remember(settings);
+        using var guard = Engine.Lock(settings);
+        if (original == null ? File.Exists(file) : !File.Exists(file))
+            throw new IOException("目录配置已变化，请重新识别后重试。");
+        if (original != null) Settings.EnsureCurrent(original);
+        Library.Save(settings);
         return settings;
     }
 }

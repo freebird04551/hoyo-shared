@@ -130,7 +130,7 @@ public class Official : IDisposable
             if (!Hashes.IsDigest(checksum))
                 throw new InvalidDataException("清单校验字段无效。");
             string file = Paths.Safe(cache, $"manifest-{region}-{category}-{checksum}.json");
-            var parsed = Json.Read<List<Entry>>(file);
+            var parsed = Json.ReadCache<List<Entry>>(file);
             if (parsed is null)
             {
                 var down = item.GetProperty("manifest_download").Deserialize<Download>(Json.Options)!;
@@ -188,6 +188,7 @@ public class Official : IDisposable
         {
             Version = version,
             Entries = entries,
+            CachedManifests = manifests.Select(item => $"manifest-{region}-{item.GetProperty("matching_field").GetString()}-{item.GetProperty("manifest").GetProperty("checksum").GetString()!.ToLowerInvariant()}.json").ToList(),
             FullOnlyCategories = branch.GetProperty("categories").EnumerateArray().Where(x => !x.GetProperty("scenarios").EnumerateArray().Any(s => s.GetString() == "CATEGORY_SCENARIO_BASE")).Select(x => x.GetProperty("matching_field").GetString()!).ToList(),
             Sdk = sdk
         };

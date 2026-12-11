@@ -19,20 +19,22 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
         if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > 256 * 1024 * 1024)
             throw new InvalidDataException("登录组件的下载信息无效。");
         string directory = Paths.Safe(Root, sdk.Md5);
-        var saved = Json.Read<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"));
+        var saved = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"));
         bool owned = saved != null && saved.Tool == "HoYoSharedSdk" && saved.GameId == game.Id;
-        if (owned && saved!.Package.Md5 == sdk.Md5 && saved.Package.Version == sdk.Version && saved.Package.Files.Count > 0)
+        if (owned && saved!.Package is { Files: { Count: > 0 } } package && package.Md5 == sdk.Md5 && package.Version == sdk.Version)
         {
             bool valid = true;
-            foreach (var file in saved.Package.Files)
+            foreach (var file in package.Files)
             {
                 token.ThrowIfCancellationRequested();
+                if (file == null || string.IsNullOrWhiteSpace(file.Name) || file.Md5 == null || !Hashes.IsDigest(file.Md5))
+                { valid = false; break; }
                 string path = FilePath(sdk, file);
                 if (!File.Exists(path) || new FileInfo(path).Length != file.Size || Hashes.Digest(path, token, read => progress.Bytes("校验登录组件 " + file.Name, read, file.Size)) != file.Md5)
                 { valid = false; break; }
             }
             if (valid)
-                return manifest with { Sdk = sdk with { Files = saved.Package.Files } };
+                return manifest with { Sdk = sdk with { Files = package.Files } };
         }
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any() && !owned)
             throw new IOException("登录组件缓存中有无法识别的文件，已停止操作以保护现有文件。");

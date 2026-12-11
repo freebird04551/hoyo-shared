@@ -14,24 +14,27 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly Settings c = settings; readonly Action<string> emit = report; readonly CancellationToken ct = token; readonly Official official = source ?? new(settings.Game);
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
+    readonly Stopwatch idleTimer = Stopwatch.StartNew();
+    bool updating;
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
     internal Action<string> TransactionBoundary { get; init; } = _ => { };
+    internal Func<long> AvailableSpace { get; init; } = () => new DriveInfo(Native.VolumeRoot(settings.CacheDir)).AvailableFreeSpace;
+    internal Action<long> SpaceEstimate { get; init; } = _ => { };
     void Log(string s)
     {
-        ct.ThrowIfCancellationRequested();
+        BeforeWrite();
         emit(s);
     }
-    public static FileStream Lock(Settings c)
+    void BeforeWrite(bool force = false)
     {
-        Directory.CreateDirectory(c.DataDir);
-        var f = new FileStream(Path.Combine(c.DataDir, "manager.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-        try
+        ct.ThrowIfCancellationRequested();
+        if (updating && (force || idleTimer.Elapsed >= TimeSpan.FromSeconds(1)))
         {
-            f.Lock(0, 1);
-            return f;
+            IdleCheck();
+            idleTimer.Restart();
         }
-        catch { f.Dispose(); throw new IOException("另一个窗口正在处理此游戏，请等待完成后重试。"); }
     }
+    public static IDisposable Lock(Settings c) => WorkspaceLease.Acquire(c);
     static void EnsureIdle(GameDefinition game)
     {
         var names = game.Clients.Select(x => Path.GetFileNameWithoutExtension(x.Executable)).Concat(["launcher", "HYP"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -147,6 +150,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     var data = await Task.WhenAll(batch.Select(async ch => (ch.Offset, Bytes: await Fetch(entry, ch, index, providers))));
                     foreach (var part in data)
                     {
+                        BeforeWrite();
                         file.Position = part.Offset;
                         await file.WriteAsync(part.Bytes, ct);
                         written += part.Bytes.Length;
@@ -160,6 +164,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             progress.Report("校验重建文件：" + entry.Name, true);
             if (Hashes.Digest(temp, ct, read => progress.Bytes("校验重建文件 " + entry.Name, read, entry.Size)) != entry.Md5)
                 throw new InvalidDataException("重建文件校验失败：" + entry.Name);
+            BeforeWrite(true);
             File.Move(temp, target, true);
             progress.Bytes("重建完成 " + entry.Name, entry.Size, entry.Size, true);
         }
@@ -183,6 +188,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     string ObjectPath(Entry e) => Paths.Safe(c.SharedDir, "objects/" + e.Md5[..2] + "/" + e.Md5 + ".asset");
     string Publish(string source, Entry e, Hashes hashes)
     {
+        BeforeWrite();
         string obj = ObjectPath(e);
         if (!hashes.Matches(obj, e))
         {
@@ -231,21 +237,23 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         text.InsertRange(end, values.Select(x => x.Key + "=" + x.Value));
         File.WriteAllLines(Path.Combine(stage, "config.ini"), text, new System.Text.UTF8Encoding(false));
     }
-    void Preserve(string root, string stage, Manifest? old, Manifest latest)
+    IEnumerable<(string Path, string Name)> RuntimeFiles(string root, Manifest? old, Manifest latest)
     {
         var tracked = (old?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         tracked.UnionWith(["config.ini", WorkspaceLayout.StageMarker]);
-        progress.Report("扫描需要保留的运行文件：" + root, true);
         foreach (string file in Paths.Files(root, ct, path => progress.Report("扫描运行文件：" + path)))
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
             if (tracked.Contains(name) || name.StartsWith("chunk/", StringComparison.OrdinalIgnoreCase) || name.StartsWith("staging/", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".hoyo-part"))
                 continue;
-            string dest = Paths.Safe(stage, name);
-            if (!File.Exists(dest))
-                Copy(file, dest, "保留运行文件");
+            yield return (file, name);
         }
+    }
+    void Preserve(string root, string stage, Manifest? old, Manifest latest)
+    {
+        foreach (var file in RuntimeFiles(root, old, latest))
+            Copy(file.Path, Paths.Safe(stage, file.Name), "保留运行文件");
     }
     void ValidateTransaction(Transaction t)
     {
@@ -281,6 +289,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             // handle a crash between rename and journal write, without guessing.
             foreach (var x in t.Items.AsEnumerable().Reverse())
             {
+                BeforeWrite(true);
                 emit("恢复目录：" + c.Game.Client(x.Region).Name);
                 if (Directory.Exists(x.Root) && IsNew(x.Root, t, x.Region))
                 {
@@ -307,6 +316,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     void Cleanup(Transaction t)
     {
+        BeforeWrite(true);
         ValidateTransaction(t);
         progress.Report("清理本次更新备份…", true);
         foreach (var x in t.Items)
@@ -315,70 +325,45 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         foreach (var x in t.Items)
         {
             if (Directory.Exists(x.Backup))
-                Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => progress.Report(message));
+                Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => { BeforeWrite(); progress.Report(message); });
         }
         File.Delete(layout.TransactionFile);
         progress.Report("本次更新备份已清理。", true);
     }
     void Copy(string source, string target, string phase)
     {
+        BeforeWrite();
         progress.Report(phase + "：" + Path.GetFileName(source), true);
-        Native.Copy(source, target, ct, (done, total) => progress.Bytes(phase + " " + Path.GetFileName(source), done, total));
+        Native.Copy(source, target, ct, (done, total) => { BeforeWrite(); progress.Bytes(phase + " " + Path.GetFileName(source), done, total); });
     }
-    async Task Build(SwitchItem item, Transaction t, IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
+    void ValidateStage(SwitchItem item, Transaction transaction)
+    {
+        if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, transaction, item.Region))
+            throw new IOException("更新缓存中包含无法识别的文件，已停止操作以保护现有文件。");
+    }
+    async Task Build(SwitchItem item, Transaction t, IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, PreparationSources sources,
+        Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
     {
         var latest = metadata[item.Region];
         var files = latest.Files.ToList();
-        if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, t, item.Region))
-            throw new IOException("更新缓存中包含无法识别的文件，已停止操作以保护现有文件。");
-        if (Directory.Exists(item.Stage))
-        {
-            progress.Report("正在清理上次更新留下的缓存，请稍候…", true);
-            // Keep the ownership marker valid throughout this bounded cleanup.
-            Paths.DeleteTree(item.Stage, Path.GetDirectoryName(item.Stage)!, progress: message => progress.Report(message));
-            ct.ThrowIfCancellationRequested();
-        }
+        ValidateStage(item, t);
         Directory.CreateDirectory(item.Stage);
-        Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, t.Id, item.Region, c.GameId));
-        var peers = metadata.Where(x => x.Key != item.Region).OrderBy(x => x.Key == "cn" ? 0 : 1)
-            .Select(x => (Region: x.Key, Files: x.Value.Files.ToDictionary(e => c.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase))).ToArray();
-        var sdkNames = (latest.Sdk?.Files ?? []).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var sdkCache = new SdkPackageCache(official, c.CacheDir, c.Game);
+        Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, t.Id, item.Region, c.GameId), durable: true);
+        var kept = files.Select(x => x.Name).Concat(RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest).Select(x => x.Name))
+            .Append("config.ini").Append(WorkspaceLayout.StageMarker).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string path in Paths.Files(item.Stage, ct).ToList())
+        {
+            BeforeWrite();
+            if (!kept.Contains(Path.GetRelativePath(item.Stage, path).Replace('\\', '/'))) Native.DeleteName(path);
+        }
         var cnFiles = metadata["cn"].Entries.ToDictionary(x => c.Game.Normalize(x.Name), StringComparer.OrdinalIgnoreCase);
         int i = 0;
         foreach (var e in files)
         {
             Log($"准备{c.Game.Client(item.Region).Name} {++i}/{files.Count}：{e.Name}");
-            string dest = Paths.Safe(item.Stage, e.Name), own = Paths.Safe(item.Root, e.Name);
-            var matches = peers.Select(p => (p.Region, Entry: Preferred(e, p.Files, c.Game))).Where(p => p.Entry != null).ToArray();
-            bool common = c.Game.CanShare(e) && matches.Any(p => c.Game.CanShare(p.Entry!));
-            string? source = null;
-            if (common && hashes.Matches(ObjectPath(e), e))
-                source = ObjectPath(e);
-            else if (hashes.Matches(own, e))
-                source = own;
-            else if (latest.Sdk is { } sdk && sdkNames.Contains(e.Name))
-            {
-                string cached = sdkCache.FilePath(sdk, e);
-                if (!hashes.Matches(cached, e))
-                    throw new IOException("登录组件缓存校验失败，请重新检查更新。");
-                source = cached;
-            }
-            else
-            {
-                foreach (var peer in matches)
-                {
-                    var step = t.Items.SingleOrDefault(x => x.Region == peer.Region);
-                    foreach (string root in step == null ? c.ClientsInOrder.Where(x => x.Info.Id == peer.Region).Select(x => x.Directory) : new[] { step.Stage, step.Root })
-                    {
-                        string path = Paths.Safe(root, peer.Entry!.Name);
-                        if (hashes.Matches(path, e))
-                        { source = path; break; }
-                    }
-                    if (source != null)
-                        break;
-                }
-            }
+            string dest = Paths.Safe(item.Stage, e.Name);
+            var (source, common) = sources.Find(item, e);
+            if (source != null && Paths.Equal(source, dest)) continue;
             if (source != null)
             {
                 if (c.Game.CanShare(e))
@@ -390,6 +375,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 var cn = Preferred(e, cnFiles, c.Game);
                 var provider = cn != null ? cn with { Name = e.Name } : e;
+                if (File.Exists(dest)) Native.DeleteName(dest);
                 await Reconstruct(provider, dest, index, providers);
             }
             if (!hashes.Matches(dest, e))
@@ -402,14 +388,66 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
         c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
     }
+    long RequiredSpace(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata, PreparationSources sources, Hashes hashes)
+    {
+        var localChunks = new HashSet<(string, int)>();
+        foreach (var client in c.ClientsInOrder)
+        {
+            var old = Json.Read<Manifest>(layout.Manifest(client.Info.Id));
+            if (old == null) continue;
+            foreach (var entry in old.Entries)
+            {
+                BeforeWrite();
+                if (hashes.Matches(Paths.Safe(client.Directory, entry.Name), entry))
+                    localChunks.UnionWith(entry.Chunks.Select(x => (x.Md5, x.Size)));
+            }
+        }
+        long need = 0;
+        var materialized = new HashSet<(string, long)>();
+        var downloads = new HashSet<(string, int)>();
+        foreach (var item in transaction.Items)
+        {
+            ValidateStage(item, transaction);
+            var latest = metadata[item.Region];
+            foreach (var entry in latest.Files)
+            {
+                BeforeWrite();
+                var source = sources.Find(item, entry);
+                bool staged = source.Path != null && Paths.Equal(source.Path, Paths.Safe(item.Stage, entry.Name));
+                if (staged || c.Game.CanShare(entry) && (source.Path != null || source.Common && !materialized.Add((entry.Md5, entry.Size)))) continue;
+                need = checked(need + entry.Size);
+                if (source.Path != null) continue;
+                foreach (var chunk in entry.Chunks)
+                {
+                    if (localChunks.Contains((chunk.Md5, chunk.Size)) || !downloads.Add((chunk.Md5, chunk.Size))) continue;
+                    string cached = Paths.Safe(c.CacheDir, "chunks/" + chunk.Md5 + ".chunk");
+                    if (!File.Exists(cached) || new FileInfo(cached).Length != chunk.Size || Hashes.Digest(cached, ct) != chunk.Md5)
+                        need = checked(need + chunk.Size);
+                }
+            }
+            foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
+                need = checked(need + new FileInfo(file.Path).Length);
+        }
+        return need;
+    }
     public async Task Update()
     {
         c.Validate();
         using var guard = Lock(c);
         Settings.EnsureCurrent(c);
-        IdleCheck();
-        Recover();
-        Preflight.Check(c, ct, message => progress.Report(message));
+        Library.ValidateOwnership(c);
+        updating = true;
+        try
+        {
+            BeforeWrite(true);
+            Recover();
+            Preflight.Check(c, ct, message => progress.Report(message));
+            await UpdateCore();
+        }
+        finally { updating = false; }
+    }
+    async Task UpdateCore()
+    {
         official.Progress = progress.Transfer;
         Log($"获取{c.ScopeName}资源清单…");
         var metadata = await ReadManifests();
@@ -419,6 +457,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         string version = metadata.Values.Select(x => x.Version).Distinct().Count() == 1 ? metadata["cn"].Version : "mixed";
         var verification = new VerificationProgress(Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
+        BeforeWrite(true);
         Pool();
         bool Valid(ClientInstall client)
         {
@@ -455,29 +494,12 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             ValidateTransaction(tx);
             Json.Write(layout.TransactionFile, tx, durable: true);
             TransactionBoundary("building");
-            long need = 0;
-            foreach (var client in c.ClientsInOrder.Where(client => items.Any(item => item.Region == client.Info.Id)))
-            {
-                var latest = metadata[client.Info.Id];
-                var tracked = (Json.Read<Manifest>(layout.Manifest(client.Info.Id))?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                verification.Start("检查更新所需空间 · " + client.Info.Name, latest.Files.ToList());
-                try
-                {
-                    foreach (var e in latest.Files)
-                    {
-                        verification.Begin(e);
-                        if (!hashes.Matches(Paths.Safe(client.Directory, e.Name), e) || !c.Game.CanShare(e))
-                            need = checked(need + e.Size);
-                        verification.Complete();
-                    }
-                }
-                finally { verification.End(); }
-                progress.Report("检查需要保留的游戏文件：" + client.Info.Name, true);
-                foreach (var file in Paths.Files(client.Directory, ct, path => progress.Report("检查游戏文件：" + path)))
-                    if (!tracked.Contains(Path.GetRelativePath(client.Directory, file).Replace('\\', '/')))
-                        need = checked(need + new FileInfo(file).Length);
-            }
-            if (new DriveInfo(Path.GetPathRoot(c.CacheDir)!).AvailableFreeSpace < need + Preflight.Reserve)
+            foreach (var item in items) ValidateStage(item, tx);
+            var sources = new PreparationSources(c, tx, metadata, hashes, ObjectPath, sdkCache.FilePath);
+            progress.Report("检查更新所需空间…", true);
+            long need = RequiredSpace(tx, metadata, sources, hashes);
+            SpaceEstimate(need);
+            if (AvailableSpace() < checked(need + Preflight.Reserve))
                 throw new IOException($"暂存空间不足，建议至少留出 {need / 1073741824.0 + 2:F1} GiB。");
             var index = new Dictionary<(string, int), List<LocalChunk>>();
             foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
@@ -489,13 +511,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             var providers = Providers(metadata["cn"]);
             foreach (var item in items)
             {
-                await Build(item, tx, metadata, hashes, index, providers);
+                await Build(item, tx, metadata, hashes, sources, index, providers);
                 TransactionBoundary("prepared");
                 hashes.Save();
                 progress.Report("整理已准备的更新文件：" + c.Game.Client(item.Region).Name, true);
                 AddIndex(index, metadata[item.Region], item.Stage, ct, name => progress.Report("整理更新文件：" + name));
             }
-            IdleCheck();
+            BeforeWrite(true);
             ct.ThrowIfCancellationRequested();
             tx = tx with { Phase = "switching" };
             Json.Write(layout.TransactionFile, tx, durable: true);
@@ -505,6 +527,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 foreach (var item in items)
                 {
+                    BeforeWrite(true);
                     emit("切换目录：" + c.Game.Client(item.Region).Name);
                     Directory.CreateDirectory(Path.GetDirectoryName(item.Root)!);
                     if (Directory.Exists(item.Root))
@@ -519,6 +542,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             Json.Write(layout.TransactionFile, tx, durable: true);
             TransactionBoundary("committed");
         }
+        BeforeWrite(true);
         Log($"整理{c.ScopeName}共享资源关系…");
         var groups = c.ClientsInOrder.SelectMany(client => metadata[client.Info.Id].Files.Where(c.Game.CanShare).Select(entry => (Client: client, Entry: entry)))
             .GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Select(x => x.Client.Info.Id).Distinct().Count() > 1);
@@ -534,23 +558,30 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     throw new IOException("共享文件校验失败。");
             string obj = Publish(Paths.Safe(first.Client.Directory, first.Entry.Name), first.Entry, hashes);
             foreach (var entry in entries)
+            {
+                BeforeWrite();
                 Native.Link(obj, Paths.Safe(entry.Client.Directory, entry.Entry.Name));
+            }
             shared++;
             bytes += first.Entry.Size;
             savedBytes += (entries.Count - 1) * first.Entry.Size;
             progress.Report($"整理共享资源：已处理 {shared} 项，{bytes / 1073741824.0:F2} GiB");
         }
+        var cachedManifests = metadata.Values.SelectMany(x => x.CachedManifests).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var client in c.ClientsInOrder)
         {
             ct.ThrowIfCancellationRequested();
             progress.Report("保存已安装资源清单：" + client.Info.Name, true);
-            Json.Write(layout.Manifest(client.Info.Id), metadata[client.Info.Id]);
+            Json.Write(layout.Manifest(client.Info.Id), metadata[client.Info.Id] with { CachedManifests = cachedManifests });
         }
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
         if (tx != null)
             Cleanup(tx);
         CollectPool();
+        CacheMaintenance.Run(c, metadata.Values.ToArray(), false, ct, message => { BeforeWrite(); progress.Report(message); });
+        hashes.Keep(CurrentHashFiles(metadata));
+        hashes.Save();
         Json.Write(layout.StateFile, new { game_id = c.GameId, ready = true, version, shared_files = shared, shared_bytes = bytes, saved_bytes = savedBytes, clients = c.ClientsInOrder.Select(x => new { region = x.Info.Id, version = metadata[x.Info.Id].Version, sdk_version = metadata[x.Info.Id].Sdk?.Version }), checked_at = DateTimeOffset.Now });
         string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
         Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");
@@ -564,7 +595,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         int processed = 0, removed = 0;
         foreach (var file in Paths.Files(root, ct, path => progress.Report("检查共享资源：" + path)))
         {
-            ct.ThrowIfCancellationRequested();
+            BeforeWrite();
             string md5 = Path.GetFileNameWithoutExtension(file);
             if (Path.GetExtension(file) == ".asset" && Hashes.IsDigest(md5) && Path.GetFileName(Path.GetDirectoryName(file)) == md5[..2] && Native.Stat(file).Links == 1)
             {
@@ -684,28 +715,43 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         using var guard = Lock(c);
         Settings.EnsureCurrent(c);
+        Library.ValidateOwnership(c);
         if (File.Exists(layout.TransactionFile))
             throw new IOException("有未完成的更新，请先继续更新。");
-        long size = 0;
-        int scanned = 0, removed = 0;
         progress.Report("扫描并清理已识别的下载缓存…", true);
-        string dir = Paths.Safe(c.CacheDir, "chunks");
-        if (Directory.Exists(dir))
-            foreach (var f in Directory.EnumerateFiles(dir))
-            {
-                ct.ThrowIfCancellationRequested();
-                string name = Path.GetFileName(f);
-                progress.Report($"清理下载缓存：已扫描 {++scanned} 个，已清理 {removed} 个（{size / 1048576.0:F1} MiB）");
-                if (name.Length == 38 && name.EndsWith(".chunk") && Hashes.IsDigest(name[..32]))
-                {
-                    _ = Paths.Safe(dir, name);
-                    size += new FileInfo(f).Length;
-                    File.Delete(f);
-                    removed++;
-                }
-            }
-        progress.Report($"下载缓存清理完成：{removed} 个，{size / 1048576.0:F1} MiB。", true);
+        var metadata = c.ClientsInOrder.Select(x => (x.Info.Id, Manifest: Json.Read<Manifest>(layout.Manifest(x.Info.Id))))
+            .Where(x => x.Manifest != null).ToDictionary(x => x.Id, x => x.Manifest!);
+        bool complete = metadata.Count == c.Clients.Count;
+        long size = CacheMaintenance.Run(c, complete ? metadata.Values.ToArray() : [], true, ct, message => progress.Report(message));
+        if (complete)
+        {
+            string path = Path.Combine(c.DataDir, "hashes.json");
+            long before = File.Exists(path) ? new FileInfo(path).Length : 0;
+            using var hashes = new Hashes(c.DataDir, ct);
+            hashes.Keep(CurrentHashFiles(metadata));
+            hashes.Save();
+            size += Math.Max(0, before - (File.Exists(path) ? new FileInfo(path).Length : 0));
+        }
+        progress.Report($"下载缓存清理完成：{size / 1048576.0:F1} MiB。", true);
         return size;
+    }
+    IEnumerable<string> CurrentHashFiles(IReadOnlyDictionary<string, Manifest> metadata)
+    {
+        foreach (var client in c.ClientsInOrder)
+            foreach (var file in metadata[client.Info.Id].Files)
+            {
+                BeforeWrite();
+                yield return Paths.Safe(client.Directory, file.Name);
+            }
+        foreach (string file in Paths.Files(Path.Combine(c.SharedDir, "objects"), ct))
+        {
+            BeforeWrite();
+            yield return file;
+        }
+        var sdkCache = new SdkPackageCache(official, c.CacheDir, c.Game);
+        foreach (var sdk in metadata.Values.Select(x => x.Sdk).Where(x => x != null))
+            foreach (var file in sdk!.Files)
+                yield return sdkCache.FilePath(sdk, file);
     }
     public void Dispose() => official.Dispose();
 }

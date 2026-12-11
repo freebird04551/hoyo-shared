@@ -10,6 +10,11 @@ public static class Json
 {
     public static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     public static T? Read<T>(string path) => File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) : default;
+    internal static T? ReadCache<T>(string path)
+    {
+        try { return Read<T>(path); }
+        catch (JsonException) { return default; }
+    }
     public static void Write<T>(string path, T value, bool durable = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -245,7 +250,9 @@ public sealed class Hashes : IDisposable
         this.token = token;
         this.progress = progress;
         path = Path.Combine(data, "hashes.json");
-        values = Json.Read<Dictionary<string, string>>(path) ?? [];
+        var saved = Json.ReadCache<Dictionary<string, string>>(path);
+        values = saved?.Where(x => x.Value != null && IsDigest(x.Value)).ToDictionary(x => x.Key, x => x.Value) ?? [];
+        if (saved == null && File.Exists(path) || saved != null && saved.Count != values.Count) unsaved = 1;
     }
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
     public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null)
@@ -302,6 +309,20 @@ public sealed class Hashes : IDisposable
         Json.Write(path, values);
         unsaved = 0;
         checkpoint.Restart();
+    }
+    public void Keep(IEnumerable<string> files)
+    {
+        var live = new HashSet<string>();
+        foreach (string file in files)
+        {
+            token.ThrowIfCancellationRequested();
+            if (File.Exists(file)) live.Add(Native.Stat(file).Fingerprint);
+        }
+        foreach (string key in values.Keys.Where(x => !live.Contains(x)).ToArray())
+        {
+            values.Remove(key);
+            unsaved++;
+        }
     }
     public void Dispose() => Save();
 }

@@ -294,6 +294,7 @@ try
         using var badSource = new FixtureOfficial(cnFiles, glFiles, new() { { package.Md5 + ".zip", invalid } });
         Test("Malformed SDK package is rejected before game mutation", () => Throws(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5), genshin).Resolve(biliFiles with { Sdk = package }, _ => { }, default).GetAwaiter().GetResult()));
     }
+    count += MaintenanceTests.Run(root);
     count += MultiGameTests.Run(root);
     count += ConfigurationTests.Run(root);
     count += LibraryTests.Run(root);

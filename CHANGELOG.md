@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0-rc.6
+
+- Recheck game and launcher activity at write boundaries and during long preparation and sharing operations, including same-version maintenance.
+- Serialize access by actual client and resource paths across workspaces; register the workspace before atomically saving settings and roll back the index if saving fails.
+- Estimate required space from reusable files, hardlinks, unique staged copies and missing chunk downloads instead of whole client sizes.
+- Resume owned update stages by verifying and reusing prepared files, refreshing runtime data and removing obsolete staged files.
+- Rebuild damaged disposable caches; reclaim obsolete owned SDK packages, remote manifests, chunks and hash fingerprints while preserving current and unrecognized files.
+- Add 23 isolated regression tests without adding interface actions or background processes.
+
 ## 0.8.0-rc.5
 
 - Remove the unused aggregate version from update journals; retain per-client versions in manifests and completion state.
