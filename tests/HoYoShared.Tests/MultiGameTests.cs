@@ -131,7 +131,7 @@ internal static class MultiGameTests
                 Directory.Move(items[0].Root, items[0].Backup);
                 Directory.Move(items[0].Stage, items[0].Root);
                 Directory.Move(items[1].Root, items[1].Backup);
-                Json.Write(layout.TransactionFile, new Transaction(transaction, "switching", "2.0.0", items));
+                Json.Write(layout.TransactionFile, new Transaction(transaction, "switching", items));
                 engine.Recover();
                 Test("New game-layout transactions restore original executable identities", () => settings.ClientsInOrder.All(x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == originalIds[x.Info.Id]));
                 engine.Update().GetAwaiter().GetResult();

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0-rc.5
+
+- Remove the unused aggregate version from update journals; retain per-client versions in manifests and completion state.
+- Use the common workspace layout directly throughout update and recovery code, removing redundant path forwarding helpers.
+
 ## 0.8.0-rc.4
 
 - Keep the five resource maintenance actions and automatic directory detection; remove standalone metadata probes and permission-check commands while retaining update preflight internally.

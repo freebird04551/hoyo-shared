@@ -30,7 +30,7 @@ internal static class RecoveryTests
                 Directory.Move(item.Root, item.Backup);
                 Directory.Move(item.Stage, item.Root);
             }
-            var transaction = new Transaction(id, "switching", "1.0.0", items);
+            var transaction = new Transaction(id, "switching", items);
             Json.Write(layout.TransactionFile, transaction);
             using var engine = new Engine(settings, _ => { });
 

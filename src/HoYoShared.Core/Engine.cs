@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace HoYoShared.Core;
 
 public sealed record SwitchItem(string Region, string Root, string Stage, string Backup, bool Existed);
-public sealed record Transaction(string Id, string Phase, string Version, List<SwitchItem> Items);
+public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items);
 public sealed record PoolMarker(string Tool, int Schema, string GameId);
 public sealed record StageMarker(string Tool, string Transaction, string Region, string GameId);
 public sealed record LocalChunk(string Path, long Offset);
@@ -16,9 +16,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly StageProgress progress = new(report);
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
     internal Action<string> TransactionBoundary { get; init; } = _ => { };
-    string TransactionFile => layout.TransactionFile;
-    string MetaPath(string region) => layout.Manifest(region);
-    string StagePath(string region) => layout.Stage(region);
     void Log(string s)
     {
         ct.ThrowIfCancellationRequested();
@@ -258,7 +255,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             if (new[] { x.Root, x.Stage, x.Backup }.Any(p => string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p)))
                 throw new IOException("更新记录中的路径无效，已保留现有文件。");
-            if (!Paths.Equal(x.Root, c.ClientDirectory(x.Region)) || !Paths.Equal(x.Stage, StagePath(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
+            if (!Paths.Equal(x.Root, c.ClientDirectory(x.Region)) || !Paths.Equal(x.Stage, layout.Stage(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
                 throw new IOException("更新记录中的目录与当前设置不一致，请确认资源目录。");
             foreach (var p in new[] { x.Root, x.Stage, x.Backup })
                 if (!Paths.Equal(p, Paths.Canonical(p)))
@@ -268,7 +265,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, WorkspaceLayout.StageMarker)) is { } m && m.Tool == WorkspaceLayout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
     public void Recover()
     {
-        var t = Json.Read<Transaction>(TransactionFile);
+        var t = Json.Read<Transaction>(layout.TransactionFile);
         if (t is null)
             return;
         ValidateTransaction(t);
@@ -300,7 +297,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 if (x.Existed && !Directory.Exists(x.Root))
                     throw new IOException("找不到原游戏目录，请保留更新备份并确认游戏位置。");
             }
-            Json.Write(TransactionFile, t with
+            Json.Write(layout.TransactionFile, t with
             {
                 Phase = "building"
             }, durable: true);
@@ -320,7 +317,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             if (Directory.Exists(x.Backup))
                 Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => progress.Report(message));
         }
-        File.Delete(TransactionFile);
+        File.Delete(layout.TransactionFile);
         progress.Report("本次更新备份已清理。", true);
     }
     void Copy(string source, string target, string phase)
@@ -400,7 +397,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             if (common)
                 Native.Link(Publish(dest, e, hashes), dest);
         }
-        Preserve(item.Root, item.Stage, Json.Read<Manifest>(MetaPath(item.Region)), latest);
+        Preserve(item.Root, item.Stage, Json.Read<Manifest>(layout.Manifest(item.Region)), latest);
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
         c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
@@ -449,20 +446,20 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         Log("核对本地资源与官方清单…");
         var readiness = c.ClientsInOrder.ToDictionary(client => client.Info.Id, Valid);
         bool ready = readiness.Values.All(value => value);
-        var tx = Json.Read<Transaction>(TransactionFile);
+        var tx = Json.Read<Transaction>(layout.TransactionFile);
         if (!ready || tx != null)
         {
             string id = tx?.Id ?? Guid.NewGuid().ToString("N");
-            var items = c.ClientsInOrder.Where(x => !readiness[x.Info.Id] || tx?.Items.Any(item => item.Region == x.Info.Id) == true).Select(x => new SwitchItem(x.Info.Id, x.Directory, StagePath(x.Info.Id), layout.Backup(id, x.Info.Id), Directory.Exists(x.Directory))).ToList();
-            tx = new(id, "building", version, items);
+            var items = c.ClientsInOrder.Where(x => !readiness[x.Info.Id] || tx?.Items.Any(item => item.Region == x.Info.Id) == true).Select(x => new SwitchItem(x.Info.Id, x.Directory, layout.Stage(x.Info.Id), layout.Backup(id, x.Info.Id), Directory.Exists(x.Directory))).ToList();
+            tx = new(id, "building", items);
             ValidateTransaction(tx);
-            Json.Write(TransactionFile, tx, durable: true);
+            Json.Write(layout.TransactionFile, tx, durable: true);
             TransactionBoundary("building");
             long need = 0;
             foreach (var client in c.ClientsInOrder.Where(client => items.Any(item => item.Region == client.Info.Id)))
             {
                 var latest = metadata[client.Info.Id];
-                var tracked = (Json.Read<Manifest>(MetaPath(client.Info.Id))?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var tracked = (Json.Read<Manifest>(layout.Manifest(client.Info.Id))?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 verification.Start("检查更新所需空间 · " + client.Info.Name, latest.Files.ToList());
                 try
                 {
@@ -487,7 +484,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 var latest = metadata[client.Info.Id];
                 progress.Report("查找可复用的本地资源：" + client.Info.Name, true);
-                AddIndex(index, Json.Read<Manifest>(MetaPath(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null), client.Directory, ct, name => progress.Report("查找本地资源：" + name));
+                AddIndex(index, Json.Read<Manifest>(layout.Manifest(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null), client.Directory, ct, name => progress.Report("查找本地资源：" + name));
             }
             var providers = Providers(metadata["cn"]);
             foreach (var item in items)
@@ -501,7 +498,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             IdleCheck();
             ct.ThrowIfCancellationRequested();
             tx = tx with { Phase = "switching" };
-            Json.Write(TransactionFile, tx, durable: true);
+            Json.Write(layout.TransactionFile, tx, durable: true);
             Directory.CreateDirectory(c.BackupDir);
             progress.Report("正在应用已校验的更新，请稍候…", true);
             try
@@ -519,7 +516,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
             catch { Recover(); throw; }
             tx = tx with { Phase = "committed" };
-            Json.Write(TransactionFile, tx, durable: true);
+            Json.Write(layout.TransactionFile, tx, durable: true);
             TransactionBoundary("committed");
         }
         Log($"整理{c.ScopeName}共享资源关系…");
@@ -547,7 +544,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             ct.ThrowIfCancellationRequested();
             progress.Report("保存已安装资源清单：" + client.Info.Name, true);
-            Json.Write(MetaPath(client.Info.Id), metadata[client.Info.Id]);
+            Json.Write(layout.Manifest(client.Info.Id), metadata[client.Info.Id]);
         }
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
@@ -603,7 +600,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         List<object> results = [];
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
         {
-            var meta = Json.Read<Manifest>(MetaPath(client.Info.Id));
+            var meta = Json.Read<Manifest>(layout.Manifest(client.Info.Id));
             if (meta == null)
             {
                 results.Add(new
@@ -644,7 +641,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         return new
         {
             clients = results,
-            pending_transaction = File.Exists(TransactionFile),
+            pending_transaction = File.Exists(layout.TransactionFile),
             state = Json.Read<JsonElement?>(layout.StateFile)
         };
     }
@@ -687,7 +684,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         using var guard = Lock(c);
         Settings.EnsureCurrent(c);
-        if (File.Exists(TransactionFile))
+        if (File.Exists(layout.TransactionFile))
             throw new IOException("有未完成的更新，请先继续更新。");
         long size = 0;
         int scanned = 0, removed = 0;

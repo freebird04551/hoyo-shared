@@ -111,7 +111,7 @@ try
         var items = new List<SwitchItem>();
         foreach (var r in new[] { "global", "cn" })
             items.Add(new(r, settings.ClientDirectory(r), new WorkspaceLayout(settings).Stage(r), new WorkspaceLayout(settings).Backup(id, r), true));
-        var tx = new Transaction(id, "switching", "1.0.0", items);
+        var tx = new Transaction(id, "switching", items);
         foreach (var item in items)
         {
             File.WriteAllText(Path.Combine(item.Root, "old.txt"), item.Region);
@@ -284,7 +284,7 @@ try
         Directory.Move(tripleItems[0].Root, tripleItems[0].Backup);
         Directory.Move(tripleItems[0].Stage, tripleItems[0].Root);
         Directory.Move(tripleItems[1].Root, tripleItems[1].Backup);
-        Json.Write(Path.Combine(triple.DataDir, "transaction.json"), new Transaction(tripleId, "switching", "2.0.0", tripleItems));
+        Json.Write(Path.Combine(triple.DataDir, "transaction.json"), new Transaction(tripleId, "switching", tripleItems));
         Test("Interrupted three-client switch restores every old client", () => { updateThree.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
     }
     Test("Channel SDK resources never enter the static pool", () => Assert(!genshin.CanShare(entry with { Category = "channel-sdk" })));
