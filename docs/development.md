@@ -7,7 +7,7 @@ dotnet build HoYoShared.slnx -c Release
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ~~~
 
-构建脚本执行核心和 WPF 界面测试，生成独立 EXE、ZIP 与 SHA256 校验文件。独立分发包包含运行库，EXE 尚未签名。
+构建脚本执行核心和 WPF 界面测试，生成独立 EXE、ZIP 与 SHA256 校验文件。分发包包含运行库，无需另装 .NET。
 
 测试使用隔离目录、真实 NTFS 硬链接和模拟网络，覆盖共享策略、游戏隔离、分类资源、渠道组件、事务恢复、网络停滞、取消、复制／清理中断、目录配置变动和界面消息压力。测试不会操作用户真实游戏；离线测试不能代替各游戏各渠道的实际更新验证。
 

@@ -12,6 +12,8 @@
 
 从 [下载页面](https://github.com/freebird04551/hoyo-shared/releases) 获取 Windows 64 位压缩包，解压运行 HoYoShared.exe。适用于 Windows 10/11，无需另装 .NET。
 
+当前版本未签名，可使用包内的 `SHA256SUMS.txt` 核对文件。
+
 1. 点击顶部游戏标签，确认各区服的游戏目录。不需要维护的区服可留空。
 2. 选择用于保存共享资源和缓存的资源目录，点击「保存目录」。
 3. 退出游戏和官方启动器，包括托盘中的启动器。
