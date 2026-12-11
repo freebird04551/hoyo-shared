@@ -239,17 +239,7 @@ public sealed class MainWindow : Window
             {
                 found = Discovery.Find(explicitRoot, game.Id, token);
                 saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
-                var installed = saved?.Clients;
-                var labels = new List<string>();
-                foreach (var client in game.Clients)
-                {
-                    string? directory = installed != null ? installed.FirstOrDefault(x => x.Id == client.Id)?.Directory
-                        : found.ClientDirectories.GetValueOrDefault(client.Id);
-                    if (string.IsNullOrEmpty(directory)) continue;
-                    string version = Paths.Version(directory);
-                    labels.Add(client.Name + " " + (version.Length == 0 ? "未安装完成" : version));
-                }
-                versionText = string.Join(" · ", labels);
+                versionText = DescribeClients(game, saved?.Clients.ToDictionary(x => x.Id, x => x.Directory) ?? found.ClientDirectories);
             }, token);
         }, () =>
         {
@@ -270,6 +260,20 @@ public sealed class MainWindow : Window
         FitHeightToContent();
     }
     void QueueHeightFit() => Dispatcher.BeginInvoke((Action)FitHeightToContent, System.Windows.Threading.DispatcherPriority.Loaded);
+    static string DescribeClients(GameDefinition game, IReadOnlyDictionary<string, string> directories)
+    {
+        var labels = new List<string>();
+        foreach (var client in game.Clients)
+        {
+            string? directory = directories.GetValueOrDefault(client.Id);
+            if (string.IsNullOrEmpty(directory)) continue;
+            string version = Paths.Version(directory);
+            labels.Add(client.Name + " " + (version.Length == 0 ? "未安装完成" : version));
+        }
+        return labels.Count == 0
+            ? "请先通过官方启动器安装至少一个区服，然后点击“重新识别”；已安装的游戏可手动选择目录。"
+            : string.Join(" · ", labels);
+    }
     void FitHeightToContent()
     {
         if (!IsLoaded || closeRequested || WindowState != WindowState.Normal) return;
@@ -294,15 +298,22 @@ public sealed class MainWindow : Window
         string root = work.Text;
         var clients = clientPaths.Select(x => new ClientPath(x.Key, x.Value.Text)).ToArray();
         Settings? saved = null;
+        string versionText = "";
         await RunTask("正在保存…", async (_, token) =>
         {
-            saved = await Task.Run(() => SettingsSaver(gameId, root, clients, token), token);
+            await Task.Run(() =>
+            {
+                saved = SettingsSaver(gameId, root, clients, token);
+                versionText = DescribeClients(saved.Game, saved.Clients.ToDictionary(x => x.Id, x => x.Directory));
+            }, token);
         }, () =>
         {
             config = saved!;
             foreach (var pair in clientPaths)
                 pair.Value.Text = config.Clients.FirstOrDefault(x => x.Id == pair.Key)?.Directory ?? "";
             work.Text = config.Root;
+            versions.Text = versionText;
+            QueueHeightFit();
             status.Text = "已保存";
             Append("目录已保存。");
         });

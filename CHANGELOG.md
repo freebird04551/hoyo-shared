@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.3
+
+- Show installation and manual-directory guidance below setup buttons when no regional client is detected.
+- Refresh the regional version row after saving directories, replacing the guidance once clients are configured.
+
 ## 0.8.2
 
 - Check for a new software version once after opening the window, without blocking game maintenance or installing a background service.
