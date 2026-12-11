@@ -70,8 +70,7 @@ public sealed record Settings
     {
         GameId = game,
         Clients = clients.Select(x => x with { Directory = Paths.Canonical(x.Directory) }).ToList(),
-        DataDir = Path.Combine(root, "Data"), CacheDir = Path.Combine(root, "Cache"), BackupDir = Path.Combine(root, "Backups"), SharedDir = Path.Combine(root, "Shared"),
-        LayoutVersion = 3
+        DataDir = Path.Combine(root, "Data"), CacheDir = Path.Combine(root, "Cache"), BackupDir = Path.Combine(root, "Backups"), SharedDir = Path.Combine(root, "Shared")
     };
     public void Validate()
     {
@@ -149,7 +148,7 @@ public static class Paths
     internal static string[] RelativeParts(string relative)
     {
         string[] bits = relative.Replace('\\', '/').Split('/');
-        if (bits.Length == 0 || bits.Any(x => x.Length == 0 || x is "." or ".." || x.IndexOfAny([':', '\0', '*', '?', '"', '<', '>', '|']) >= 0 || x.EndsWith(' ') || x.EndsWith('.') || IsDevice(x)))
+        if (bits.Any(x => x.Length == 0 || x is "." or ".." || x.IndexOfAny([':', '\0', '*', '?', '"', '<', '>', '|']) >= 0 || x.EndsWith(' ') || x.EndsWith('.') || IsDevice(x)))
             throw new IOException("资源路径无效：" + relative);
         return bits;
     }

@@ -6,7 +6,7 @@ public sealed record ClientInfo(string Id, string Name, string Executable, strin
     public string DownloaderHost => Overseas ? "sg-downloader-api.hoyoverse.com" : "downloader-api.mihoyo.com";
     public string RecordBiz => LocalBiz ?? Biz;
     public bool NeedsChannelSdk => Channel == "14";
-    public string LauncherRecord => Channel == "14" ? Path.Combine("miHoYo", "HYP", "standalone", "14_0", Biz, LauncherId, "data", "gamedata.dat")
+    public string LauncherRecord => NeedsChannelSdk ? Path.Combine("miHoYo", "HYP", "standalone", "14_0", Biz, LauncherId, "data", "gamedata.dat")
         : Path.Combine(Overseas ? "Cognosphere" : "miHoYo", "HYP", Overseas ? "1_0" : "1_1", "data", "gamedata.dat");
 }
 
