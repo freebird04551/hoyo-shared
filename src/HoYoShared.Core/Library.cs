@@ -15,12 +15,69 @@ public static class Library
 {
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HoYoShared");
     public static string FilePath => Path.Combine(DirectoryPath, "library.json");
-    public static GameLibrary Load()
+    public static GameLibrary Load() => Load(FilePath);
+    internal static GameLibrary Load(string file)
     {
-        var library = Json.Read<GameLibrary>(FilePath) ?? new();
+        var library = Read(file);
+        if (ReferenceEquals(library, RemoveMissing(library)))
+            return library;
+        FileStream guard;
+        try { guard = Lock(file); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return library; }
+        using (guard)
+        {
+            // Another window may have saved a workspace since the initial read.
+            library = Read(file);
+            var cleaned = RemoveMissing(library);
+            if (!ReferenceEquals(library, cleaned))
+            {
+                try { Json.Write(file, cleaned); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return library; }
+            }
+            return cleaned;
+        }
+    }
+    static GameLibrary Read(string file)
+    {
+        var library = Json.Read<GameLibrary>(file) ?? new();
         if (library.Schema != 1)
             throw new IOException("此配置需要更新版本，请升级 HoYo Shared 后重试。");
         return library;
+    }
+    static GameLibrary RemoveMissing(GameLibrary library)
+    {
+        var remaining = library.Workspaces.Where(x => !MissingDirectory(x.Root)).ToList();
+        if (remaining.Count == library.Workspaces.Count)
+            return library;
+        bool selectedRemoved = library.Workspaces.Any(x => x.GameId == library.SelectedGame)
+            && !remaining.Any(x => x.GameId == library.SelectedGame);
+        return library with
+        {
+            Workspaces = remaining,
+            SelectedGame = selectedRemoved ? remaining.FirstOrDefault()?.GameId ?? GameCatalog.All[0].Id : library.SelectedGame
+        };
+    }
+    static bool MissingDirectory(string root)
+    {
+        try
+        {
+            string? drive = Path.GetPathRoot(root);
+            if (drive is not { Length: 3 } || !char.IsAsciiLetter(drive[0]) || drive[1] != ':' || drive[2] != '\\')
+                return false;
+            try { _ = File.GetAttributes(root); return false; }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // A disconnected disk is not evidence that its workspace was deleted.
+                return Directory.Exists(drive) && new DriveInfo(drive).IsReady;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { return false; }
+    }
+    static FileStream Lock(string file)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        return new FileStream(Path.ChangeExtension(file, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
     public static void ValidateOwnership(Settings settings) => ValidateOwnership(settings, Load().Workspaces);
@@ -38,13 +95,13 @@ public static class Library
         }
     }
 
-    public static void Remember(Settings settings)
+    public static void Remember(Settings settings) => Remember(settings, FilePath);
+    internal static void Remember(Settings settings, string file)
     {
-        Directory.CreateDirectory(DirectoryPath);
-        using var guard = new FileStream(Path.Combine(DirectoryPath, "library.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var library = Load();
+        using var guard = Lock(file);
+        var library = RemoveMissing(Read(file));
         ValidateOwnership(settings, library.Workspaces);
         var entries = library.Workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)).Append(new WorkspaceReference(settings.GameId, settings.Root)).ToList();
-        Json.Write(FilePath, library with { SelectedGame = settings.GameId, Workspaces = entries });
+        Json.Write(file, library with { SelectedGame = settings.GameId, Workspaces = entries });
     }
 }

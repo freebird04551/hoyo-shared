@@ -293,6 +293,7 @@ try
     }
     count += MultiGameTests.Run(root);
     count += ConfigurationTests.Run(root);
+    count += LibraryTests.Run(root);
     count += VerificationTests.Run(root);
     count += ProcessingTests.Run(root);
     count += RecoveryTests.Run(root);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0-preview.3
+
+- Automatically remove library entries for deleted resource directories when discovering or saving workspaces; retain entries on unavailable disks or when directory access cannot be confirmed.
+- Serialize cleanup with workspace saves, re-read the latest index before writing, and defer cleanup when the index is busy or read-only.
+- Reset the remembered game when its final workspace is removed, without touching game files or other workspace data.
+
 ## 0.7.0-preview.2
 
 - Remove implicit Genshin defaults from download and resource-matching helpers; every call now identifies its game explicitly.
