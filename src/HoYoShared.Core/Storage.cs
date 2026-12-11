@@ -249,7 +249,8 @@ public sealed class Hashes : IDisposable
     readonly CancellationToken token;
     readonly Action<Entry, long>? progress;
     readonly Stopwatch checkpoint = Stopwatch.StartNew();
-    int unsaved;
+    bool dirty;
+    internal TimeSpan CheckpointInterval { get; init; } = TimeSpan.FromSeconds(30);
     public Hashes(string data, CancellationToken token = default, Action<Entry, long>? progress = null)
     {
         this.token = token;
@@ -257,7 +258,7 @@ public sealed class Hashes : IDisposable
         path = Path.Combine(data, "hashes.json");
         var saved = Json.ReadCache<Dictionary<string, string>>(path);
         values = saved?.Where(x => x.Value != null && IsDigest(x.Value)).ToDictionary(x => x.Key, x => x.Value) ?? [];
-        if (saved == null && File.Exists(path) || saved != null && saved.Count != values.Count) unsaved = 1;
+        dirty = saved == null && File.Exists(path) || saved != null && saved.Count != values.Count;
     }
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
     public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null)
@@ -310,8 +311,10 @@ public sealed class Hashes : IDisposable
     {
         lock (gate)
         {
+            if (values.TryGetValue(key, out var previous) && previous == digest) return;
             values[key] = digest;
-            if (++unsaved >= 64 || checkpoint.Elapsed >= TimeSpan.FromSeconds(5))
+            dirty = true;
+            if (checkpoint.Elapsed >= CheckpointInterval)
                 Save();
         }
     }
@@ -319,10 +322,10 @@ public sealed class Hashes : IDisposable
     {
         lock (gate)
         {
-            if (unsaved == 0)
+            if (!dirty)
                 return;
             Json.Write(path, values);
-            unsaved = 0;
+            dirty = false;
             checkpoint.Restart();
         }
     }
@@ -339,7 +342,7 @@ public sealed class Hashes : IDisposable
             foreach (string key in values.Keys.Where(x => !live.Contains(x)).ToArray())
             {
                 values.Remove(key);
-                unsaved++;
+                dirty = true;
             }
         }
     }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.14
+
+- Share in-flight resource-block reads by checksum and size, avoiding duplicate downloads, decompression and cache writes during concurrent reconstruction.
+- Keep cancellation independent for each consumer; cancel and drain the underlying request when its last consumer leaves, and release completed or failed requests without retaining a memory cache.
+- Batch hash-cache changes with 30-second checkpoints instead of rewriting after every 64 results; retain explicit phase and disposal saves, and skip rewrites for unchanged forced-verification results.
+- Cover shared payloads, cancellation, retries, complete reconstruction and checkpoint behavior with isolated regression tests; record process file-write measurements in the release documentation.
+
 ## 0.9.13
 
 - Validate manifest relative-path syntax without accessing the temporary directory; retain canonical containment and nested-link checks when resolving actual resource paths.

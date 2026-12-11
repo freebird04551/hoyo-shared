@@ -63,7 +63,17 @@ internal static class VerificationTests
                 File.WriteAllBytes(next, [1, 2, 3]);
                 if (!checkpoint.Matches(next, small)) throw new Exception("Checkpoint mismatch");
             }
-            Test("Long scans checkpoint verified files before the operation completes", () => Json.Read<Dictionary<string, string>>(Path.Combine(root, "Checkpoint", "hashes.json"))?.Count == 64);
+            Test("Fast scans batch verified fingerprints instead of rewriting the cache every 64 files", () => !File.Exists(Path.Combine(root, "Checkpoint", "hashes.json")));
+        }
+        Test("Finishing a batched scan saves all completed fingerprints", () => Json.Read<Dictionary<string, string>>(Path.Combine(root, "Checkpoint", "hashes.json"))?.Count == 64);
+        string timedData = Path.Combine(root, "TimedCheckpoint"), timedFile = Path.Combine(timedData, "hashes.json");
+        using (var timed = new Hashes(timedData) { CheckpointInterval = TimeSpan.Zero })
+        {
+            Test("Long-running scans retain periodic checkpoints before disposal", () => timed.Matches(smallFile, small) && Json.Read<Dictionary<string, string>>(timedFile)?.Count == 1);
+            string identity = Native.Stat(timedFile).Id;
+            timed.Matches(smallFile, small, force: true);
+            timed.Save();
+            Test("Unchanged forced verification does not rewrite the saved cache", () => Native.Stat(timedFile).Id == identity);
         }
         List<string> progress = [];
         var reporter = new VerificationProgress(progress.Add);

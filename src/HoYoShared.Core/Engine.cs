@@ -14,6 +14,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly Settings c = settings; readonly CancellationToken ct = token; readonly Official official = source ?? new(settings.Game);
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
+    readonly ChunkRequests chunks = new();
     readonly Stopwatch idleTimer = Stopwatch.StartNew();
     readonly object idleGate = new();
     bool updating;
@@ -104,7 +105,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         finally { scan.EndStage(); }
     }
-    async Task<byte[]> Fetch(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
+    Task<byte[]> Fetch(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
+        => chunks.Get((chunk.Md5, chunk.Size), shared => ReadChunk(entry, chunk, index, cnProviders, shared), token);
+    async Task<byte[]> ReadChunk(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (index.TryGetValue((chunk.Md5, chunk.Size), out var locations))
