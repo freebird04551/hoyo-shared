@@ -13,7 +13,10 @@ internal sealed class LocalChunkReader : IDisposable
         FileShare.Read | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess);
     internal Action<long, int>? ReadIssued { get; init; }
 
-    sealed record Window(long Offset, int Size, byte[] Bytes);
+    sealed record Window(long Offset, int Size, byte[] Bytes)
+    {
+        public byte[]? Match(LocalReadPlan plan) => Offset == plan.Offset && Size == plan.Size ? Bytes : null;
+    }
     sealed class Source(string path, SafeFileHandle handle)
     {
         public readonly string Path = path;
@@ -54,10 +57,9 @@ internal sealed class LocalChunkReader : IDisposable
             if (plan is { Offset: >= 0, Size: > 0 and <= LocalReadPlan.MaxBytes } && offset >= plan.Offset && offset - plan.Offset <= plan.Size - size
                 && string.Equals(path, System.IO.Path.GetFullPath(plan.Path), StringComparison.OrdinalIgnoreCase))
             {
-                byte[]? buffer = null;
+                byte[]? buffer;
                 lock (gate)
-                    foreach (var window in new[] { source.Recent, source.Previous })
-                        if (window != null && window.Offset == plan.Offset && window.Size == plan.Size) { buffer = window.Bytes; break; }
+                    buffer = source.Recent?.Match(plan) ?? source.Previous?.Match(plan);
                 buffer ??= await source.Windows.Get((plan.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), plan.Size), async shared =>
                 {
                     byte[] bytes = await ReadRange(source, plan.Offset, plan.Size, false, shared);

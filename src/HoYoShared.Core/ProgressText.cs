@@ -15,7 +15,5 @@ internal ref struct ProgressText
     public void AppendLiteral(string value) => text.AppendLiteral(value);
     public void AppendFormatted<T>(T value) => text.AppendFormatted(value);
     public void AppendFormatted<T>(T value, string? format) => text.AppendFormatted(value, format);
-    public void AppendFormatted<T>(T value, int alignment) => text.AppendFormatted(value, alignment);
-    public void AppendFormatted<T>(T value, int alignment, string? format) => text.AppendFormatted(value, alignment, format);
     public string GetText() => Enabled ? text.ToStringAndClear() : "";
 }
