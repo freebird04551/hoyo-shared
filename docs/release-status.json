@@ -5,6 +5,8 @@
   "local_validation": {
     "date": "2026-12-11",
     "file_validation_version": "0.8.0-rc.2",
+    "installed_version": "0.8.0-rc.3",
+    "installed_startup": "pending-manual-confirmation",
     "verified_files": 32854,
     "failed_files": 0,
     "permission_preflight": "passed",
@@ -15,15 +17,15 @@
   },
   "automated_validation": {
     "status": "passed",
-    "revision": "8abad4df09e8694021100e2cc44957926a09a9d8",
-    "core_tests": 305,
+    "revision": "f46745ecac4adb8659374764073b2625c6be01c7",
+    "core_tests": 298,
     "ui_tests": 60,
     "environment": "GitHub-hosted Windows Server 2025, .NET 10",
-    "evidence": "https://github.com/freebird04551/hoyo-shared/actions/runs/48767156816"
+    "evidence": "https://github.com/freebird04551/hoyo-shared/actions/runs/48787413134"
   },
   "checks": [
     { "id": "clean-windows", "status": "pending", "evidence": "" },
-    { "id": "actual-low-disk", "status": "passed", "evidence": "https://github.com/freebird04551/hoyo-shared/actions/runs/48767156816" },
+    { "id": "actual-low-disk", "status": "passed", "evidence": "https://github.com/freebird04551/hoyo-shared/actions/runs/48787413134" },
     { "id": "official-update-cycle", "status": "pending", "evidence": "" }
   ]
 }
