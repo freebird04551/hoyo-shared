@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0-rc.3
+
+- Remove independent-file recovery commands, implementation and their release gate; keep resource sharing and maintenance focused.
+- Simplify uninstall documentation to use official launchers and resource-directory cleanup.
+
 ## 0.8.0-rc.2
 
 - Allow verified hardlink and independent-copy replacements of read-only destination names without changing the content or attributes of surviving links.

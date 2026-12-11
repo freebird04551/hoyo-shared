@@ -11,19 +11,6 @@ internal static class CrashRecoveryTests
             throw new IOException("Crash tests may only use an isolated test directory.");
         var settings = Settings.Load(root);
         if (settings.GameId != gameId) throw new IOException("Unexpected crash-test game.");
-        if (boundary == "detach-copy")
-        {
-            string stage = Path.Combine(settings.CacheDir, "detach", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(stage);
-            Json.Write(Path.Combine(stage, "owner.json"), new DetachStage("HoYoSharedDetach", gameId, root));
-            Native.MakeIndependent(Path.Combine(settings.Clients[0].Directory, "shared.dat"), Path.Combine(stage, "file"), default, (bytes, _) =>
-            {
-                if (bytes <= 0) return;
-                Json.Write(Path.Combine(root, "ready.json"), new { boundary }, durable: true);
-                Thread.Sleep(Timeout.Infinite);
-            });
-            throw new Exception("The detach-copy boundary was not reached.");
-        }
         using var engine = new Engine(settings, _ => { }, source: new Source(settings.Game))
         {
             IdleCheck = () => { },
@@ -72,16 +59,6 @@ internal static class CrashRecoveryTests
             using (var engine = new Engine(settings, _ => { }, source: new Source(settings.Game)) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
             Test("An update resumes after injected I/O failure " + code, () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && !File.Exists(new WorkspaceLayout(settings).TransactionFile));
         }
-        var detach = Prepare(Path.Combine(temporaryRoot, "DetachCrash"), "genshin");
-        string original = Path.Combine(detach.Root, "outside.dat");
-        File.WriteAllBytes(original, new byte[8 * 1024 * 1024]);
-        foreach (var client in detach.Clients) Native.Link(original, Path.Combine(client.Directory, "shared.dat"));
-        string identity = Native.Stat(original).Id;
-        Interrupt(detach, "detach-copy");
-        Test("A real process kill during independent copying preserves all original links", () => detach.Clients.All(x => Native.Stat(Path.Combine(x.Directory, "shared.dat")).Id == identity));
-        using (var engine = new Engine(detach, _ => { }) { IdleCheck = () => { } }) _ = engine.Detach(true);
-        Test("Independent-file recovery removes abandoned partial copies after a process kill", () => detach.Clients.All(x => Native.Stat(Path.Combine(x.Directory, "shared.dat")).Links == 1)
-            && Native.Stat(original).Links == 1 && !Directory.EnumerateDirectories(Path.Combine(detach.CacheDir, "detach")).Any());
         return passed;
     }
     static void Interrupt(Settings settings, string boundary)

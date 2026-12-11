@@ -2,6 +2,17 @@
   "schema": 1,
   "target_version": "0.8.0",
   "stable_clients": [],
+  "local_validation": {
+    "date": "2026-12-11",
+    "file_validation_version": "0.8.0-rc.2",
+    "verified_files": 32854,
+    "failed_files": 0,
+    "permission_preflight": "passed",
+    "launcher_records": "passed",
+    "windows11_ui_smoke": "passed",
+    "login": "deferred-by-user",
+    "evidence": "docs/acceptance/2026-12-11.md"
+  },
   "automated_validation": {
     "status": "passed",
     "revision": "8abad4df09e8694021100e2cc44957926a09a9d8",
@@ -13,7 +24,6 @@
   "checks": [
     { "id": "clean-windows", "status": "pending", "evidence": "" },
     { "id": "actual-low-disk", "status": "passed", "evidence": "https://github.com/freebird04551/hoyo-shared/actions/runs/48767156816" },
-    { "id": "official-update-cycle", "status": "pending", "evidence": "" },
-    { "id": "independent-files-live", "status": "pending", "evidence": "" }
+    { "id": "official-update-cycle", "status": "pending", "evidence": "" }
   ]
 }

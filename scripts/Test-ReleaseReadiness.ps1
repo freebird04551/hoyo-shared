@@ -11,7 +11,7 @@ if ($Version.Contains('-')) {
     Write-Host 'Prerelease build: outstanding manual acceptance checks remain visible in docs/release-status.json.'
     return
 }
-$required = @('clean-windows', 'actual-low-disk', 'official-update-cycle', 'independent-files-live')
+$required = @('clean-windows', 'actual-low-disk', 'official-update-cycle')
 if ($status.target_version -ne $Version) { throw 'Stable release acceptance does not match the package version.' }
 foreach ($id in $required) {
     $checks = @($status.checks | Where-Object id -EQ $id)

@@ -150,24 +150,6 @@ public static class Native
         if (!SetFileInformationByHandle(handle, 21, ref flags, 4))
             throw new Win32Exception(Marshal.GetLastWin32Error(), path);
     }
-    internal static void MakeIndependent(string path, string temporary, CancellationToken token, Action<long, long>? progress = null)
-    {
-        var before = Stat(path);
-        if (before.Links <= 1) return;
-        try
-        {
-            Copy(path, temporary, token, progress);
-            var attributes = File.GetAttributes(temporary);
-            File.SetAttributes(temporary, attributes & ~FileAttributes.ReadOnly);
-            using (var file = new FileStream(temporary, FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) file.Flush(true);
-            File.SetAttributes(temporary, attributes);
-            if (Hashes.Digest(path, token) != Hashes.Digest(temporary, token) || Stat(path).Fingerprint != before.Fingerprint)
-                throw new IOException("恢复独立文件期间原文件发生变化，请退出游戏和启动器后重试。");
-            token.ThrowIfCancellationRequested();
-            Replace(temporary, path);
-        }
-        finally { if (File.Exists(temporary)) DeleteName(temporary); }
-    }
     static void Replace(string source, string target)
     {
         if (!File.Exists(target) || !File.GetAttributes(target).HasFlag(FileAttributes.ReadOnly))

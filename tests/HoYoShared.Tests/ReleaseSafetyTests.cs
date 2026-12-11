@@ -1,6 +1,5 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text.Json;
 using HoYoShared.Core;
 
 internal static class ReleaseSafetyTests
@@ -43,49 +42,6 @@ internal static class ReleaseSafetyTests
             clientDirectory.SetAccessControl(restored);
         }
 
-        byte[] data = Enumerable.Range(0, 65536).Select(x => (byte)x).ToArray();
-        string outside = Path.Combine(root, "outside.dat");
-        File.WriteAllBytes(outside, data);
-        string a = Path.Combine(settings.Clients[0].Directory, "shared.dat"), b = Path.Combine(settings.Clients[1].Directory, "shared.dat");
-        Native.Link(outside, a); Native.Link(outside, b);
-        File.SetAttributes(outside, FileAttributes.ReadOnly);
-        try
-        {
-            using var engine = new Engine(settings, _ => { }) { IdleCheck = () => { } };
-            var plan = JsonSerializer.SerializeToElement(engine.Detach(false), Json.Options);
-            Test("Detach planning does not break links or create staging files", () => plan.GetProperty("files").GetInt32() == 2
-                && Native.Stat(a).Id == Native.Stat(outside).Id && !Directory.Exists(Path.Combine(settings.CacheDir, "detach")));
-            _ = engine.Detach(true);
-            Test("Restoring independent files preserves read-only data and outside hardlinks", () => File.ReadAllBytes(a).SequenceEqual(data) && File.ReadAllBytes(b).SequenceEqual(data)
-                && Native.Stat(a).Links == 1 && Native.Stat(b).Links == 1 && Native.Stat(a).Id != Native.Stat(b).Id
-                && Native.Stat(outside).Links == 1 && File.GetAttributes(a).HasFlag(FileAttributes.ReadOnly) && File.GetAttributes(outside).HasFlag(FileAttributes.ReadOnly));
-            Test("Successful detach leaves no operation staging directories", () => !Directory.EnumerateDirectories(Path.Combine(settings.CacheDir, "detach")).Any());
-        }
-        finally { foreach (string path in new[] { a, b, outside }) File.SetAttributes(path, FileAttributes.Normal); }
-        string temporary = Path.Combine(settings.CacheDir, "cancelled-independent");
-        Native.Link(outside, a);
-        using (var cancelled = new CancellationTokenSource())
-        {
-            bool stopped = false;
-            try { Native.MakeIndependent(a, temporary, cancelled.Token, (_, _) => cancelled.Cancel()); }
-            catch (OperationCanceledException) { stopped = true; }
-            Test("Cancelling independent-file copying preserves the old link and clears partial data", () => stopped && Native.Stat(a).Id == Native.Stat(outside).Id
-                && !Directory.EnumerateFiles(settings.CacheDir, "cancelled-independent*").Any());
-        }
-        string resumable = Path.Combine(settings.CacheDir, "detach", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(resumable);
-        Json.Write(Path.Combine(resumable, "owner.json"), new DetachStage("HoYoSharedDetach", settings.GameId, settings.Root));
-        File.WriteAllText(Path.Combine(resumable, "partial.copy"), "partial data");
-        using (var engine = new Engine(settings, _ => { }) { IdleCheck = () => { } })
-        {
-            _ = engine.Detach(true);
-            Test("Detach retries remove only their owned abandoned cache and finish independence", () => !Directory.Exists(resumable) && Native.Stat(a).Links == 1);
-            string transaction = new WorkspaceLayout(settings).TransactionFile;
-            File.WriteAllText(transaction, "{}");
-            Test("Detach refuses an unfinished update without touching client data", () => Rejected(() => engine.Detach(true)) && File.ReadAllBytes(a).SequenceEqual(data) && File.ReadAllText(transaction) == "{}");
-            File.Delete(transaction);
-        }
-        string badStage = Path.Combine(settings.CacheDir, "detach", Guid.NewGuid().ToString("N"));
         string old = Path.Combine(root, "readonly-old"), alias = Path.Combine(root, "readonly-alias"), replacement = Path.Combine(root, "replacement");
         File.WriteAllText(old, "old"); File.WriteAllText(replacement, "new"); Native.Link(old, alias);
         File.SetAttributes(old, FileAttributes.ReadOnly);
@@ -97,14 +53,10 @@ internal static class ReleaseSafetyTests
             File.SetAttributes(replacement, FileAttributes.ReadOnly);
             string input = Path.Combine(root, "copy-input"); File.WriteAllText(input, "independent replacement");
             Native.Copy(input, alias);
-            Test("Independent copying replaces a read-only destination without changing other links", () => File.ReadAllText(alias) == "independent replacement"
+            Test("Copying over a read-only destination preserves other links", () => File.ReadAllText(alias) == "independent replacement"
                 && File.ReadAllText(replacement) == "new" && File.GetAttributes(replacement).HasFlag(FileAttributes.ReadOnly) && Native.Stat(alias).Links == 1);
         }
         finally { File.SetAttributes(old, FileAttributes.Normal); File.SetAttributes(replacement, FileAttributes.Normal); }
-        Directory.CreateDirectory(badStage);
-        File.WriteAllText(Path.Combine(badStage, "personal.txt"), "keep");
-        using (var engine = new Engine(settings, _ => { }) { IdleCheck = () => { } })
-            Test("Detach retains unrecognized staging data", () => Rejected(() => engine.Detach(true)) && File.ReadAllText(Path.Combine(badStage, "personal.txt")) == "keep");
         return passed;
     }
     sealed class CountingSource(GameDefinition game) : Official(game)

@@ -734,15 +734,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         progress.Report($"下载缓存清理完成：{removed} 个，{size / 1048576.0:F1} MiB。", true);
         return size;
     }
-    public object Detach(bool apply)
-    {
-        c.Validate();
-        using var guard = Lock(c);
-        Settings.EnsureCurrent(c);
-        if (File.Exists(TransactionFile)) throw new IOException("有未完成的更新，请先完成更新再恢复独立文件。");
-        if (apply) IdleCheck();
-        return IndependentFiles.Run(c, apply, message => progress.Report(message), ct);
-    }
     public object CheckEnvironment()
     {
         c.Validate();
