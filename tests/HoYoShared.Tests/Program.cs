@@ -353,6 +353,7 @@ try
     count += ProcessingTests.Run(root);
     count += UpdateOptimizationTests.Run(root);
     count += ReconstructionTests.Run(root);
+    count += StageFeedbackTests.Run(root);
     count += RecoveryTests.Run(root);
     count += CrashRecoveryTests.Run(root);
     Console.WriteLine($"{count} tests passed.");

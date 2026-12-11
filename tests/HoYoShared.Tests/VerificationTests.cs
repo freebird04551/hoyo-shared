@@ -94,21 +94,21 @@ internal static class VerificationTests
         Test("Network retries preserve the preparation total and completed file count", () => progress[^1].StartsWith("准备国际服 25.0% · 1/2 文件") && progress[^1].Contains("正在重试"));
         preparing.Prepared(second);
         Test("Preparation reaches 100 percent only after all resources are verified", () => progress[^1].StartsWith("准备国际服 100.0% · 2/2 文件"));
-        preparing.EndPreparation();
+        preparing.EndStage();
         preparing.Report("保留运行文件", true);
         Test("Subsequent stages cannot inherit a completed preparation percentage", () => progress[^1] == "保留运行文件");
         preparing.StartPreparation("官服", [new() { Name = "empty-a" }, new() { Name = "empty-b" }]);
         preparing.Prepared(new());
         preparing.Report("核对空文件", true);
         Test("Zero-byte resources use completed file counts without dividing by zero", () => progress[^1].StartsWith("准备官服 50.0% · 1/2 文件"));
-        preparing.EndPreparation();
+        preparing.EndStage();
         preparing.Report("已取消", true);
         Test("Ending incomplete preparation does not announce false completion", () => progress[^1] == "已取消");
         preparing.StartPreparation("国际服", [new() { Size = 1000000 }, new() { Size = 1 }]);
         preparing.Prepared(new() { Size = 1000000 });
         preparing.Report("仍有文件未校验", true);
         Test("Rounding cannot display 100 percent before the last resource completes", () => progress[^1].StartsWith("准备国际服 99.9% · 1/2 文件"));
-        preparing.EndPreparation();
+        preparing.EndStage();
         return passed;
     }
 }

@@ -67,28 +67,42 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 providers.TryAdd((ch.Md5, ch.Size), (e, ch));
         return providers;
     }
-    public static void AddIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest? meta, string root, CancellationToken token = default, Action<string>? report = null)
+    public static void AddIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest? meta, string root, CancellationToken token = default, Action<string>? report = null, string label = "查找本地资源")
     {
+        token.ThrowIfCancellationRequested();
         if (meta is null)
-            return;
-        foreach (var e in meta.Entries)
         {
-            token.ThrowIfCancellationRequested();
-            report?.Invoke(e.Name);
-            string p = Paths.Safe(root, e.Name);
-            if (!File.Exists(p))
-                continue;
-            foreach (var ch in e.Chunks)
+            report?.Invoke(label + "：暂无可用清单。");
+            return;
+        }
+        var scan = new StageProgress(report ?? (_ => { }));
+        int candidates = 0;
+        scan.StartCount(label, meta.Entries.Count, "项");
+        try
+        {
+            foreach (var e in meta.Entries)
             {
                 token.ThrowIfCancellationRequested();
-                if (ch.Offset < 0 || ch.Size < 0 || ch.Offset > e.Size - ch.Size || !Hashes.IsDigest(ch.Md5))
-                    continue;
-                if (!index.TryGetValue((ch.Md5, ch.Size), out var list))
-                    index[(ch.Md5, ch.Size)] = list = [];
-                if (list.Count < 4)
-                    list.Add(new(p, ch.Offset));
+                scan.Report($"候选块 {candidates} 个 · {e.Name}");
+                string p = Paths.Safe(root, e.Name);
+                if (File.Exists(p))
+                    foreach (var ch in e.Chunks)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (ch.Offset < 0 || ch.Size < 0 || ch.Offset > e.Size - ch.Size || !Hashes.IsDigest(ch.Md5))
+                            continue;
+                        if (!index.TryGetValue((ch.Md5, ch.Size), out var list))
+                            index[(ch.Md5, ch.Size)] = list = [];
+                        if (list.Count < 4)
+                        {
+                            list.Add(new(p, ch.Offset));
+                            candidates++;
+                        }
+                    }
+                scan.Advance($"候选块 {candidates} 个 · {e.Name}");
             }
         }
+        finally { scan.EndStage(); }
     }
     async Task<byte[]> Fetch(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
     {
@@ -264,11 +278,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         text.InsertRange(end, values.Select(x => x.Key + "=" + x.Value));
         File.WriteAllLines(Path.Combine(stage, "config.ini"), text, new System.Text.UTF8Encoding(false));
     }
-    IEnumerable<(string Path, string Name)> RuntimeFiles(string root, Manifest? old, Manifest latest)
+    IEnumerable<(string Path, string Name)> RuntimeFiles(string root, Manifest? old, Manifest latest, Action<string>? visited = null)
     {
         var tracked = (old?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         tracked.UnionWith(["config.ini", WorkspaceLayout.StageMarker]);
-        foreach (string file in Paths.Files(root, ct, path => progress.Report("扫描运行文件：" + path)))
+        foreach (string file in Paths.Files(root, ct, visited ?? (path => progress.Report("扫描运行文件：" + path))))
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
@@ -438,7 +452,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             cancellation.Cancel();
             try { await Task.WhenAll(pending); } catch { /* Preserve the original failure. */ }
-            progress.EndPreparation();
+            progress.EndStage();
         }
         foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
@@ -448,44 +462,74 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     long RequiredSpace(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata, PreparationSources sources, Hashes hashes)
     {
-        var localChunks = new HashSet<(string, int)>();
-        foreach (var client in c.Clients)
+        var previous = c.Clients.ToDictionary(client => client.Id, client => Json.Read<Manifest>(layout.Manifest(client.Id)));
+        int runtimeCount = 0;
+        progress.Report("空间估算：收集运行文件清单…", true);
+        var planned = transaction.Items.Select(item =>
         {
-            var old = Json.Read<Manifest>(layout.Manifest(client.Id));
-            if (old == null) continue;
-            foreach (var entry in old.Entries)
+            var latest = metadata[item.Region];
+            var runtime = new List<(string Path, string Name)>();
+            foreach (var file in RuntimeFiles(item.Root, previous[item.Region], latest,
+                path => progress.Report($"空间估算：已发现 {runtimeCount} 个运行文件 · {path}")))
             {
-                BeforeWrite();
-                if (hashes.Matches(Paths.Safe(client.Directory, entry.Name), entry))
-                    localChunks.UnionWith(entry.Chunks.Select(x => (x.Md5, x.Size)));
+                runtime.Add(file);
+                runtimeCount++;
             }
-        }
+            return (Item: item, Files: latest.Files.ToArray(), Runtime: runtime);
+        }).ToArray();
+        var localChunks = new HashSet<(string, int)>();
         long need = 0;
         var materialized = new HashSet<(string, long)>();
         var downloads = new HashSet<(string, int)>();
-        foreach (var item in transaction.Items)
+        void Estimate(SwitchItem item, Entry entry)
         {
-            var latest = metadata[item.Region];
-            foreach (var entry in latest.Files)
+            var source = sources.Find(item, entry);
+            bool staged = source.Path != null && Paths.Equal(source.Path, Paths.Safe(item.Stage, entry.Name));
+            if (staged || source.Path != null && sources.CanLinkToStage(item, entry, source.Path)
+                || c.Game.CanShare(entry) && source.Common && !materialized.Add((entry.Md5, entry.Size))) return;
+            need = checked(need + entry.Size);
+            if (source.Path != null) return;
+            foreach (var chunk in entry.Chunks)
             {
-                BeforeWrite();
-                var source = sources.Find(item, entry);
-                bool staged = source.Path != null && Paths.Equal(source.Path, Paths.Safe(item.Stage, entry.Name));
-                if (staged || source.Path != null && sources.CanLinkToStage(item, entry, source.Path)
-                    || c.Game.CanShare(entry) && source.Common && !materialized.Add((entry.Md5, entry.Size))) continue;
-                need = checked(need + entry.Size);
-                if (source.Path != null) continue;
-                foreach (var chunk in entry.Chunks)
+                if (localChunks.Contains((chunk.Md5, chunk.Size)) || !downloads.Add((chunk.Md5, chunk.Size))) continue;
+                string cached = Paths.Safe(c.CacheDir, "chunks/" + chunk.Md5 + ".chunk");
+                if (!File.Exists(cached) || new FileInfo(cached).Length != chunk.Size
+                    || Hashes.Digest(cached, ct, read => progress.Bytes("核对缓存块 · " + entry.Name, read, chunk.Size)) != chunk.Md5)
+                    need = checked(need + chunk.Size);
+            }
+        }
+        progress.StartCount("空间估算", previous.Values.Sum(manifest => manifest?.Entries.Count ?? 0)
+            + planned.Sum(plan => plan.Files.Length + plan.Runtime.Count), "项");
+        try
+        {
+            foreach (var client in c.Clients)
+                foreach (var entry in previous[client.Id]?.Entries ?? [])
                 {
-                    if (localChunks.Contains((chunk.Md5, chunk.Size)) || !downloads.Add((chunk.Md5, chunk.Size))) continue;
-                    string cached = Paths.Safe(c.CacheDir, "chunks/" + chunk.Md5 + ".chunk");
-                    if (!File.Exists(cached) || new FileInfo(cached).Length != chunk.Size || Hashes.Digest(cached, ct) != chunk.Md5)
-                        need = checked(need + chunk.Size);
+                    BeforeWrite();
+                    progress.Report("核对本地资源：" + entry.Name);
+                    if (hashes.Matches(Paths.Safe(client.Directory, entry.Name), entry))
+                        localChunks.UnionWith(entry.Chunks.Select(x => (x.Md5, x.Size)));
+                    progress.Advance("已核对：" + entry.Name);
+                }
+            foreach (var plan in planned)
+            {
+                foreach (var entry in plan.Files)
+                {
+                    BeforeWrite();
+                    progress.Report("核对更新文件：" + entry.Name);
+                    Estimate(plan.Item, entry);
+                    progress.Advance("已核对：" + entry.Name);
+                }
+                foreach (var file in plan.Runtime)
+                {
+                    BeforeWrite();
+                    need = checked(need + new FileInfo(file.Path).Length);
+                    progress.Advance("已核对运行文件：" + file.Name);
                 }
             }
-            foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
-                need = checked(need + new FileInfo(file.Path).Length);
         }
+        finally { progress.EndStage(); }
+        progress.Report($"空间估算完成：临时文件需要 {need / 1073741824.0:F2} GiB，另预留 2 GiB。", true);
         return need;
     }
     public async Task Update()
@@ -564,7 +608,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 var latest = metadata[client.Info.Id];
                 progress.Report("查找可复用的本地资源：" + client.Info.Name, true);
-                AddIndex(index, Json.Read<Manifest>(layout.Manifest(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null), client.Directory, ct, name => progress.Report("查找本地资源：" + name));
+                AddIndex(index, Json.Read<Manifest>(layout.Manifest(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null), client.Directory, ct,
+                    message => progress.Report(message, true), "查找本地资源·" + client.Info.Name);
             }
             var providers = Providers(metadata["cn"]);
             foreach (var item in items)
@@ -573,7 +618,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 TransactionBoundary("prepared");
                 hashes.Save();
                 progress.Report("整理已准备的更新文件：" + c.Game.Client(item.Region).Name, true);
-                AddIndex(index, metadata[item.Region], item.Stage, ct, name => progress.Report("整理更新文件：" + name));
+                AddIndex(index, metadata[item.Region], item.Stage, ct, message => progress.Report(message, true), "整理更新索引·" + c.Game.Client(item.Region).Name);
             }
             BeforeWrite(true);
             tx = tx with { Phase = "switching" };
@@ -602,28 +647,34 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         BeforeWrite(true);
         Log($"整理{c.ScopeName}共享资源关系…");
         var groups = c.ClientsInOrder.SelectMany(client => metadata[client.Info.Id].Files.Where(c.Game.CanShare).Select(entry => (Client: client, Entry: entry)))
-            .GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Select(x => x.Client.Info.Id).Distinct().Count() > 1);
+            .GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Select(x => x.Client.Info.Id).Distinct().Count() > 1).ToArray();
         int shared = 0;
         long bytes = 0, savedBytes = 0;
-        foreach (var group in groups)
+        progress.StartCount("整理共享资源", groups.Length, "组");
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var entries = group.ToList();
-            var first = entries[0];
-            foreach (var entry in entries)
-                if (!hashes.Matches(Paths.Safe(entry.Client.Directory, entry.Entry.Name), entry.Entry))
-                    throw new IOException("共享文件校验失败。");
-            string obj = Publish(Paths.Safe(first.Client.Directory, first.Entry.Name), first.Entry, hashes);
-            foreach (var entry in entries)
+            foreach (var group in groups)
             {
-                BeforeWrite();
-                Native.Link(obj, Paths.Safe(entry.Client.Directory, entry.Entry.Name));
+                ct.ThrowIfCancellationRequested();
+                var entries = group.ToList();
+                var first = entries[0];
+                progress.Report($"已共享 {bytes / 1073741824.0:F2} GiB · {first.Entry.Name}");
+                foreach (var entry in entries)
+                    if (!hashes.Matches(Paths.Safe(entry.Client.Directory, entry.Entry.Name), entry.Entry))
+                        throw new IOException("共享文件校验失败。");
+                string obj = Publish(Paths.Safe(first.Client.Directory, first.Entry.Name), first.Entry, hashes);
+                foreach (var entry in entries)
+                {
+                    BeforeWrite();
+                    Native.Link(obj, Paths.Safe(entry.Client.Directory, entry.Entry.Name));
+                }
+                shared++;
+                bytes += first.Entry.Size;
+                savedBytes += (entries.Count - 1) * first.Entry.Size;
+                progress.Advance($"已共享 {bytes / 1073741824.0:F2} GiB · {first.Entry.Name}");
             }
-            shared++;
-            bytes += first.Entry.Size;
-            savedBytes += (entries.Count - 1) * first.Entry.Size;
-            progress.Report($"整理共享资源：已处理 {shared} 项，{bytes / 1073741824.0:F2} GiB");
         }
+        finally { progress.EndStage(); }
         var cachedManifests = metadata.Values.SelectMany(x => x.CachedManifests).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var client in c.ClientsInOrder)
         {

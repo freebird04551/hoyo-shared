@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.12
+
+- Show counted progress during update-space estimation, local-resource indexing and shared-resource organization in the existing status area.
+- Keep the active stage percentage visible during file and cached-chunk verification; report registered candidate blocks and completed sharing groups with capacity.
+- Reuse already loaded metadata and the existing runtime-file traversal for progress totals, without adding another disk scan; account for skipped or missing entries and clear stage state on cancellation.
+- Consolidate counted progress reporting with preparation feedback and remove the redundant direct progress callback.
+
 ## 0.9.11
 
 - Overlap two reconstructed files with a four-chunk rolling window each, keeping the previous total limit of eight retained raw chunks while overlapping reads, downloads, writes and checksum work.
