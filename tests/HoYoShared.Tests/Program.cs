@@ -348,6 +348,7 @@ try
     count += ReleaseSafetyTests.Run(root);
     count += VerificationTests.Run(root);
     count += MetadataTests.Run(root);
+    count += ManifestSaveTests.Run(root);
     count += ProcessingTests.Run(root);
     count += UpdateOptimizationTests.Run(root);
     count += ReconstructionTests.Run(root);

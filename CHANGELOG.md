@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.16
+
+- Start native final-path queries with a small buffer and grow it to the required length, reducing temporary allocations while preserving long paths and native error handling.
+- Skip installed-manifest writes only when their complete serialized contents match the existing file; retain same-version changes to downloads, chunks, SDK and resource selections.
+- Reuse the existing atomic JSON publication path, preserve durable writes elsewhere, and keep the original manifest on cancellation, read failures or blocked replacement.
+- Cover long-path growth, multi-buffer comparisons, unchanged read-only files, failure cleanup and complete no-op updates with isolated regression tests.
+
 ## 0.9.15
 
 - Reuse per-task source plans across space estimation and preparation, including normalized-name matches, sharing eligibility, SDK membership and official-server download preference; continue resolving and verifying actual files on every lookup.

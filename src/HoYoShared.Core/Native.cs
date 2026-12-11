@@ -60,9 +60,14 @@ public static class Native
     public static string FinalPath(string p)
     {
         using var h = Open(p);
-        var b = new System.Text.StringBuilder(32768);
-        if (GetFinalPathNameByHandleW(h, b, (uint)b.Capacity, 0) == 0)
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+        var b = new System.Text.StringBuilder(256);
+        while (true)
+        {
+            uint length = GetFinalPathNameByHandleW(h, b, (uint)b.Capacity, 0);
+            if (length == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (length < b.Capacity) break;
+            b.EnsureCapacity(checked((int)length + 1));
+        }
         string s = b.ToString();
         return s.StartsWith("\\\\?\\UNC\\") ? "\\\\" + s[8..] : s.StartsWith("\\\\?\\") ? s[4..] : s;
     }

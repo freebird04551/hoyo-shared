@@ -683,7 +683,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             ct.ThrowIfCancellationRequested();
             progress.Report("保存已安装资源清单：" + client.Info.Name, true);
-            Json.Write(layout.Manifest(client.Info.Id), metadata[client.Info.Id] with { CachedManifests = cachedManifests });
+            Json.WriteIfChanged(layout.Manifest(client.Info.Id), metadata[client.Info.Id] with { CachedManifests = cachedManifests }, ct);
         }
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
