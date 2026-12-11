@@ -5,6 +5,9 @@ if (!(New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Secur
 }
 $repo = Split-Path $PSScriptRoot -Parent
 $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+if ((New-Object IO.DriveInfo([IO.Path]::GetPathRoot($temporaryRoot))).AvailableFreeSpace -lt 3GB) {
+    throw 'The host temporary volume needs at least 3 GiB free; it is never the disk-full target.'
+}
 $testRoot = [IO.Path]::GetFullPath((Join-Path $temporaryRoot ('HoYoSharedVhd-' + [Guid]::NewGuid().ToString('N'))))
 if (!$testRoot.StartsWith($temporaryRoot, [StringComparison]::OrdinalIgnoreCase) -or $testRoot.Contains('"') -or $testRoot.Contains("`n")) { throw 'Invalid VHD test path.' }
 New-Item -ItemType Directory -Path $testRoot | Out-Null

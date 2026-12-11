@@ -9,6 +9,8 @@ internal static class VolumeFailureTests
         if (!volume.IsReady || volume.DriveFormat != "NTFS" || !volume.VolumeLabel.StartsWith("HS-Test-", StringComparison.Ordinal)
             || volume.TotalSize > 256L * 1024 * 1024 || !Paths.Equal(root, Path.Combine(volume.RootDirectory.FullName, "HoYoSharedReleaseTest")))
             throw new IOException("Low-disk tests require the dedicated small NTFS test VHD.");
+        if (new DriveInfo(Path.GetPathRoot(Path.GetTempPath())!).AvailableFreeSpace < Preflight.Reserve + 512L * 1024 * 1024)
+            throw new IOException("The host temporary volume has insufficient reserve for the isolated disk-full test.");
         Directory.CreateDirectory(root);
         string source = Path.Combine(Path.GetTempPath(), "HoYoSharedLowDisk-" + Guid.NewGuid().ToString("N"));
         string target = Path.Combine(root, "target"), survivor = Path.Combine(root, "survivor");
