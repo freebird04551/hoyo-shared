@@ -91,13 +91,13 @@ public static class Library
     public static void ValidateOwnership(Settings settings) => ValidateOwnership(settings, Load().Workspaces);
     internal static void ValidateOwnership(Settings settings, IEnumerable<WorkspaceReference> workspaces)
     {
-        var requested = settings.ClientsInOrder.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]).ToArray();
+        var requested = settings.Clients.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]).ToArray();
         foreach (var entry in workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)))
         {
             if (!File.Exists(Path.Combine(entry.Root, "Data", "settings.json")))
                 continue;
             var other = Settings.Load(entry.Root);
-            var owned = other.ClientsInOrder.Select(x => x.Directory).Concat([other.SharedDir, other.DataDir, other.CacheDir, other.BackupDir]);
+            var owned = other.Clients.Select(x => x.Directory).Concat([other.SharedDir, other.DataDir, other.CacheDir, other.BackupDir]).ToArray();
             if (requested.Any(path => owned.Any(existing => Paths.Inside(path, existing) || Paths.Inside(existing, path))))
                 throw new IOException("目录已经由另一游戏工作区管理，请选择独立目录。");
         }

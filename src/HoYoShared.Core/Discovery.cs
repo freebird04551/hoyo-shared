@@ -221,7 +221,7 @@ public static class Discovery
         {
             work = WorkspaceLayout.SuggestRoot(game.Id, anchor.Directory, token);
         }
-        var paths = game.Clients.ToDictionary(x => x.Id, x => config?.ClientsInOrder.FirstOrDefault(c => c.Info.Id == x.Id)?.Directory
+        var paths = game.Clients.ToDictionary(x => x.Id, x => config?.Clients.FirstOrDefault(c => c.Id == x.Id)?.Directory
             ?? candidates.FirstOrDefault(c => c.Id == x.Id)?.Directory ?? "");
         if (candidates.Count == 0)
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");

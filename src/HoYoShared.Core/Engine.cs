@@ -252,15 +252,16 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     void ValidateTransaction(Transaction t)
     {
-        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.ClientsInOrder.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.ClientsInOrder.Any(client => client.Info.Id == x.Region)))
+        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.Clients.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.Clients.Any(client => client.Id == x.Region)))
             throw new IOException("更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。");
         foreach (var x in t.Items)
         {
-            if (new[] { x.Root, x.Stage, x.Backup }.Any(p => string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p)))
+            string[] paths = [x.Root, x.Stage, x.Backup];
+            if (paths.Any(p => string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p)))
                 throw new IOException("更新记录中的路径无效，已保留现有文件。");
             if (!Paths.Equal(x.Root, c.ClientDirectory(x.Region)) || !Paths.Equal(x.Stage, layout.Stage(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
                 throw new IOException("更新记录中的目录与当前设置不一致，请确认资源目录。");
-            foreach (var p in new[] { x.Root, x.Stage, x.Backup })
+            foreach (var p in paths)
                 if (!Paths.Equal(p, Paths.Canonical(p)))
                     throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");
         }
@@ -384,9 +385,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     long RequiredSpace(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata, PreparationSources sources, Hashes hashes)
     {
         var localChunks = new HashSet<(string, int)>();
-        foreach (var client in c.ClientsInOrder)
+        foreach (var client in c.Clients)
         {
-            var old = Json.Read<Manifest>(layout.Manifest(client.Info.Id));
+            var old = Json.Read<Manifest>(layout.Manifest(client.Id));
             if (old == null) continue;
             foreach (var entry in old.Entries)
             {
@@ -605,7 +606,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             Log("获取正式资源清单：" + client.Name);
             var manifest = await official.Metadata(client.Id, c.Languages, cache, ct);
-            if (c.ClientsInOrder.FirstOrDefault(x => x.Info.Id == client.Id) is { } installed)
+            if (c.Clients.FirstOrDefault(x => x.Id == client.Id) is { } installed)
                 manifest = ResourceSelection.Apply(c.Game, client, installed.Directory, manifest);
             if (client.NeedsChannelSdk && manifest.Sdk == null)
                 throw new IOException("未获取到 B服登录组件信息，请稍后重试。");
@@ -675,7 +676,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;
         progress.Report("正在统计游戏与共享资源的磁盘占用…", true);
-        var roots = c.ClientsInOrder.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var roots = c.Clients.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
         foreach (var root in top)
             foreach (var path in Paths.Files(root, ct, path => progress.Report("统计目录：" + path)))
@@ -710,7 +711,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         if (File.Exists(layout.TransactionFile))
             throw new IOException("有未完成的更新，请先继续更新。");
         progress.Report("扫描并清理已识别的下载缓存…", true);
-        var metadata = c.ClientsInOrder.Select(x => (x.Info.Id, Manifest: Json.Read<Manifest>(layout.Manifest(x.Info.Id))))
+        var metadata = c.Clients.Select(x => (x.Id, Manifest: Json.Read<Manifest>(layout.Manifest(x.Id))))
             .Where(x => x.Manifest != null).ToDictionary(x => x.Id, x => x.Manifest!);
         bool complete = metadata.Count == c.Clients.Count;
         long size = CacheMaintenance.Run(c, complete ? metadata.Values.ToArray() : [], true, ct, message => progress.Report(message));
@@ -728,8 +729,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     IEnumerable<string> CurrentHashFiles(IReadOnlyDictionary<string, Manifest> metadata)
     {
-        foreach (var client in c.ClientsInOrder)
-            foreach (var file in metadata[client.Info.Id].Files)
+        foreach (var client in c.Clients)
+            foreach (var file in metadata[client.Id].Files)
             {
                 BeforeWrite();
                 yield return Paths.Safe(client.Directory, file.Name);

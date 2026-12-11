@@ -9,7 +9,7 @@ internal static class Preflight
         token.ThrowIfCancellationRequested();
         if (new DriveInfo(Native.VolumeRoot(settings.CacheDir)).AvailableFreeSpace < Reserve)
             throw new IOException("可用空间不足，请至少腾出 2 GiB 后重试。");
-        var folders = settings.ClientsInOrder.SelectMany(x => new[] { x.Directory, Path.GetDirectoryName(x.Directory)! })
+        var folders = settings.Clients.SelectMany(x => new[] { x.Directory, Path.GetDirectoryName(x.Directory)! })
             .Concat([settings.SharedDir, settings.CacheDir, settings.DataDir, settings.BackupDir]);
         var checkedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string folder in folders)
@@ -38,7 +38,7 @@ internal static class Preflight
                 if (Directory.Exists(renamed)) Paths.DeleteTree(renamed, parent);
             }
         }
-        foreach (var client in settings.ClientsInOrder)
+        foreach (var client in settings.Clients)
         {
             token.ThrowIfCancellationRequested();
             if (Directory.Exists(client.Directory)) Native.CheckRenameAccess(client.Directory);

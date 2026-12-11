@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- Remove unnecessary client-object projections in discovery, preflight, recovery validation, disk usage and cache maintenance.
+- Reuse ownership-check path collections and transaction paths instead of repeatedly enumerating or allocating them.
+- Keep features, sharing rules, configuration format and protection checks unchanged.
+
 ## 0.8.0
 
 - Publish the first regular release with resource sharing and updating, local and full verification, disk usage accounting and cache cleanup.
