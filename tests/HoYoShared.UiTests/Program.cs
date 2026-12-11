@@ -137,6 +137,13 @@ public static class Program
             Assert("Maintenance, verification, usage and cache controls remain", Button(window, "检查并更新三服").IsEnabled && Button(window, "完整校验").IsEnabled && Button(window, "实际磁盘占用").IsEnabled && Button(window, "清理下载缓存").IsEnabled);
             Locations(window).IsExpanded = true; window.UpdateLayout();
             var bili = Descendants<DockPanel>(window).Single(x => x.Children.OfType<TextBlock>().Any(t => t.Text == "B服客户端")).Children.OfType<TextBox>().Single();
+            var header = Descendants<System.Windows.Controls.Primitives.ToggleButton>(Locations(window)).Single();
+            var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(header)!;
+            var toggle = (System.Windows.Automation.Provider.IToggleProvider)peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Toggle);
+            toggle.Toggle(); window.UpdateLayout();
+            Assert("The styled setup header collapses its editable content", !Locations(window).IsExpanded && !bili.IsVisible);
+            toggle.Toggle(); window.UpdateLayout();
+            Assert("The styled setup header reopens its editable content", Locations(window).IsExpanded && bili.IsVisible);
             bili.Text = "";
             bool rejected = false;
             try { await window.Operate("update"); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }

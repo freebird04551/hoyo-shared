@@ -21,6 +21,8 @@
 src/
   HoYoShared.App/
     MainWindow.cs             游戏选择、客户端目录、进度与任务取消
+    Theme.xaml                深色界面的配色与控件模板
+    WindowAppearance.cs       匹配界面颜色的原生窗口标题栏
     SoftwareUpdates.cs        单次查询 GitHub 正式版本，不下载或安装
     ProgressBuffer.cs         只保留最新进度，限制状态文字长度
     UiProgressSession.cs      定时刷新状态、等待时长及操作结束隔离

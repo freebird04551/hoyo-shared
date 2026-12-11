@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- Refresh the interface with a HoYoPlay-inspired graphite palette, warm gold accents, rounded controls and selected-tab indicators.
+- Unify input, button, expander, scrollbar and tooltip styling; give task records and directory settings clearer hierarchy.
+- Match the native title bar to the dark interface while retaining standard dragging, resizing and window controls.
+- Preserve all maintenance actions, automatic software checks and configuration behavior; add coverage for the styled expander interaction.
+
 ## 0.8.4
 
 - Add compact game portraits before tab names, showing the portrait area without the company-name strip.
