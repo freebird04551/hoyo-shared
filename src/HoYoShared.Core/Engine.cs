@@ -15,6 +15,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
     readonly ChunkRequests chunks = new();
+    readonly LocalChunkReader localChunks = new();
     readonly Stopwatch idleTimer = Stopwatch.StartNew();
     readonly object idleGate = new();
     bool updating;
@@ -114,10 +115,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 try
                 {
-                    await using var f = new FileStream(loc.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.RandomAccess);
-                    f.Position = loc.Offset;
-                    byte[] raw = new byte[chunk.Size];
-                    await f.ReadExactlyAsync(raw, token);
+                    byte[] raw = await localChunks.Read(loc.Path, loc.Offset, chunk.Size, token);
                     if (Hashes.Digest(raw) == chunk.Md5)
                         return raw;
                 }
@@ -148,8 +146,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         finally { File.Delete(temp); }
         return data;
     }
-    public Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
-        => Reconstruct(entry, target, index, providers, hashes, ct, 8);
+    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
+    {
+        try { await Reconstruct(entry, target, index, providers, hashes, ct, 8); }
+        finally { localChunks.Clear(); }
+    }
     async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes, CancellationToken token, int parallelChunks)
     {
         token.ThrowIfCancellationRequested();
@@ -208,6 +209,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 throw new InvalidDataException("重建文件校验失败：" + entry.Name);
             token.ThrowIfCancellationRequested();
             BeforeWrite();
+            localChunks.Clear();
             File.Move(temp, target, true);
             progress.Bytes("重建完成 " + entry.Name, entry.Size, entry.Size, true);
         }
@@ -401,7 +403,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var pending = new List<Task<(Entry Entry, string Destination, bool Common)>>(2);
         async Task<(Entry, string, bool)> Rebuild(Entry entry, string destination, bool common)
         {
-            await Reconstruct(sources.DownloadEntry(entry), destination, index, providers, hashes, cancellation.Token, 4);
+            await Reconstruct(sources.DownloadEntry(item, entry), destination, index, providers, hashes, cancellation.Token, 4);
             return (entry, destination, common);
         }
         void Complete(Entry entry, string destination, bool common)
@@ -454,6 +456,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         {
             cancellation.Cancel();
             try { await Task.WhenAll(pending); } catch { /* Preserve the original failure. */ }
+            localChunks.Clear();
             progress.EndStage();
         }
         foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
@@ -862,5 +865,5 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var file in sdk!.Files)
                 yield return sdkCache.FilePath(sdk, file);
     }
-    public void Dispose() => official.Dispose();
+    public void Dispose() { localChunks.Dispose(); official.Dispose(); }
 }

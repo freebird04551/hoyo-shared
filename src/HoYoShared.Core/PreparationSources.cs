@@ -9,20 +9,42 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
         id => transaction.Items.SingleOrDefault(x => x.Region == id) is { } item ? new[] { item.Stage, item.Root }
             : settings.Clients.Where(x => x.Id == id).Select(x => x.Directory).ToArray());
     readonly Dictionary<string, Entry> cnFiles = metadata["cn"].Entries.ToDictionary(x => settings.Game.Normalize(x.Name), StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, HashSet<string>> sdkFiles = metadata.ToDictionary(x => x.Key,
+        x => x.Value.Sdk?.Files.Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? []);
+    readonly Dictionary<(string, Entry), Plan> plans = [];
 
-    public Entry DownloadEntry(Entry entry) => Engine.Preferred(entry, cnFiles, settings.Game) is { } preferred ? preferred with { Name = entry.Name } : entry;
+    sealed record Plan(bool Shareable, bool Common, ChannelSdk? Sdk, Entry Download, (string[] Roots, Entry Entry)[] Peers);
+    Plan Prepare(SwitchItem item, Entry entry)
+    {
+        if (plans.TryGetValue((item.Region, entry), out var plan)) return plan;
+        string name = settings.Game.Normalize(entry.Name);
+        Entry? Match(IReadOnlyDictionary<string, Entry> catalog) => catalog.TryGetValue(name, out var candidate)
+            && candidate.Size == entry.Size && candidate.Md5 == entry.Md5 ? candidate : null;
+        var peers = catalogs.Where(x => x.Key != item.Region).OrderBy(x => x.Key == "cn" ? 0 : 1)
+            .Select(x => (Roots: peerRoots[x.Key], Entry: Match(x.Value))).Where(x => x.Entry != null)
+            .Select(x => (Roots: x.Roots, Entry: x.Entry!)).ToArray();
+        bool shareable = settings.Game.CanShare(entry);
+        plan = new(shareable, shareable && peers.Any(x => settings.Game.CanShare(x.Entry)),
+            sdkFiles[item.Region].Contains(entry.Name) ? metadata[item.Region].Sdk : null, Match(cnFiles) ?? entry, peers);
+        plans.Add((item.Region, entry), plan);
+        return plan;
+    }
+    public Entry DownloadEntry(SwitchItem item, Entry entry)
+    {
+        var download = Prepare(item, entry).Download;
+        return download.Name == entry.Name ? download : download with { Name = entry.Name };
+    }
 
     // Reuse an independent file from this client only. Runtime files are copied
     // separately; config.ini is rewritten while preparing the new directory.
-    public bool CanLinkToStage(SwitchItem item, Entry entry, string source) => settings.Game.CanShare(entry)
+    public bool CanLinkToStage(SwitchItem item, Entry entry, string source) => Prepare(item, entry).Shareable
         || !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase)
             && Paths.Equal(source, Paths.Safe(item.Root, entry.Name)) && Native.Stat(source).Links == 1;
 
     public (string? Path, bool Common) Find(SwitchItem item, Entry entry)
     {
-        var peers = catalogs.Where(x => x.Key != item.Region).OrderBy(x => x.Key == "cn" ? 0 : 1)
-            .Select(x => (Region: x.Key, Entry: Engine.Preferred(entry, x.Value, settings.Game))).Where(x => x.Entry != null).ToArray();
-        bool common = settings.Game.CanShare(entry) && peers.Any(x => settings.Game.CanShare(x.Entry!));
+        var plan = Prepare(item, entry);
+        bool common = plan.Common;
         string stage = Paths.Safe(item.Stage, entry.Name);
         if (hashes.Matches(stage, entry)) return (stage, common);
         if (common)
@@ -32,17 +54,17 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
         }
         string own = Paths.Safe(item.Root, entry.Name);
         if (hashes.Matches(own, entry)) return (own, common);
-        if (metadata[item.Region].Sdk is { } sdk && sdk.Files.Any(x => x.Name.Equals(entry.Name, StringComparison.OrdinalIgnoreCase)))
+        if (plan.Sdk is { } sdk)
         {
             string path = sdkPath(sdk, entry);
             if (!hashes.Matches(path, entry)) throw new IOException("登录组件缓存校验失败，请重新检查更新。");
             return (path, common);
         }
-        foreach (var peer in peers)
+        foreach (var peer in plan.Peers)
         {
-            foreach (string root in peerRoots[peer.Region])
+            foreach (string root in peer.Roots)
             {
-                string path = Paths.Safe(root, peer.Entry!.Name);
+                string path = Paths.Safe(root, peer.Entry.Name);
                 if (hashes.Matches(path, entry)) return (path, common);
             }
         }

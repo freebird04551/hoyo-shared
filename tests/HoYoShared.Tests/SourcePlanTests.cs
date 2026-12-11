@@ -1,0 +1,57 @@
+using System.Diagnostics;
+using HoYoShared.Core;
+
+internal static class SourcePlanTests
+{
+    public static int Run(string temporaryRoot)
+    {
+        int passed = 0;
+        void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        bool Rejected(Action action) { try { action(); return false; } catch (IOException) { return true; } }
+        string root = Path.Combine(temporaryRoot, "SourcePlans");
+        var settings = Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global")), new("bili", Path.Combine(root, "Bili"))]);
+        byte[] bytes = [1, 2, 3];
+        Entry EntryFor(string region) => new() { Name = settings.Game.Client(region).DataDirectory + "/StreamingAssets/common.blk", Md5 = Hashes.Digest(bytes), Size = bytes.Length,
+            Download = new() { UrlPrefix = "https://" + region + ".mihoyo.com" } };
+        var cn = EntryFor("cn"); var global = EntryFor("global");
+        var login = new Entry { Name = "plugins/login.dll", Md5 = Hashes.Digest(bytes), Size = bytes.Length, Category = "channel-sdk" };
+        var sdk = new ChannelSdk { Md5 = Hashes.Digest([4]), Files = [login] };
+        var metadata = new Dictionary<string, Manifest> { ["cn"] = new() { Entries = [cn] }, ["global"] = new() { Entries = [global] }, ["bili"] = new() { Sdk = sdk } };
+        var items = settings.Clients.Select(client => new SwitchItem(client.Id, client.Directory, Path.Combine(root, "Stage", client.Id), Path.Combine(root, "Backup", client.Id), false)).ToList();
+        var item = items.Single(x => x.Region == "global");
+        using var hashes = new Hashes(settings.DataDir);
+        var sources = new PreparationSources(settings, new(Guid.NewGuid().ToString("N"), "building", items), metadata, hashes,
+            entry => Paths.Safe(settings.SharedDir, entry.Md5 + ".asset"), (_, entry) => Paths.Safe(Path.Combine(root, "SDK"), entry.Name));
+        void Write(string path, byte[] content) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
+        Test("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
+        var download = sources.DownloadEntry(item, global);
+        Test("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
+        string national = Paths.Safe(settings.ClientDirectory("cn"), cn.Name);
+        Write(national, bytes);
+        Test("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));
+        Write(national, [4, 5, 6]); File.SetLastWriteTimeUtc(national, DateTime.UtcNow.AddSeconds(1));
+        Test("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
+        string own = Paths.Safe(item.Root, global.Name), staged = Paths.Safe(item.Stage, global.Name);
+        Write(own, bytes); Write(staged, bytes);
+        Test("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));
+        Native.DeleteName(staged);
+        Test("Deleting a planned staged source falls back to the current live client", Paths.Equal(sources.Find(item, global).Path!, own));
+        string sdkFile = Paths.Safe(Path.Combine(root, "SDK"), login.Name);
+        Write(sdkFile, bytes);
+        var bili = items.Single(x => x.Region == "bili");
+        Test("Indexed SDK membership preserves independent component copies", Paths.Equal(sources.Find(bili, login).Path!, sdkFile) && !sources.CanLinkToStage(bili, login, sdkFile));
+        Write(sdkFile, [6, 5, 4]); File.SetLastWriteTimeUtc(sdkFile, DateTime.UtcNow.AddSeconds(2));
+        Test("A reused SDK plan rechecks the cached component before copying it", Rejected(() => sources.Find(bili, login)));
+
+        string link = Path.Combine(item.Stage, "linked"), target = Path.Combine(item.Stage, "target");
+        Directory.CreateDirectory(target);
+        var linked = global with { Name = "linked/common.blk" };
+        sources.Find(item, linked);
+        using (var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!)
+        { process.WaitForExit(); if (process.ExitCode != 0) throw new Exception(process.StandardError.ReadToEnd()); }
+        try { Test("A cached source plan still rejects a junction introduced between phases", Rejected(() => sources.Find(item, linked))); }
+        finally { Directory.Delete(link); }
+        return passed;
+    }
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.15
+
+- Reuse per-task source plans across space estimation and preparation, including normalized-name matches, sharing eligibility, SDK membership and official-server download preference; continue resolving and verifying actual files on every lookup.
+- Reuse up to sixteen local source handles with eight offset-based reads at a time, evict idle handles and release them before file publication and directory switching, on cancellation and after standalone reconstruction.
+- Cover source changes, newly introduced junctions, concurrent offsets, bounded handle reuse, active-reader cleanup and complete offline client switching with regression tests.
+
 ## 0.9.14
 
 - Share in-flight resource-block reads by checksum and size, avoiding duplicate downloads, decompression and cache writes during concurrent reconstruction.
