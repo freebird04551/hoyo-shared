@@ -7,7 +7,14 @@ dotnet build HoYoShared.slnx -c Release
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ~~~
 
-构建脚本执行核心和 WPF 界面测试，生成独立 EXE、ZIP 与 SHA256 校验文件。分发包包含运行库，无需另装 .NET。
+构建脚本只生成独立 EXE、ZIP 与 SHA256 校验文件，不运行测试。分发包包含运行库，无需另装 .NET。
+
+需要检查改动时，可在本机按需运行：
+
+~~~powershell
+dotnet run --project tests/HoYoShared.Tests -c Release
+dotnet run --project tests/HoYoShared.UiTests -c Release
+~~~
 
 测试使用隔离目录、真实 NTFS 硬链接和模拟网络，覆盖共享策略、游戏隔离、分类资源、渠道组件、事务恢复、网络停滞、取消、复制／清理中断、目录配置变动和界面消息压力。测试不会操作用户真实游戏。
 
@@ -17,4 +24,4 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 常规测试包含真实子进程终止后的恢复验证。管理员终端可执行 `./scripts/Test-LowDisk.ps1`，仅在隔离的小型测试 VHD 中验证真实磁盘已满行为。流程见 [测试与发布](release-acceptance.md)。
 
-GitHub 工作流位于 `.github/workflows`。普通提交和拉取请求运行 Windows 测试、打包和磁盘异常测试；推送与程序版本一致的 `v*` 标签才触发发布。发布流程在检查通过后上传 EXE、ZIP 和 SHA256 校验文件。
+GitHub 不运行自动测试，提交、拉取请求和标签推送也不会自动触发工作流。需要发布时，在 Actions 的 Release 工作流中手动选择与程序版本一致的 `v*` 标签并运行；它只校对标签、打包和上传 EXE、ZIP 与 SHA256 校验文件。

@@ -3,10 +3,6 @@ $repo = Split-Path $PSScriptRoot -Parent
 $packageVersion = ([xml](Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw)).Project.PropertyGroup.Version
 Push-Location $repo
 try {
-    dotnet run --project tests/HoYoShared.Tests -c Release
-    if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
-    dotnet run --project tests/HoYoShared.UiTests -c Release
-    if ($LASTEXITCODE -ne 0) { throw 'UI regression tests failed.' }
     dotnet publish src/HoYoShared.App -c Release -r win-x64 --self-contained true -o dist/publish --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
     New-Item -ItemType Directory -Force dist | Out-Null

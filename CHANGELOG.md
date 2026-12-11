@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Remove cloud test workflows and automatic release triggers; keep tests available for local use on demand.
+- Make the release workflow manual and limit it to version validation, packaging and publication.
+
 ## 0.9.3
 
 - Keep the complete directory card in the page flow instead of cropping it in a separate scrolling area.
