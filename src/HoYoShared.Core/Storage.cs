@@ -89,7 +89,7 @@ public sealed record Settings
         var clients = ClientsInOrder;
         if (clients.Select(x => x.Info.Id).Distinct().Count() != clients.Count)
             throw new IOException("请至少填写一个区服的游戏目录，同一区服不能重复配置。");
-        string[] leaves = [.. clients.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir, Path.Combine(Root, "Manager")];
+        string[] leaves = [.. clients.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir];
         foreach (string p in leaves)
         {
             if (string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p) || Paths.Equal(p, Path.GetPathRoot(p)!))

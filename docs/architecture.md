@@ -56,7 +56,7 @@ tests/
 
 ```text
 E:\HoYoShared\
-  Manager\HoYoShared.exe
+  HoYoShared.exe
   Games\
     Genshin\
       Shared\objects\
