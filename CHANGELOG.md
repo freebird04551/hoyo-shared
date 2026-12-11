@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.9
+
+- Reuse completed whole-file reconstruction checks through the existing fingerprint cache after rename and hardlink publication; changed files and forced verification still read the content.
+- Link verified, unchanged files from the same client into staging when they have no other hardlinks and will not be rewritten; keep cross-client programs, SDK cache files, configuration and runtime data independent.
+- Account for staged file reuse in disk-space estimates and cover cancellation, read-only files, switch failures and real process-crash recovery.
+- Remove the obsolete Manager directory reservation and redundant manifest-category accumulation.
+
 ## 0.9.8
 
 - Read official launcher installation records with read/write/delete sharing so normal launcher activity does not block discovery.

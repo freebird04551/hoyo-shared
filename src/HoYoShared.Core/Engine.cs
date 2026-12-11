@@ -130,9 +130,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         finally { File.Delete(temp); }
         return data;
     }
-    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
+    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
     {
         ct.ThrowIfCancellationRequested();
+        using var ownedHashes = hashes == null ? new Hashes(c.DataDir, ct, (e, read) => progress.Bytes("校验重建文件 " + e.Name, read, e.Size)) : null;
         official.Progress = progress.Transfer;
         ManifestParser.Validate(entry);
         progress.Bytes("重建 " + entry.Name, 0, entry.Size, true);
@@ -162,7 +163,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 file.Flush(true);
             }
             progress.Report("校验重建文件：" + entry.Name, true);
-            if (Hashes.Digest(temp, ct, read => progress.Bytes("校验重建文件 " + entry.Name, read, entry.Size)) != entry.Md5)
+            if (!(hashes ?? ownedHashes!).Matches(temp, entry, true))
                 throw new InvalidDataException("重建文件校验失败：" + entry.Name);
             BeforeWrite(true);
             File.Move(temp, target, true);
@@ -361,7 +362,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             if (source != null && Paths.Equal(source, dest)) continue;
             if (source != null)
             {
-                if (c.Game.CanShare(e))
+                if (sources.CanLinkToStage(item, e, source))
                     Native.Link(source, dest);
                 else
                     Copy(source, dest, "复制独立文件");
@@ -369,7 +370,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             else
             {
                 if (File.Exists(dest)) Native.DeleteName(dest);
-                await Reconstruct(sources.DownloadEntry(e), dest, index, providers);
+                await Reconstruct(sources.DownloadEntry(e), dest, index, providers, hashes);
             }
             if (!hashes.Matches(dest, e))
                 throw new IOException("暂存文件校验失败：" + e.Name);
@@ -407,7 +408,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 BeforeWrite();
                 var source = sources.Find(item, entry);
                 bool staged = source.Path != null && Paths.Equal(source.Path, Paths.Safe(item.Stage, entry.Name));
-                if (staged || c.Game.CanShare(entry) && (source.Path != null || source.Common && !materialized.Add((entry.Md5, entry.Size)))) continue;
+                if (staged || source.Path != null && sources.CanLinkToStage(item, entry, source.Path)
+                    || c.Game.CanShare(entry) && source.Common && !materialized.Add((entry.Md5, entry.Size))) continue;
                 need = checked(need + entry.Size);
                 if (source.Path != null) continue;
                 foreach (var chunk in entry.Chunks)

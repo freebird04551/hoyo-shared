@@ -34,14 +34,18 @@ internal static class CrashRecoveryTests
             {
                 var settings = Prepare(Path.Combine(temporaryRoot, "ProcessCrashes", game.Id, boundary), game.Id);
                 var identities = settings.ClientsInOrder.ToDictionary(x => x.Info.Id, x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id);
+                var reused = settings.Clients.ToDictionary(x => x.Id, x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id);
                 Interrupt(settings, boundary);
                 using (var engine = new Engine(settings, _ => { })) engine.Recover();
                 Test(game.Id + " recovers after a real process kill at " + boundary, () => settings.ClientsInOrder.All(x => boundary == "committed"
                     ? Paths.Version(x.Directory) == "2.0.0"
-                    : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id]));
+                    : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id])
+                    && settings.Clients.All(x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Id]));
                 using (var engine = new Engine(settings, _ => { }, source: new Source(game)) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
                 Test(game.Id + " resumes to a complete shared installation after " + boundary, () => !File.Exists(new WorkspaceLayout(settings).TransactionFile)
-                    && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0" && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data")
+                    && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0" && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data"
+                        && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Info.Id]
+                        && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Links == 1)
                     && Native.Stat(Resource(settings, "cn")).Id == Native.Stat(Resource(settings, "global")).Id);
             }
         foreach (int code in new[] { 5, 112 })
@@ -92,6 +96,7 @@ internal static class CrashRecoveryTests
             Directory.CreateDirectory(client.Directory);
             File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=1.0.0\nchannel=1\n");
             File.WriteAllText(Path.Combine(client.Directory, client.Info.Executable), "old executable " + client.Info.Id);
+            File.WriteAllText(Path.Combine(client.Directory, "unchanged.dll"), "unchanged binary fixture");
             File.WriteAllText(Path.Combine(client.Directory, "keep.txt"), "personal data");
         }
         Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
@@ -100,14 +105,15 @@ internal static class CrashRecoveryTests
     sealed class Source(GameDefinition game) : Official(game)
     {
         readonly GameDefinition profile = game;
-        static readonly byte[] Executable = Encoding.UTF8.GetBytes("new executable fixture"), Resource = Encoding.UTF8.GetBytes("new immutable resource fixture");
+        static readonly byte[] Executable = Encoding.UTF8.GetBytes("new executable fixture"), Resource = Encoding.UTF8.GetBytes("new immutable resource fixture"), Unchanged = Encoding.UTF8.GetBytes("unchanged binary fixture");
         static Entry Entry(string name, byte[] data) => new() { Name = name, Md5 = Hashes.Digest(data), Size = data.Length,
             Chunks = [new() { Id = Hashes.Digest(data), Md5 = Hashes.Digest(data), Size = data.Length, CompressedSize = data.Length }], Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token)
         {
             var client = profile.Client(region);
-            return Task.FromResult(new Manifest { Version = "2.0.0", Entries = [Entry(client.Executable, Executable), Entry(client.DataDirectory + "/StreamingAssets/test.blk", Resource)] });
+            return Task.FromResult(new Manifest { Version = "2.0.0", Entries = [Entry(client.Executable, Executable), Entry("unchanged.dll", Unchanged), Entry(client.DataDirectory + "/StreamingAssets/test.blk", Resource)] });
         }
-        public override Task<byte[]> Get(string url, int limit, CancellationToken token) => Task.FromResult(url.EndsWith(Hashes.Digest(Resource), StringComparison.Ordinal) ? Resource : Executable);
+        public override Task<byte[]> Get(string url, int limit, CancellationToken token) => Task.FromResult(url.EndsWith(Hashes.Digest(Resource), StringComparison.Ordinal) ? Resource
+            : url.EndsWith(Hashes.Digest(Unchanged), StringComparison.Ordinal) ? Unchanged : Executable);
     }
 }

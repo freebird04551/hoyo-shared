@@ -351,6 +351,7 @@ try
     count += ReleaseSafetyTests.Run(root);
     count += VerificationTests.Run(root);
     count += ProcessingTests.Run(root);
+    count += UpdateOptimizationTests.Run(root);
     count += RecoveryTests.Run(root);
     count += CrashRecoveryTests.Run(root);
     Console.WriteLine($"{count} tests passed.");

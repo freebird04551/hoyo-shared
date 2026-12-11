@@ -12,6 +12,12 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
 
     public Entry DownloadEntry(Entry entry) => Engine.Preferred(entry, cnFiles, settings.Game) is { } preferred ? preferred with { Name = entry.Name } : entry;
 
+    // Reuse an independent file from this client only. Runtime files are copied
+    // separately; config.ini is rewritten while preparing the new directory.
+    public bool CanLinkToStage(SwitchItem item, Entry entry, string source) => settings.Game.CanShare(entry)
+        || !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase)
+            && Paths.Equal(source, Paths.Safe(item.Root, entry.Name)) && Native.Stat(source).Links == 1;
+
     public (string? Path, bool Common) Find(SwitchItem item, Entry entry)
     {
         var peers = catalogs.Where(x => x.Key != item.Region).OrderBy(x => x.Key == "cn" ? 0 : 1)
