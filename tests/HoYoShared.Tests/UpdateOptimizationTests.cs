@@ -106,8 +106,11 @@ internal static class UpdateOptimizationTests
                     && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
                 && File.Exists(layout.TransactionFile));
         Write(Path.Combine(cn, "prefs.txt"), Encoding.UTF8.GetBytes("latest preferences"));
-        using (var engine = new Engine(settings, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } })
+        var preparationMessages = new List<string>();
+        using (var engine = new Engine(settings, preparationMessages.Add, source: new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } })
             engine.Update().GetAwaiter().GetResult();
+        Test("Resuming verified staging advances each client's real preparation count to completion", () => new[] { "官服", "国际服" }
+            .All(name => preparationMessages.Any(message => message.StartsWith("准备" + name + " 100.0% · 5/5 文件"))));
         Test("Resuming commits reused own files and preserves read-only attributes", () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0"
             && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
             && File.GetAttributes(Path.Combine(cn, game.Client("cn").Executable)).HasFlag(FileAttributes.ReadOnly));

@@ -78,6 +78,37 @@ internal static class VerificationTests
         File.WriteAllBytes(file, new byte[content.Length]);
         using (var changed = new Hashes(data))
             Test("A changed file cannot reuse the earlier successful hash result", () => !changed.Matches(file, entry));
+
+        var first = new Entry { Name = "first.bin", Size = 25 };
+        var second = new Entry { Name = new string('x', 300) + ".blk", Size = 75 };
+        var preparing = new StageProgress(progress.Add);
+        preparing.StartPreparation("国际服", [first, second]);
+        Test("Preparation shows its client, percentage and file count immediately", () => progress[^1].StartsWith("准备国际服 0.0%") && progress[^1].Contains("0/2 文件"));
+        preparing.Prepared(first);
+        preparing.Bytes("重建 " + second.Name, 30, 75, true);
+        Test("Long resource paths leave overall and current-file percentages at the front", () => progress[^1].StartsWith("准备国际服 25.0% · 1/2 文件 · 当前 40.0%") && progress[^1].IndexOf(second.Name, StringComparison.Ordinal) > 0);
+        Thread.Sleep(1100);
+        preparing.Transfer(new(50, 100, 1));
+        Test("Downloaded bytes cannot advance the completed preparation percentage", () => progress[^1].StartsWith("准备国际服 25.0%") && progress[^1].Contains("下载资源块 50.0%"));
+        preparing.Transfer(new(0, null, 2, true));
+        Test("Network retries preserve the preparation total and completed file count", () => progress[^1].StartsWith("准备国际服 25.0% · 1/2 文件") && progress[^1].Contains("正在重试"));
+        preparing.Prepared(second);
+        Test("Preparation reaches 100 percent only after all resources are verified", () => progress[^1].StartsWith("准备国际服 100.0% · 2/2 文件"));
+        preparing.EndPreparation();
+        preparing.Report("保留运行文件", true);
+        Test("Subsequent stages cannot inherit a completed preparation percentage", () => progress[^1] == "保留运行文件");
+        preparing.StartPreparation("官服", [new() { Name = "empty-a" }, new() { Name = "empty-b" }]);
+        preparing.Prepared(new());
+        preparing.Report("核对空文件", true);
+        Test("Zero-byte resources use completed file counts without dividing by zero", () => progress[^1].StartsWith("准备官服 50.0% · 1/2 文件"));
+        preparing.EndPreparation();
+        preparing.Report("已取消", true);
+        Test("Ending incomplete preparation does not announce false completion", () => progress[^1] == "已取消");
+        preparing.StartPreparation("国际服", [new() { Size = 1000000 }, new() { Size = 1 }]);
+        preparing.Prepared(new() { Size = 1000000 });
+        preparing.Report("仍有文件未校验", true);
+        Test("Rounding cannot display 100 percent before the last resource completes", () => progress[^1].StartsWith("准备国际服 99.9% · 1/2 文件"));
+        preparing.EndPreparation();
         return passed;
     }
 }

@@ -23,7 +23,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     void Log(string s)
     {
         BeforeWrite();
-        emit(s);
+        progress.Report(s, true);
     }
     void BeforeWrite(bool force = false)
     {
@@ -353,30 +353,39 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             BeforeWrite();
             if (!kept.Contains(Path.GetRelativePath(item.Stage, path).Replace('\\', '/'))) Native.DeleteName(path);
         }
-        int i = 0;
-        foreach (var e in files)
+        progress.StartPreparation(c.Game.Client(item.Region).Name, files);
+        try
         {
-            Log($"准备{c.Game.Client(item.Region).Name} {++i}/{files.Count}：{e.Name}");
-            string dest = Paths.Safe(item.Stage, e.Name);
-            var (source, common) = sources.Find(item, e);
-            if (source != null && Paths.Equal(source, dest)) continue;
-            if (source != null)
+            foreach (var e in files)
             {
-                if (sources.CanLinkToStage(item, e, source))
-                    Native.Link(source, dest);
+                Log("正在准备：" + e.Name);
+                string dest = Paths.Safe(item.Stage, e.Name);
+                var (source, common) = sources.Find(item, e);
+                if (source != null && Paths.Equal(source, dest))
+                {
+                    progress.Prepared(e);
+                    continue;
+                }
+                if (source != null)
+                {
+                    if (sources.CanLinkToStage(item, e, source))
+                        Native.Link(source, dest);
+                    else
+                        Copy(source, dest, "复制独立文件");
+                }
                 else
-                    Copy(source, dest, "复制独立文件");
+                {
+                    if (File.Exists(dest)) Native.DeleteName(dest);
+                    await Reconstruct(sources.DownloadEntry(e), dest, index, providers, hashes);
+                }
+                if (!hashes.Matches(dest, e))
+                    throw new IOException("暂存文件校验失败：" + e.Name);
+                if (common)
+                    Native.Link(Publish(dest, e, hashes), dest);
+                progress.Prepared(e);
             }
-            else
-            {
-                if (File.Exists(dest)) Native.DeleteName(dest);
-                await Reconstruct(sources.DownloadEntry(e), dest, index, providers, hashes);
-            }
-            if (!hashes.Matches(dest, e))
-                throw new IOException("暂存文件校验失败：" + e.Name);
-            if (common)
-                Native.Link(Publish(dest, e, hashes), dest);
         }
+        finally { progress.EndPreparation(); }
         foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);

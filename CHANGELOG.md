@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.10
+
+- Show per-client preparation percentage and verified file counts throughout copying, reconstruction, downloads and checksum reads, including already prepared resources on resume.
+- Put percentages and byte counts before long paths; distinguish resource-block download progress from completed preparation.
+- Keep incomplete preparation below 100%, handle zero-byte resources and clear the preparation context on completion, cancellation or failure.
+
 ## 0.9.9
 
 - Reuse completed whole-file reconstruction checks through the existing fingerprint cache after rename and hardlink publication; changed files and forced verification still read the content.
