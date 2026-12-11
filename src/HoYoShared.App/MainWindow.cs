@@ -19,6 +19,7 @@ public sealed class MainWindow : Window
     readonly StackPanel fields = new();
     readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     readonly Border logCard;
+    readonly WrapPanel actions = new() { Margin = new Thickness(0, 12, 0, 6) };
     readonly TabControl games = new() { Margin = new Thickness(14, 12, 14, 0), BorderThickness = new Thickness(0), Padding = new Thickness(0) };
     readonly Button update;
     readonly Button releasePage, softwareUpdate;
@@ -124,7 +125,6 @@ public sealed class MainWindow : Window
         versions.FontSize = 11;
         versions.Margin = new Thickness(0, 4, 0, 0);
         setupFields.Children.Add(versions);
-        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
         Grid.SetRow(actions, 1);
         body.Children.Add(actions);
         update = Button("检查并更新", () => Operate("update"), true);
@@ -133,7 +133,7 @@ public sealed class MainWindow : Window
         actions.Children.Add(Button("完整校验", () => Operate("verify")));
         actions.Children.Add(Button("实际磁盘占用", () => Operate("usage")));
         actions.Children.Add(Button("清理下载缓存", () => Operate("clear-cache")));
-        cancel.Margin = new Thickness(0, 0, 6, 6);
+        cancel.Margin = new Thickness(0, 0, 0, 6);
         cancel.Click += (_, _) => { cancellation?.Cancel(); status.Text = "正在取消…"; };
         actions.Children.Add(cancel);
         logCard = Card();
@@ -314,6 +314,10 @@ public sealed class MainWindow : Window
     {
         if (!IsLoaded || closeRequested || WindowState != WindowState.Normal) return;
         var area = SystemParameters.WorkArea;
+        UpdateLayout();
+        double targetWidth = Math.Clamp(Math.Ceiling(ActualWidth - actions.ActualWidth + actions.Children.OfType<Button>().Sum(x => x.DesiredSize.Width)) + 1,
+            MinWidth, Math.Max(MinWidth, area.Width - 32));
+        if (Math.Abs(targetWidth - ActualWidth) > 1) Width = targetWidth;
         // Fit the directory's natural height and the minimum log height.
         // Extra log space from a taller window must not prevent shrinking.
         for (int pass = 0; pass < 3; pass++)

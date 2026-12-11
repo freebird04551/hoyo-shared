@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.9.4
 
+- Keep the directory heading and chevron warm gold regardless of keyboard focus.
+- Fit the compact window width to one contiguous action row without wrapping or spreading buttons apart.
+- Remove the game-tab focus outline, keeping the selected background and gold underline.
 - Remove cloud test workflows and automatic release triggers; keep tests available for local use on demand.
 - Make the release workflow manual and limit it to version validation, packaging and publication.
 

@@ -115,7 +115,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabItem">
-                    <Border x:Name="Chrome" CornerRadius="8" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+                    <Border x:Name="Chrome" CornerRadius="8" Background="Transparent">
                         <Grid>
                             <ContentPresenter ContentSource="Header" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
                             <Border x:Name="Mark" Height="2" Background="{StaticResource Accent}" VerticalAlignment="Bottom" Margin="10,0,10,0" CornerRadius="1" Visibility="Collapsed" />
@@ -128,7 +128,7 @@
                             <Setter TargetName="Chrome" Property="Background" Value="#2B303A" />
                             <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Accent}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="{StaticResource Accent}" /></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Opacity" Value="0.4" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -137,7 +137,7 @@
     </Style>
 
     <Style x:Key="ExpanderHeader" TargetType="ToggleButton">
-        <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+        <Setter Property="Foreground" Value="{StaticResource Accent}" />
         <Setter Property="FontSize" Value="14" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Cursor" Value="Hand" />
@@ -149,13 +149,11 @@
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                             <ContentPresenter VerticalAlignment="Center" />
-                            <Path x:Name="Arrow" Grid.Column="1" Data="M 0 0 L 4 4 L 8 0" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.5" VerticalAlignment="Center" Margin="12,0,2,0" RenderTransformOrigin="0.5,0.5" />
+                            <Path x:Name="Arrow" Grid.Column="1" Data="M 0 0 L 4 4 L 8 0" Stroke="{StaticResource Accent}" StrokeThickness="1.5" VerticalAlignment="Center" Margin="12,0,2,0" RenderTransformOrigin="0.5,0.5" />
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True"><Setter TargetName="Arrow" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180" /></Setter.Value></Setter></Trigger>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Arrow" Property="Stroke" Value="{StaticResource Accent}" /></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="{StaticResource Accent}" /><Setter TargetName="Arrow" Property="Stroke" Value="{StaticResource Accent}" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

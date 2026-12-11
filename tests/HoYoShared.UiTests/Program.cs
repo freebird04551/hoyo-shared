@@ -45,6 +45,17 @@ public static class Program
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    static void AssertActionRow(Window window)
+    {
+        window.UpdateLayout();
+        var cancel = Button(window, "取消任务");
+        var row = (WrapPanel)cancel.Parent;
+        var buttons = row.Children.OfType<Button>().ToArray();
+        double top = buttons[0].TranslatePoint(new Point(0, 0), row).Y;
+        Assert("Maintenance buttons remain together on a single row", buttons.All(x => Math.Abs(x.TranslatePoint(new Point(0, 0), row).Y - top) <= 1));
+        double right = cancel.TranslatePoint(new Point(cancel.ActualWidth, 0), row).X;
+        Assert("The compact window ends at the action row without a large trailing gap", Math.Abs(row.ActualWidth - right) <= 3);
+    }
     static void SavePreview(Window window, string path)
     {
         window.UpdateLayout();
@@ -146,6 +157,7 @@ public static class Program
             var taskLog = Descendants<TextBox>(window).Single(x => x.IsReadOnly);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
+            AssertActionRow(window);
             double normalHeight = window.Height, normalActualHeight = window.ActualHeight, normalLogHeight = taskLog.ActualHeight;
             window.Height = Math.Min(normalHeight + 180, SystemParameters.WorkArea.Height - 32);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -229,6 +241,8 @@ public static class Program
             double longerPageHeight = window.Height;
             Locations(window).IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            AssertActionRow(window);
             window.Height = window.MinHeight;
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
