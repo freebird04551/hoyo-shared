@@ -4,6 +4,7 @@
   "stable_clients": [],
   "automated_validation": {
     "status": "passed",
+    "revision": "8abad4df09e8694021100e2cc44957926a09a9d8",
     "core_tests": 305,
     "ui_tests": 60,
     "environment": "GitHub-hosted Windows Server 2025, .NET 10",

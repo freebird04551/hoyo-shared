@@ -86,6 +86,21 @@ internal static class ReleaseSafetyTests
             File.Delete(transaction);
         }
         string badStage = Path.Combine(settings.CacheDir, "detach", Guid.NewGuid().ToString("N"));
+        string old = Path.Combine(root, "readonly-old"), alias = Path.Combine(root, "readonly-alias"), replacement = Path.Combine(root, "replacement");
+        File.WriteAllText(old, "old"); File.WriteAllText(replacement, "new"); Native.Link(old, alias);
+        File.SetAttributes(old, FileAttributes.ReadOnly);
+        try
+        {
+            Native.Link(replacement, alias);
+            Test("Sharing can replace a read-only destination without changing its surviving original links", () => File.ReadAllText(old) == "old"
+                && File.GetAttributes(old).HasFlag(FileAttributes.ReadOnly) && Native.Stat(alias).Id == Native.Stat(replacement).Id);
+            File.SetAttributes(replacement, FileAttributes.ReadOnly);
+            string input = Path.Combine(root, "copy-input"); File.WriteAllText(input, "independent replacement");
+            Native.Copy(input, alias);
+            Test("Independent copying replaces a read-only destination without changing other links", () => File.ReadAllText(alias) == "independent replacement"
+                && File.ReadAllText(replacement) == "new" && File.GetAttributes(replacement).HasFlag(FileAttributes.ReadOnly) && Native.Stat(alias).Links == 1);
+        }
+        finally { File.SetAttributes(old, FileAttributes.Normal); File.SetAttributes(replacement, FileAttributes.Normal); }
         Directory.CreateDirectory(badStage);
         File.WriteAllText(Path.Combine(badStage, "personal.txt"), "keep");
         using (var engine = new Engine(settings, _ => { }) { IdleCheck = () => { } })

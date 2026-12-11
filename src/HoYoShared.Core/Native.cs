@@ -107,9 +107,9 @@ public static class Native
         {
             if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
-            File.Move(tmp, target, true);
+            Replace(tmp, target);
         }
-        finally { File.Delete(tmp); }
+        finally { if (File.Exists(tmp)) DeleteName(tmp); }
     }
     public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null)
     {
@@ -133,7 +133,7 @@ public static class Native
             token.ThrowIfCancellationRequested();
             if (!copied)
                 throw new Win32Exception(code);
-            File.Move(tmp, target, true);
+            Replace(tmp, target);
         }
         finally { if (File.Exists(tmp)) DeleteName(tmp); }
     }
@@ -164,22 +164,28 @@ public static class Native
             if (Hashes.Digest(path, token) != Hashes.Digest(temporary, token) || Stat(path).Fingerprint != before.Fingerprint)
                 throw new IOException("恢复独立文件期间原文件发生变化，请退出游戏和启动器后重试。");
             token.ThrowIfCancellationRequested();
-            byte[] name = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(path));
-            int offset = (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Name));
-            int size = checked(offset + name.Length + 2);
-            IntPtr buffer = Marshal.AllocHGlobal(size);
-            try
-            {
-                Marshal.Copy(new byte[size], 0, buffer, size);
-                Marshal.WriteInt32(buffer, 0, 0x41); // REPLACE_IF_EXISTS | IGNORE_READONLY_ATTRIBUTE
-                Marshal.WriteInt32(buffer, (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Length)), name.Length);
-                Marshal.Copy(name, 0, IntPtr.Add(buffer, offset), name.Length);
-                using var handle = CreateFileW(temporary, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
-                if (handle.IsInvalid || !SetFileInformationByHandle(handle, 22, buffer, (uint)size))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), path);
-            }
-            finally { Marshal.FreeHGlobal(buffer); }
+            Replace(temporary, path);
         }
         finally { if (File.Exists(temporary)) DeleteName(temporary); }
+    }
+    static void Replace(string source, string target)
+    {
+        if (!File.Exists(target) || !File.GetAttributes(target).HasFlag(FileAttributes.ReadOnly))
+        { File.Move(source, target, true); return; }
+        byte[] name = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(target));
+        int offset = (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Name));
+        int size = checked(offset + name.Length + 2);
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.Copy(new byte[size], 0, buffer, size);
+            Marshal.WriteInt32(buffer, 0, 0x41); // REPLACE_IF_EXISTS | IGNORE_READONLY_ATTRIBUTE
+            Marshal.WriteInt32(buffer, (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Length)), name.Length);
+            Marshal.Copy(name, 0, IntPtr.Add(buffer, offset), name.Length);
+            using var handle = CreateFileW(source, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            if (handle.IsInvalid || !SetFileInformationByHandle(handle, 22, buffer, (uint)size))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), target);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 }

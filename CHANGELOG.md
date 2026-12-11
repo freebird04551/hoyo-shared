@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0-rc.2
+
+- Allow verified hardlink and independent-copy replacements of read-only destination names without changing the content or attributes of surviving links.
+- Add read-only re-sharing and replacement regression coverage; retain the release-readiness features and acceptance gates from rc.1.
+
 ## 0.8.0-rc.1
 
 - Check write, hardlink and directory-switch access before requesting downloads; validate incomplete current-format settings and library records without overwriting them.

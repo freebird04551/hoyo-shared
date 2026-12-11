@@ -23,6 +23,14 @@ internal static class VolumeFailureTests
                 || Native.Stat(target).Id != Native.Stat(survivor).Id || Directory.EnumerateFiles(root, "*.copy").Any())
                 throw new IOException("Low-disk copying did not preserve the old data and clear its partial file.");
             Console.WriteLine("PASS Real NTFS disk-full copying preserves existing files and hardlinks and removes partial data.");
+            var settings = Settings.Create(Path.Combine(root, "Workspace"), "genshin", [new("cn", Path.Combine(root, "Client"))]);
+            using var sourceClient = new Source(settings.Game);
+            using var engine = new Engine(settings, _ => { }, source: sourceClient) { IdleCheck = () => { } };
+            bool blocked = false;
+            try { engine.Update().GetAwaiter().GetResult(); }
+            catch (IOException error) when (error.Message.Contains("2 GiB", StringComparison.Ordinal)) { blocked = true; }
+            if (!blocked || sourceClient.Calls != 0) throw new IOException("Low-space preflight did not stop before networking.");
+            Console.WriteLine("PASS Real low-space preflight stops before any metadata or resource request.");
             return 0;
         }
         finally
@@ -30,5 +38,11 @@ internal static class VolumeFailureTests
             File.Delete(source);
             Paths.DeleteTree(root, volume.RootDirectory.FullName);
         }
+    }
+    sealed class Source(GameDefinition game) : Official(game)
+    {
+        public int Calls { get; private set; }
+        public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token)
+        { Calls++; throw new IOException("Network must not be reached."); }
     }
 }
