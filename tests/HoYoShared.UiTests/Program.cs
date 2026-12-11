@@ -136,11 +136,12 @@ public static class Program
             var taskLog = Descendants<TextBox>(window).Single(x => x.IsReadOnly);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
-            double normalHeight = window.Height, normalLogHeight = taskLog.ActualHeight;
-            window.Height += 180;
+            double normalHeight = window.Height, normalActualHeight = window.ActualHeight, normalLogHeight = taskLog.ActualHeight;
+            window.Height = Math.Min(normalHeight + 180, SystemParameters.WorkArea.Height - 32);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
-            Assert("Increasing window height expands the task log", taskLog.ActualHeight >= normalLogHeight + 160);
+            double heightGrowth = window.ActualHeight - normalActualHeight;
+            Assert($"Increasing window height expands the task log (window +{heightGrowth:0.#}, log +{taskLog.ActualHeight - normalLogHeight:0.#})", heightGrowth > 1 && taskLog.ActualHeight >= normalLogHeight + heightGrowth - 2);
             var logCard = Descendants<Border>(window).Single(x => x.Child is DockPanel panel && panel.Children.Contains(taskLog));
             var pageBody = (Grid)logCard.Parent;
             Assert("Task records fill the page down to its bottom edge", Math.Abs(logCard.TranslatePoint(new Point(0, logCard.ActualHeight), pageBody).Y - pageBody.ActualHeight) <= 1);

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1
+## 0.9.2
 
 - Let task records expand with the window and reclaim unused space when maximized.
 - Keep actions and task records visible in short windows; scroll long directory lists independently without a visible scrollbar.
