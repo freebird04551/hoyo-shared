@@ -105,8 +105,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         finally { scan.EndStage(); }
     }
-    Task<byte[]> Fetch(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
-        => chunks.Get((chunk.Md5, chunk.Size), shared => ReadChunk(entry, chunk, index, cnProviders, shared), token);
     async Task<byte[]> ReadChunk(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -179,7 +177,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                         pending.Enqueue(Read(chunk));
                     }
                 }
-                async Task<(long, byte[])> Read(Chunk chunk) => (chunk.Offset, await Fetch(entry, chunk, index, providers, reads.Token));
+                async Task<(long, byte[])> Read(Chunk chunk) => (chunk.Offset,
+                    await chunks.Get((chunk.Md5, chunk.Size), shared => ReadChunk(entry, chunk, index, providers, shared), reads.Token));
                 try
                 {
                     Fill();
