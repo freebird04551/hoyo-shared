@@ -3,8 +3,6 @@ $repo = Split-Path $PSScriptRoot -Parent
 $packageVersion = ([xml](Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw)).Project.PropertyGroup.Version
 Push-Location $repo
 try {
-    & (Join-Path $PSScriptRoot 'Test-ReleaseGate.ps1')
-    & (Join-Path $PSScriptRoot 'Test-ReleaseReadiness.ps1') -Version $packageVersion
     dotnet run --project tests/HoYoShared.Tests -c Release
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
     dotnet run --project tests/HoYoShared.UiTests -c Release

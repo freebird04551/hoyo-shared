@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- Publish the first regular release with resource sharing and updating, local and full verification, disk usage accounting and cache cleanup.
+- Document supported games and channels with concise setup and maintenance instructions.
+- Remove candidate-release labels and the manual acceptance-status gate; retain automated core, UI, disk-full and release tag checks.
+
 ## 0.8.0-rc.7
 
 - Reuse preparation path lookups and the official download catalog instead of rebuilding them for each file or client.
