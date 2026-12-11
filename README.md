@@ -79,6 +79,8 @@ Windows 可能重复累加共享文件的大小。请使用「实际磁盘占用
 
 记录所选游戏、操作步骤和错误提示。错误日志保存在资源目录的 Data/logs/hoyo-last-error.log，可用于排查；公开日志前请检查个人路径。项目反馈入口见 [GitHub](https://github.com/freebird04551/hoyo-shared)。
 
+QQ 反馈群：**1139914486**。
+
 ## 更多说明
 
 - [配置与升级](docs/upgrade.md)
