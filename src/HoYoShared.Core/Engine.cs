@@ -617,7 +617,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 await Build(item, tx, metadata, hashes, sources, index, providers);
                 TransactionBoundary("prepared");
                 hashes.Save();
-                progress.Report("整理已准备的更新文件：" + c.Game.Client(item.Region).Name, true);
                 AddIndex(index, metadata[item.Region], item.Stage, ct, message => progress.Report(message, true), "整理更新索引·" + c.Game.Client(item.Region).Name);
             }
             BeforeWrite(true);
