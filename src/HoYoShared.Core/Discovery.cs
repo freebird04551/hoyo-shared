@@ -44,7 +44,51 @@ public static class Discovery
         var json = Blob(found, ref pos);
         if (pos != found.Length)
             throw new InvalidDataException("启动器记录格式变化。");
-        return JsonDocument.Parse(json.ToArray());
+        var record = JsonDocument.Parse(json.ToArray());
+        if (record.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            record.Dispose();
+            throw new InvalidDataException("启动器记录格式无效。");
+        }
+        return record;
+    }
+    internal static JsonDocument? ReadLauncherFile(string file, string biz, CancellationToken token = default) => ReadLauncherSnapshots(() =>
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        Span<byte> header = stackalloc byte[4];
+        stream.ReadExactly(header);
+        uint length = BinaryPrimitives.ReadUInt32LittleEndian(header);
+        if (length == 0 || length > 16 * 1024 * 1024 || length > stream.Length - 4)
+            throw new InvalidDataException("启动器记录长度无效。");
+        byte[] bytes = new byte[4 + (int)length];
+        header.CopyTo(bytes);
+        stream.ReadExactly(bytes.AsSpan(4));
+        return bytes;
+    }, biz, token);
+
+    internal static JsonDocument? ReadLauncherSnapshots(Func<byte[]> read, string biz, CancellationToken token)
+    {
+        // The launcher may write or replace its MMKV file while discovery runs.
+        // Accept a matching pair of bounded snapshots, without locking writers.
+        for (int attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var before = read();
+                token.ThrowIfCancellationRequested();
+                var after = read();
+                token.ThrowIfCancellationRequested();
+                if (!before.AsSpan().SequenceEqual(after))
+                    throw new IOException("启动器安装记录正在更新。");
+                return ReadLauncher(after, biz);
+            }
+            catch (Exception error) when (attempt < 3 && error is IOException or InvalidDataException or JsonException or OverflowException)
+            {
+                if (token.WaitHandle.WaitOne(50 * (attempt + 1)))
+                    token.ThrowIfCancellationRequested();
+            }
+        }
     }
     public static bool IsChannel(string path, ClientInfo client, bool partial = false)
     {
@@ -142,7 +186,7 @@ public static class Discovery
                 continue;
             try
             {
-                using var record = ReadLauncher(File.ReadAllBytes(file), client.RecordBiz);
+                using var record = ReadLauncherFile(file, client.RecordBiz, token);
                 if (record is null)
                     continue;
                 foreach (string key in new[] { "installPath", "persistentInstallPath" })

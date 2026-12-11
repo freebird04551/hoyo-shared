@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.8
+
+- Read official launcher installation records with read/write/delete sharing so normal launcher activity does not block discovery.
+- Compare consecutive read-only snapshots and briefly retry incomplete or changing records, with cancellation and bounded allocation.
+- Reject malformed non-object game records cleanly; cover shared writable handles, concurrent changes, retries and cancellation in regression tests.
+
 ## 0.9.7
 
 - Make the outer icon corners transparent, removing the square dark surround while preserving the original rounded tile and linked-square artwork.

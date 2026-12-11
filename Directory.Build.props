@@ -3,7 +3,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.9.7</Version>
+    <Version>0.9.8</Version>
     <Authors>freebird04551</Authors>
     <RepositoryUrl>https://github.com/freebird04551/hoyo-shared</RepositoryUrl>
     <Deterministic>true</Deterministic>

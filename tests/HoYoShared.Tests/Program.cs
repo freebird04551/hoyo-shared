@@ -35,6 +35,56 @@ try
     Test("MMKV tombstone", () => Assert(Discovery.ReadLauncher(Map(("hk4e_cn", Value("{}")), ("hk4e_cn", null)), "hk4e_cn") == null));
     Test("MMKV truncation", () => Throws(() => Discovery.ReadLauncher([255, 255, 255, 127, 0], "hk4e_cn")));
     Test("MMKV missing game", () => Assert(Discovery.ReadLauncher(Map(("hk4e_global", Value("{}"))), "hk4e_cn") == null));
+    Test("MMKV rejects non-object game records", () =>
+    {
+        foreach (string json in new[] { "[]", "null", "1" })
+            Throws(() => Discovery.ReadLauncher(Map(("hk4e_cn", Value(json))), "hk4e_cn"));
+    });
+    byte[] launcherOld = Map(("hk4e_cn", Value("{\"n\":1}"))), launcherNew = Map(("hk4e_cn", Value("{\"n\":2}")));
+    string launcherRecord = Path.Combine(root, "launcher-record.dat");
+    Test("Discovery reads installation records while the launcher holds a writable handle without changing them", () =>
+    {
+        File.WriteAllBytes(launcherRecord, launcherNew);
+        using (var writer = new FileStream(launcherRecord, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            using var record = Discovery.ReadLauncherFile(launcherRecord, "hk4e_cn");
+            Assert(record!.RootElement.GetProperty("n").GetInt32() == 2 && writer.CanWrite);
+        }
+        Assert(File.ReadAllBytes(launcherRecord).SequenceEqual(launcherNew));
+    });
+    Test("Changing installation snapshots are retried before accepting a stable record", () =>
+    {
+        int reads = 0;
+        using var record = Discovery.ReadLauncherSnapshots(() => reads++ == 0 ? launcherOld : launcherNew, "hk4e_cn", default);
+        Assert(record!.RootElement.GetProperty("n").GetInt32() == 2 && reads == 4);
+    });
+    Test("A temporarily incomplete installation record is retried", () =>
+    {
+        int reads = 0;
+        using var record = Discovery.ReadLauncherSnapshots(() => reads++ < 2 ? [0] : launcherNew, "hk4e_cn", default);
+        Assert(record!.RootElement.GetProperty("n").GetInt32() == 2 && reads == 4);
+    });
+    Test("Continuously changing installation records stop after bounded retries", () =>
+    {
+        int reads = 0;
+        Throws(() => Discovery.ReadLauncherSnapshots(() => reads++ % 2 == 0 ? launcherOld : launcherNew, "hk4e_cn", default));
+        Assert(reads == 8);
+    });
+    Test("Cancelling installation discovery interrupts its retry wait", () =>
+    {
+        using var cancelled = new CancellationTokenSource();
+        int reads = 0;
+        byte[] Read() { if (++reads == 2) cancelled.CancelAfter(10); return [0]; }
+        bool stopped = false;
+        try { Discovery.ReadLauncherSnapshots(Read, "hk4e_cn", cancelled.Token); }
+        catch (OperationCanceledException) { stopped = true; }
+        Assert(stopped && reads == 2);
+    });
+    Test("Oversized installation record headers are rejected before allocation", () =>
+    {
+        File.WriteAllBytes(launcherRecord, [255, 255, 255, 255, 0]);
+        Throws(() => Discovery.ReadLauncherFile(launcherRecord, "hk4e_cn"));
+    });
     Test("Varint overflow", () => Throws(() => { int p = 0; BinaryData.Varint(Enumerable.Repeat((byte)255, 10).ToArray(), ref p); }));
     foreach (string bad in new[] { "../escape", "/root", "C:/file", "a/../b", "a/./b", "a//b", "a:ads", "a./b", "a /b", "CON.txt", "LPT1/x", "a?b" })
         Test("Reject path " + bad, () => Throws(() => Paths.Safe(root, bad)));
