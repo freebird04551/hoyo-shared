@@ -86,7 +86,30 @@ public static class Native
     public static FileInfo Stat(string p)
     {
         using var h = Open(p);
-        if (!GetFileInformationByHandle(h, out var i) || !GetFileInformationByHandleEx(h, 1, out Standard s, (uint)Marshal.SizeOf<Standard>()))
+        if (!GetFileInformationByHandle(h, out var i))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), p);
+        return Stat(h, i);
+    }
+    internal static FileInfo? TryStat(string p)
+    {
+        // Query existence and identity together; only missing files are optional.
+        using var h = CreateFileW(p, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (h.IsInvalid)
+        {
+            int code = Marshal.GetLastWin32Error();
+            if (code is 2 or 3) return null;
+            throw new Win32Exception(code, p);
+        }
+        if (!GetFileInformationByHandle(h, out var i))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), p);
+        if ((i.Attributes & 0x400) != 0)
+            throw new IOException("资源路径含链接：" + p);
+        if ((i.Attributes & 0x10) != 0) return null;
+        return Stat(h, i);
+    }
+    static FileInfo Stat(SafeFileHandle h, Info i)
+    {
+        if (!GetFileInformationByHandleEx(h, 1, out Standard s, (uint)Marshal.SizeOf<Standard>()))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         long time = ((long)(uint)i.Write.dwHighDateTime << 32) | (uint)i.Write.dwLowDateTime;
         if (!GetFileInformationByHandleEx(h, 18, out Identity identity, (uint)Marshal.SizeOf<Identity>()))

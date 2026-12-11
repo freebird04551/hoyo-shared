@@ -75,7 +75,7 @@ internal static class ManifestParser
     }
     public static void Validate(Entry e)
     {
-        _ = Paths.Safe(Path.GetTempPath(), e.Name);
+        _ = Paths.RelativeParts(e.Name);
         if (!Hashes.IsDigest(e.Md5) || e.Size < 0)
             throw new InvalidDataException("无效文件校验字段。");
         long next = 0;

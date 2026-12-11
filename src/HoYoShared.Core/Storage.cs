@@ -146,11 +146,16 @@ public static class Paths
         string? parent = Path.GetDirectoryName(path);
         return parent is null ? path : Path.Combine(Canonical(parent), Path.GetFileName(path));
     }
-    public static string Safe(string root, string relative)
+    internal static string[] RelativeParts(string relative)
     {
         string[] bits = relative.Replace('\\', '/').Split('/');
         if (bits.Length == 0 || bits.Any(x => x.Length == 0 || x is "." or ".." || x.IndexOfAny([':', '\0', '*', '?', '"', '<', '>', '|']) >= 0 || x.EndsWith(' ') || x.EndsWith('.') || IsDevice(x)))
             throw new IOException("资源路径无效：" + relative);
+        return bits;
+    }
+    public static string Safe(string root, string relative)
+    {
+        string[] bits = RelativeParts(relative);
         string dest = Path.Combine(root, Path.Combine(bits));
         if (!Inside(Canonical(dest), Canonical(root)))
             throw new IOException("资源路径越界：" + relative);
@@ -285,10 +290,8 @@ public sealed class Hashes : IDisposable
     {
         token.ThrowIfCancellationRequested();
         cancellation.ThrowIfCancellationRequested();
-        if (!File.Exists(p))
-            return false;
-        var before = Native.Stat(p);
-        if (before.Length != e.Size)
+        var before = Native.TryStat(p);
+        if (before == null || before.Length != e.Size)
             return false;
         lock (gate)
             if (!force && values.TryGetValue(before.Fingerprint, out var cached))
@@ -299,7 +302,7 @@ public sealed class Hashes : IDisposable
             progress?.Invoke(e, read);
         });
         cancellation.ThrowIfCancellationRequested();
-        if (Native.Stat(p).Fingerprint != before.Fingerprint)
+        if (Native.TryStat(p)?.Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);
         Remember(before.Fingerprint, digest);
         return digest == e.Md5;
@@ -330,7 +333,7 @@ public sealed class Hashes : IDisposable
         foreach (string file in files)
         {
             token.ThrowIfCancellationRequested();
-            if (File.Exists(file)) live.Add(Native.Stat(file).Fingerprint);
+            if (Native.TryStat(file) is { } info) live.Add(info.Fingerprint);
         }
         lock (gate)
         {

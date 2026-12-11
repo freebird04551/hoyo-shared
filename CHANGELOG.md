@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.13
+
+- Validate manifest relative-path syntax without accessing the temporary directory; retain canonical containment and nested-link checks when resolving actual resource paths.
+- Combine file existence, size and physical identity queries for cached verification and cache pruning; preserve allocation accounting, before/after fingerprints, forced checks and cancellation.
+- Reject resource links and report permission or invalid-path errors explicitly; cover missing files, hardlinks, junctions and real read-access denial with isolated regression tests.
+
 ## 0.9.12
 
 - Show counted progress during update-space estimation, local-resource indexing and shared-resource organization in the existing status area.
