@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.3
+
+- Keep the complete directory card in the page flow instead of cropping it in a separate scrolling area.
+- Retain expanding task records in taller windows and use whole-page scrolling on short screens without a visible scrollbar.
+- Replace the directory header's full-width keyboard-focus background with a text and chevron accent.
+
 ## 0.9.2
 
 - Let task records expand with the window and reclaim unused space when maximized.

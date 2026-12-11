@@ -45,6 +45,16 @@ public static class Program
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    static void SavePreview(Window window, string path)
+    {
+        window.UpdateLayout();
+        var visual = (FrameworkElement)window.Content;
+        var bitmap = new RenderTargetBitmap((int)visual.ActualWidth, (int)visual.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var image = File.Create(Path.GetFullPath(path)); encoder.Save(image);
+    }
     static async Task Until(Func<bool> ready)
     {
         var deadline = DateTime.UtcNow.AddSeconds(20);
@@ -131,7 +141,7 @@ public static class Program
             };
             window.Show();
             await Until(() => Footer(window).Text.Contains("就绪"));
-            var contentScroll = Descendants<ScrollViewer>(window).Single(x => x.Content is Border { Child: Expander });
+            var contentScroll = Descendants<ScrollViewer>(window).Single(x => x.Content is Grid);
             Assert("Expanded setup, actions and the complete log fit when the screen permits", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             var taskLog = Descendants<TextBox>(window).Single(x => x.IsReadOnly);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -222,14 +232,20 @@ public static class Program
             window.Height = window.MinHeight;
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
-            var logPosition = taskLog.TranslatePoint(new Point(0, taskLog.ActualHeight), (UIElement)window.Content);
-            var footerPosition = Footer(window).TranslatePoint(new Point(0, 0), (UIElement)window.Content);
-            Assert("A short window keeps actions and task history above the footer", taskLog.ActualHeight >= 80 && logPosition.Y < footerPosition.Y && Button(window, "取消任务").TranslatePoint(new Point(0, 0), (UIElement)window.Content).Y < logPosition.Y - taskLog.ActualHeight);
+            var directoryCard = (Border)Locations(window).Parent;
+            Assert("Long directory cards retain their full natural height without an internal scrolling crop", directoryCard.Parent is Grid && directoryCard.ActualHeight >= directoryCard.DesiredSize.Height - 1 && double.IsPositiveInfinity(contentScroll.MaxHeight));
             contentScroll.ScrollToEnd(); window.UpdateLayout();
-            Assert("Long regional lists can scroll to their final directory on short windows", contentScroll.ScrollableHeight > 0 && Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) <= 1);
+            var logPosition = logCard.TranslatePoint(new Point(0, logCard.ActualHeight), (UIElement)window.Content);
+            var footerPosition = Footer(window).TranslatePoint(new Point(0, 0), (UIElement)window.Content);
+            Assert("Short windows scroll the whole page to show complete task records", contentScroll.ScrollableHeight > 0 && Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) <= 1 && logPosition.Y < footerPosition.Y);
             window.Height = longerPageHeight;
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
+            if (Environment.GetEnvironmentVariable("HOYO_SHARED_LONG_PAGE_PREVIEW") is { Length: > 0 } longPreview)
+            {
+                contentScroll.ScrollToTop();
+                SavePreview(window, longPreview);
+            }
             Assert("Game pages keep their logs separate", !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
             picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "genshin");
             await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled) && Footer(window).Text.Contains("就绪"));
@@ -257,13 +273,7 @@ public static class Program
                         row.Children.OfType<TextBox>().Single().Text = path;
                 Descendants<TextBlock>(window).Single(x => x.FontSize == 11 && x.Text.Contains("官服") && x.Text.Contains("国际服")).Text = "官服 7.2.0 · 国际服 7.2.0 · B服 7.2.0";
                 Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "";
-                window.UpdateLayout();
-                var visual = (FrameworkElement)window.Content;
-                var bitmap = new RenderTargetBitmap((int)visual.ActualWidth, (int)visual.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-                bitmap.Render(visual);
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using var image = File.Create(Path.GetFullPath(preview)); encoder.Save(image);
+                SavePreview(window, preview);
             }
             window.Close();
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

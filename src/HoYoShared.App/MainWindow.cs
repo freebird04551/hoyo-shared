@@ -100,12 +100,12 @@ public sealed class MainWindow : Window
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        initialPage.Content = body;
+        scroll.Content = body;
+        initialPage.Content = scroll;
         games.SelectedItem = initialPage;
         all.Children.Add(games);
         var box = Card();
-        scroll.Content = box;
-        body.Children.Add(scroll);
+        body.Children.Add(box);
         box.Child = locations;
         locations.Expanded += (_, _) => QueueHeightFit();
         locations.Collapsed += (_, _) => QueueHeightFit();
@@ -138,6 +138,7 @@ public sealed class MainWindow : Window
         actions.Children.Add(cancel);
         logCard = Card();
         logCard.MinHeight = 142;
+        logCard.Height = logCard.MinHeight;
         Grid.SetRow(logCard, 2);
         body.Children.Add(logCard);
         log.IsReadOnly = true;
@@ -156,18 +157,21 @@ public sealed class MainWindow : Window
         logBody.Children.Add(logHeader);
         logBody.Children.Add(log);
         logCard.Child = logBody;
-        // Only the directory card scrolls on short windows. Actions and task
-        // records stay visible; the log consumes all remaining height.
-        body.SizeChanged += (_, _) => scroll.MaxHeight = Math.Max(0, body.ActualHeight - actions.DesiredSize.Height - logCard.MinHeight);
+        // Keep each card whole. On short windows the page scrolls together;
+        // taller windows give their remaining space to task records.
+        void FitLogHeight() => logCard.Height = Math.Max(logCard.MinHeight,
+            scroll.ViewportHeight - box.DesiredSize.Height - actions.DesiredSize.Height - body.Margin.Top - body.Margin.Bottom);
+        body.SizeChanged += (_, _) => FitLogHeight();
+        scroll.ScrollChanged += (_, e) => { if (e.ViewportHeightChange != 0) FitLogHeight(); };
         BuildClientFields();
         games.SelectionChanged += async (_, e) =>
         {
             if (e.Source != games || games.SelectedItem is not TabItem { Tag: GameDefinition selected } page || selected.Id == game.Id)
                 return;
             pageLogs[game.Id] = (logLines.ToArray(), logCharacters);
-            foreach (var previous in games.Items.OfType<TabItem>().Where(x => ReferenceEquals(x.Content, body)))
+            foreach (var previous in games.Items.OfType<TabItem>().Where(x => ReferenceEquals(x.Content, scroll)))
                 previous.Content = null;
-            page.Content = body;
+            page.Content = scroll;
             game = selected;
             versions.Text = work.Text = "";
             logLines.Clear();
