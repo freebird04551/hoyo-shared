@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.6
+
+- Remove the unused scrollbar template and obsolete directory-header decoration left behind by interface simplification.
+
 ## 0.9.5
 
 - Keep software update check results in the footer and tooltip without adding them to game task records.
