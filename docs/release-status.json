@@ -2,9 +2,16 @@
   "schema": 1,
   "target_version": "0.8.0",
   "stable_clients": [],
+  "automated_validation": {
+    "status": "passed",
+    "core_tests": 305,
+    "ui_tests": 60,
+    "environment": "GitHub-hosted Windows Server 2025, .NET 10",
+    "evidence": "https://github.com/freebird04551/hoyo-shared/actions/runs/48767156816"
+  },
   "checks": [
     { "id": "clean-windows", "status": "pending", "evidence": "" },
-    { "id": "actual-low-disk", "status": "pending", "evidence": "" },
+    { "id": "actual-low-disk", "status": "passed", "evidence": "https://github.com/freebird04551/hoyo-shared/actions/runs/48767156816" },
     { "id": "official-update-cycle", "status": "pending", "evidence": "" },
     { "id": "independent-files-live", "status": "pending", "evidence": "" }
   ]
