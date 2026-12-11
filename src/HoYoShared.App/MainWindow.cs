@@ -17,7 +17,8 @@ public sealed class MainWindow : Window
     int logCharacters;
     readonly Dictionary<string, TextBox> clientPaths = [];
     readonly StackPanel fields = new();
-    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    readonly Border logCard;
     readonly TabControl games = new() { Margin = new Thickness(14, 12, 14, 0), BorderThickness = new Thickness(0), Padding = new Thickness(0) };
     readonly Button update;
     readonly Button releasePage, softwareUpdate;
@@ -95,13 +96,16 @@ public sealed class MainWindow : Window
             games.Items.Add(page);
         }
         var initialPage = games.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == game.Id);
-        initialPage.Content = scroll;
+        var body = new Grid { Margin = new Thickness(0, 12, 0, 12) };
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        initialPage.Content = body;
         games.SelectedItem = initialPage;
         all.Children.Add(games);
-        var body = new StackPanel { Margin = new Thickness(0, 12, 0, 12) };
-        scroll.Content = body;
         var box = Card();
-        body.Children.Add(box);
+        scroll.Content = box;
+        body.Children.Add(scroll);
         box.Child = locations;
         locations.Expanded += (_, _) => QueueHeightFit();
         locations.Collapsed += (_, _) => QueueHeightFit();
@@ -121,6 +125,7 @@ public sealed class MainWindow : Window
         versions.Margin = new Thickness(0, 4, 0, 0);
         setupFields.Children.Add(versions);
         var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
+        Grid.SetRow(actions, 1);
         body.Children.Add(actions);
         update = Button("检查并更新", () => Operate("update"), true);
         actions.Children.Add(update);
@@ -131,32 +136,38 @@ public sealed class MainWindow : Window
         cancel.Margin = new Thickness(0, 0, 6, 6);
         cancel.Click += (_, _) => { cancellation?.Cancel(); status.Text = "正在取消…"; };
         actions.Children.Add(cancel);
-        var lb = Card();
-        body.Children.Add(lb);
+        logCard = Card();
+        logCard.MinHeight = 142;
+        Grid.SetRow(logCard, 2);
+        body.Children.Add(logCard);
         log.IsReadOnly = true;
         log.AcceptsReturn = true;
         log.TextWrapping = TextWrapping.Wrap;
         log.FontFamily = new FontFamily("Consolas, Microsoft YaHei UI");
         log.FontSize = 11;
-        log.Height = 82;
         log.Padding = new Thickness(0);
         log.Background = Brushes.Transparent;
         log.Foreground = ThemeBrush("TextSecondary");
         log.BorderThickness = new Thickness(0);
-        log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        var logBody = new StackPanel();
-        logBody.Children.Add(new TextBlock { Text = "任务记录", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = ThemeBrush("TextSecondary"), Margin = new Thickness(0, 0, 0, 10) });
+        log.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        var logBody = new DockPanel();
+        var logHeader = new TextBlock { Text = "任务记录", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = ThemeBrush("TextSecondary"), Margin = new Thickness(0, 0, 0, 10) };
+        DockPanel.SetDock(logHeader, Dock.Top);
+        logBody.Children.Add(logHeader);
         logBody.Children.Add(log);
-        lb.Child = logBody;
+        logCard.Child = logBody;
+        // Only the directory card scrolls on short windows. Actions and task
+        // records stay visible; the log consumes all remaining height.
+        body.SizeChanged += (_, _) => scroll.MaxHeight = Math.Max(0, body.ActualHeight - actions.DesiredSize.Height - logCard.MinHeight);
         BuildClientFields();
         games.SelectionChanged += async (_, e) =>
         {
             if (e.Source != games || games.SelectedItem is not TabItem { Tag: GameDefinition selected } page || selected.Id == game.Id)
                 return;
             pageLogs[game.Id] = (logLines.ToArray(), logCharacters);
-            foreach (var previous in games.Items.OfType<TabItem>().Where(x => ReferenceEquals(x.Content, scroll)))
+            foreach (var previous in games.Items.OfType<TabItem>().Where(x => ReferenceEquals(x.Content, body)))
                 previous.Content = null;
-            page.Content = scroll;
+            page.Content = body;
             game = selected;
             versions.Text = work.Text = "";
             logLines.Clear();
@@ -299,12 +310,12 @@ public sealed class MainWindow : Window
     {
         if (!IsLoaded || closeRequested || WindowState != WindowState.Normal) return;
         var area = SystemParameters.WorkArea;
-        // A scrollbar changing visibility can change wrapping. Re-measure after
-        // resizing so both growth and shrinkage settle on the content height.
+        // Fit the directory's natural height and the minimum log height.
+        // Extra log space from a taller window must not prevent shrinking.
         for (int pass = 0; pass < 3; pass++)
         {
             UpdateLayout();
-            double target = Math.Clamp(Math.Ceiling(ActualHeight + scroll.ExtentHeight - scroll.ViewportHeight) + 2,
+            double target = Math.Clamp(Math.Ceiling(ActualHeight + scroll.ExtentHeight - scroll.ViewportHeight + logCard.MinHeight - logCard.ActualHeight) + 2,
                 MinHeight, Math.Max(MinHeight, area.Height - 32));
             if (Math.Abs(target - ActualHeight) < 1) break;
             Height = target;

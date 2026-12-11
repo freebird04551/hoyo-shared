@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+
+- Let task records expand with the window and reclaim unused space when maximized.
+- Keep actions and task records visible in short windows; scroll long directory lists independently without a visible scrollbar.
+- Hide the task-history scrollbar while retaining mouse-wheel and keyboard scrolling.
+
 ## 0.9.0
 
 - Refresh the interface with a HoYoPlay-inspired graphite palette, warm gold accents, rounded controls and selected-tab indicators.
