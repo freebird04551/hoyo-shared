@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0-preview.4
+
+- Deduplicate installation-folder scans and avoid revalidating already identified clients during discovery; read regional edition hints once per directory.
+- Avoid allocating a discarded workspace list before deciding whether index cleanup is needed, while retaining locked re-reads before writes.
+- Remove the redundant game-profile alias in SDK caching and correct the library module description.
+
 ## 0.7.0-preview.3
 
 - Automatically remove library entries for deleted resource directories when discovering or saving workspaces; retain entries on unavailable disks or when directory access cannot be confirmed.

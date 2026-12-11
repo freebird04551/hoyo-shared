@@ -30,7 +30,7 @@ src/
       GameCatalog.cs          已知游戏、渠道、官方 ID 与安装规则
       GameDefinition.cs       路径归一化、静态资源规则、语音记录
       ResourceSelection.cs    基础包、删除分类与资源黑名单
-    Library.cs                游戏库索引、工作区归属、管理器位置
+    Library.cs                游戏库索引、失效记录清理、工作区归属
     Discovery.cs              官方安装记录、注册表和有限目录识别
     WorkspaceLayout.cs        统一的状态、缓存、暂存和回滚路径
     Official.cs               官方接口、Sophon 清单和下载

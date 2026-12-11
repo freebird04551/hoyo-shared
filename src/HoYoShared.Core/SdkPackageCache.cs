@@ -7,7 +7,6 @@ public sealed record SdkCacheMarker(string Tool, ChannelSdk Package, string Game
 
 public sealed class SdkPackageCache(Official official, string cacheDirectory, GameDefinition game)
 {
-    readonly GameDefinition profile = game;
     string Root => Paths.Safe(cacheDirectory, "packages");
     public string FilePath(ChannelSdk sdk, Entry file) => Paths.Safe(Paths.Safe(Root, sdk.Md5), file.Name);
 
@@ -21,7 +20,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
             throw new InvalidDataException("登录组件的下载信息无效。");
         string directory = Paths.Safe(Root, sdk.Md5);
         var saved = Json.Read<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"));
-        bool owned = saved != null && saved.Tool == "HoYoSharedSdk" && saved.GameId == profile.Id;
+        bool owned = saved != null && saved.Tool == "HoYoSharedSdk" && saved.GameId == game.Id;
         if (owned && saved!.Package.Md5 == sdk.Md5 && saved.Package.Version == sdk.Version && saved.Package.Files.Count > 0)
         {
             bool valid = true;
@@ -71,7 +70,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                     if (name.EndsWith('/'))
                     { _ = Paths.Safe(stage, name.TrimEnd('/')); continue; }
                     string path = Paths.Safe(stage, name);
-                    if (!name.Equals(sdk.PkgVersionFileName, StringComparison.OrdinalIgnoreCase) && !profile.Clients.Any(client => name.StartsWith(client.DataDirectory + "/Plugins/", StringComparison.OrdinalIgnoreCase)))
+                    if (!name.Equals(sdk.PkgVersionFileName, StringComparison.OrdinalIgnoreCase) && !game.Clients.Any(client => name.StartsWith(client.DataDirectory + "/Plugins/", StringComparison.OrdinalIgnoreCase)))
                         throw new InvalidDataException("登录组件压缩包内容异常，已停止处理。");
                     if (!names.Add(name) || item.Length < 0 || item.Length > 256 * 1024 * 1024 || (expanded += item.Length) > 512 * 1024 * 1024)
                         throw new InvalidDataException("登录组件压缩包内容异常。");
@@ -115,7 +114,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
             if (!listed.SetEquals(files.Where(e => !e.Name.Equals(sdk.PkgVersionFileName, StringComparison.OrdinalIgnoreCase)).Select(e => e.Name)))
                 throw new InvalidDataException("登录组件文件不完整。");
             var resolved = sdk with { Files = files };
-            Json.Write(Path.Combine(stage, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", resolved, profile.Id));
+            Json.Write(Path.Combine(stage, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", resolved, game.Id));
             token.ThrowIfCancellationRequested();
             progress.Report("正在保存已校验的登录组件，请稍候…", true);
             if (Directory.Exists(directory))

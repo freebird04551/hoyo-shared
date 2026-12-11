@@ -83,6 +83,7 @@ public static class Discovery
         if (gameId == null && explicitRoot != null && File.Exists(Path.Combine(explicitRoot, "Data", "settings.json")))
             gameId = Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId;
         var game = GameCatalog.Get(gameId ?? library.SelectedGame);
+        var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // An explicitly opened workspace must not be replaced with a fresh
         // discovery suggestion when its saved configuration is unreadable.
         if (explicitRoot != null && Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId == game.Id)
@@ -109,24 +110,22 @@ public static class Discovery
             try
             {
                 path = Paths.Canonical(path);
-                if (IsChannel(path, client, true))
-                {
-                    if (!candidates.Any(x => x.Region == client.Id && Paths.Equal(x.Path, path)))
-                        candidates.Add(new(client.Id, path, Paths.Version(path), source));
-                }
+                if (!candidates.Any(x => x.Region == client.Id && Paths.Equal(x.Path, path)) && IsChannel(path, client, true))
+                    candidates.Add(new(client.Id, path, Paths.Version(path), source));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
             { notes.Add(source + "：无法检查目录。"); }
         }
         void AddAll(string path, string source)
         {
+            string localBiz = game.Clients.Any(x => x.LocalBiz != null) ? Paths.ConfigValue(path, "game_biz") : "";
             foreach (var client in game.Clients)
             {
                 // Regional BH3 editions share executable names. A directory hint
                 // cannot identify them without the corresponding local biz.
-                if (client.LocalBiz != null && Paths.ConfigValue(path, "game_biz") != client.RecordBiz)
+                if (client.LocalBiz != null && localBiz != client.RecordBiz)
                     continue;
-                if (game.Id == "honkai3" && client.Id == "global" && Paths.ConfigValue(path, "game_biz") is { Length: > 0 } local && local != client.RecordBiz)
+                if (game.Id == "honkai3" && client.Id == "global" && localBiz.Length > 0 && localBiz != client.RecordBiz)
                     continue;
                 Add(client, path, source);
             }
@@ -182,7 +181,7 @@ public static class Discovery
                         if (item?.GetValue("InstallLocation") is not string location || !Directory.Exists(location))
                             continue;
                         AddAll(location, "启动器注册表");
-                        foreach (string folder in game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase))
+                        foreach (string folder in installationFolders)
                             AddAll(Path.Combine(location, "games", folder), "启动器注册表");
                     }
                 }
@@ -205,10 +204,12 @@ public static class Discovery
             {
                 Root(location);
                 AddAll(location, "常用安装目录");
+                var scannedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var client in game.Clients)
                 {
                     Add(client, Path.Combine(location, client.Id switch { "cn" => "CN", "global" => "Global", "bili" => "Bili", _ => client.Id }), "常用安装目录");
-                    AddAll(Path.Combine(location, "games", client.InstallationDirectory), "常用安装目录");
+                    if (scannedFolders.Add(client.InstallationDirectory))
+                        AddAll(Path.Combine(location, "games", client.InstallationDirectory), "常用安装目录");
                 }
             }
         }
@@ -229,8 +230,6 @@ public static class Discovery
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");
         return new(game.Id, work, config != null, paths, candidates, notes.Distinct().ToList());
     }
-
-
     public static Settings Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -287,5 +286,4 @@ public static class Discovery
         Library.Remember(settings);
         return settings;
     }
-
 }

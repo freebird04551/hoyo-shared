@@ -19,7 +19,7 @@ public static class Library
     internal static GameLibrary Load(string file)
     {
         var library = Read(file);
-        if (ReferenceEquals(library, RemoveMissing(library)))
+        if (!library.Workspaces.Any(x => MissingDirectory(x.Root)))
             return library;
         FileStream guard;
         try { guard = Lock(file); }
