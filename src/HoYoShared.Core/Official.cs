@@ -118,7 +118,6 @@ public class Official : IDisposable
             throw new IOException("官方版本正在切换，请稍后重试。");
         List<Entry> entries = [];
         var wanted = SophonCategories.Select(branch, languages, game.HasAudioPackages);
-        var found = new HashSet<string>();
         var manifests = build.GetProperty("manifests").EnumerateArray().Where(item => wanted.Contains(item.GetProperty("matching_field").GetString()!)).ToArray();
         if (manifests.Select(x => x.GetProperty("matching_field").GetString()).Distinct().Count() != manifests.Length)
             throw new InvalidDataException("官方资源分类重复。");
@@ -165,10 +164,8 @@ public class Official : IDisposable
         {
             foreach (var categoryEntries in await Task.WhenAll(batch.Select(ReadCategory)))
                 entries.AddRange(categoryEntries);
-            foreach (var item in batch)
-                found.Add(item.GetProperty("matching_field").GetString()!);
         }
-        if (!found.SetEquals(wanted) || entries.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
+        if (!wanted.SetEquals(manifests.Select(item => item.GetProperty("matching_field").GetString()!)) || entries.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new InvalidDataException("官方清单分类缺失或路径重复。");
         ChannelSdk? sdk = null;
         if (client.NeedsChannelSdk)
