@@ -415,7 +415,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var e in files)
             {
                 while (pending.Any(task => task.IsCompleted)) await CompleteNext();
-                Log("正在准备：" + e.Name);
+                BeforeWrite();
+                progress.Report($"正在准备：{e.Name}");
                 string dest = Paths.Safe(item.Stage, e.Name);
                 var (source, common) = sources.Find(item, e);
                 if (source != null && Paths.Equal(source, dest))

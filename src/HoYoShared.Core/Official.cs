@@ -86,22 +86,24 @@ public class Official : IDisposable
     {
         if (d.Encryption != 0 || d.Compression is not 0 and not 1 || expected < 0 || expected > 128 * 1024 * 1024)
             throw new InvalidDataException("官方资源格式变化，已停止。");
-        byte[] data;
         if (d.Compression == 1)
-        {
-            using var z = new Decompressor();
-            data = new byte[expected];
-            try
-            {
-                if (z.Unwrap(compressed, data) != expected)
-                    throw new InvalidDataException("资源解压大小不一致。");
-            }
-            catch (ZstdException error) { throw new InvalidDataException("资源解压失败或超出官方声明大小。", error); }
-        }
-        else
-            data = compressed;
-        if (data.Length != expected)
+            return DecodeCompressed(compressed, expected);
+        if (compressed.Length != expected)
             throw new InvalidDataException("资源解压大小不一致。");
+        return compressed;
+    }
+    internal static byte[] DecodeCompressed(ReadOnlySpan<byte> compressed, int expected)
+    {
+        if (expected < 0 || expected > 128 * 1024 * 1024)
+            throw new InvalidDataException("官方资源格式变化，已停止。");
+        using var z = new Decompressor();
+        byte[] data = new byte[expected];
+        try
+        {
+            if (z.Unwrap(compressed, data) != expected)
+                throw new InvalidDataException("资源解压大小不一致。");
+        }
+        catch (ZstdException error) { throw new InvalidDataException("资源解压失败或超出官方声明大小。", error); }
         return data;
     }
     public virtual async Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken ct)

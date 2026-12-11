@@ -55,6 +55,10 @@ internal static class StageFeedbackTests
         Test("Shared-resource organization reports real group totals and shared capacity", () => messages.Any(message => message.StartsWith("整理共享资源 0.0% · 0/2 组"))
             && messages.Any(message => message.StartsWith("整理共享资源 100.0% · 2/2 组") && message.Contains("已共享")));
         Test("Saving metadata does not inherit a completed shared-resource percentage", () => messages.Any(message => message.StartsWith("保存已安装资源清单")));
+        Test("Preparation throttles file messages while preserving each client's start and complete count", () => new[] { "官服", "国际服" }.All(name =>
+            messages.Any(message => message.StartsWith("准备" + name + " 0.0% · 0/3 文件"))
+            && messages.Any(message => message.StartsWith("准备" + name + " 100.0% · 3/3 文件")))
+            && messages.Count(message => message.Contains("正在准备：")) < 6);
 
         foreach (string stage in new[] { "空间估算", "查找本地资源·官服", "整理共享资源" })
         {

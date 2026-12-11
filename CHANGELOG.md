@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.18
+
+- Throttle ordinary per-file preparation messages before formatting, retaining cancellation, running-game checks, stage starts and completed totals.
+- Reuse bounded temporary buffers when reading compressed cache blocks; decode only the file's actual bytes and return buffers after success, corruption, cancellation or callback failure.
+- Keep decoded results independently owned and raw-cache reads unchanged, with no new interface, setting or background process.
+
 ## 0.9.17
 
 - Skip interpolation and byte-progress formatting before throttled messages are built; retain forced updates, completed-item counts and final stage messages.

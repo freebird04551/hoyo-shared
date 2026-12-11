@@ -1,3 +1,4 @@
+using System.Buffers;
 using HoYoShared.Core;
 using ZstdSharp;
 
@@ -32,16 +33,36 @@ internal static class RemainingOptimizationTests
         Test("Smaller official compressed blocks stay compressed on disk", new FileInfo(compressedPath).Length == encoded.Length && encoded.Length < bytes.Length
             && !File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
         Test("Compressed cached blocks are decoded and checked against the raw checksum", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
+        var pool = new ReadBufferPool();
+        var pooledCache = new ChunkCache(Path.Combine(root, "Cache")) { Buffers = pool };
+        byte[] decoded = (await pooledCache.Read(chunk, default))!;
+        Test("Compressed reads decode only the file bytes and return an independent checked result", decoded.SequenceEqual(bytes) && pool.Rents == 1 && pool.Returns == 1);
+        Test("Later compressed reads reuse temporary buffers without changing earlier results", (await pooledCache.Read(chunk, default))!.SequenceEqual(bytes)
+            && decoded.SequenceEqual(bytes) && pool.Rents == 2 && pool.Returns == 2 && pool.Allocations == 1);
+        using (var cancelRead = new CancellationTokenSource())
+        {
+            bool stopped = false;
+            string identity = Native.Stat(compressedPath).Fingerprint;
+            try { await pooledCache.Read(chunk, cancelRead.Token, (read, _) => { if (read > 0) cancelRead.Cancel(); }); }
+            catch (OperationCanceledException) { stopped = true; }
+            Test("Cancelling a pooled read returns its buffer and preserves the cache", stopped && pool.Rents == pool.Returns && Native.Stat(compressedPath).Fingerprint == identity);
+        }
+        bool callbackFailed = false;
+        try { await pooledCache.Read(chunk, default, (_, _) => throw new IOException("Injected progress failure")); }
+        catch (IOException error) when (error.Message == "Injected progress failure") { callbackFailed = true; }
+        Test("Read callback failures also return rented compression buffers", callbackFailed && pool.Rents == pool.Returns);
         File.WriteAllBytes(compressedPath, [1, 2, 3]);
-        Test("Damaged compressed caches are rejected without returning unchecked bytes", await cache.Read(chunk, default) == null);
+        Test("Damaged compressed caches are rejected and their rented buffers returned", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
         File.WriteAllBytes(compressedPath, compressor.Wrap(bytes.Reverse().ToArray()).ToArray());
-        Test("Decodable compressed blocks with the wrong raw checksum are also rejected", await cache.Read(chunk, default) == null);
+        Test("Decodable compressed blocks with the wrong raw checksum release their buffers", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
         await cache.Store(chunk, bytes, bytes, new(), default);
         Test("Valid raw cache blocks remain usable after a compressed cache is damaged", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
         var tiny = new Chunk { Id = "tiny", Size = 3, Md5 = Hashes.Digest([1, 2, 3]) };
         await cache.Store(tiny, [1, 2, 3], compressor.Wrap(new byte[] { 1, 2, 3 }).ToArray(), new() { Compression = 1 }, default);
         Test("Compression without a size benefit retains the original raw cache representation", File.Exists(Paths.Safe(Path.Combine(root, "Cache"), "chunks/" + tiny.Md5 + ".chunk"))
             && (await cache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }));
+        int rents = pool.Rents;
+        Test("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         using (var cancel = new CancellationTokenSource())
         {
             bool stopped = false;
@@ -146,6 +167,30 @@ internal static class RemainingOptimizationTests
         return passed;
     }
     static bool CanOpenExclusively(string path) { using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return true; }
+    sealed class ReadBufferPool : ArrayPool<byte>
+    {
+        byte[]? available, leased;
+        public int Rents, Returns, Allocations;
+        public override byte[] Rent(int minimumLength)
+        {
+            if (leased != null) throw new Exception("Buffer already leased");
+            Rents++;
+            if (available == null || available.Length < minimumLength)
+            { available = new byte[minimumLength + 37]; Allocations++; }
+            leased = available;
+            available = null;
+            Array.Fill(leased, (byte)0xa5);
+            return leased;
+        }
+        public override void Return(byte[] array, bool clearArray = false)
+        {
+            if (!ReferenceEquals(array, leased)) throw new Exception("Wrong or duplicate buffer return");
+            Returns++;
+            Array.Fill(array, (byte)0xdd);
+            available = array;
+            leased = null;
+        }
+    }
     sealed class FormattingProbe { public int Calls; public override string ToString() { Calls++; return "probe"; } }
     sealed class CompressedSource(GameDefinition game, byte[] bytes) : Official(game)
     {
