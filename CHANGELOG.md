@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.7
+
+- Make the outer icon corners transparent, removing the square dark surround while preserving the original rounded tile and linked-square artwork.
+
 ## 0.9.6
 
 - Remove the unused scrollbar template and obsolete directory-header decoration left behind by interface simplification.
