@@ -355,6 +355,7 @@ try
     count += ChunkRequestTests.Run(root);
     count += SourcePlanTests.Run(root);
     count += LocalChunkReaderTests.Run(root);
+    count += RemainingOptimizationTests.Run(root);
     count += StageFeedbackTests.Run(root);
     count += RecoveryTests.Run(root);
     count += CrashRecoveryTests.Run(root);

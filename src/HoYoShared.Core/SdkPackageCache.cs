@@ -30,7 +30,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                 if (file == null || string.IsNullOrWhiteSpace(file.Name) || file.Md5 == null || !Hashes.IsDigest(file.Md5))
                 { valid = false; break; }
                 string path = FilePath(sdk, file);
-                if (!File.Exists(path) || new FileInfo(path).Length != file.Size || Hashes.Digest(path, token, read => progress.Bytes("校验登录组件 " + file.Name, read, file.Size)) != file.Md5)
+                if (!File.Exists(path) || new FileInfo(path).Length != file.Size || Hashes.Digest(path, token, read => progress.Bytes($"校验登录组件 {file.Name}", read, file.Size)) != file.Md5)
                 { valid = false; break; }
             }
             if (valid)
@@ -88,12 +88,12 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                             if ((written += count) > item.Length)
                                 throw new InvalidDataException("登录组件文件大小异常。");
                             await output.WriteAsync(buffer.AsMemory(0, count), token);
-                            progress.Bytes("解压登录组件 " + name, written, item.Length);
+                            progress.Bytes($"解压登录组件 {name}", written, item.Length);
                         }
                     }
                     if (new FileInfo(path).Length != item.Length)
                         throw new InvalidDataException("登录组件解压不完整。");
-                    files.Add(new() { Name = name, Size = item.Length, Md5 = Hashes.Digest(path, token, read => progress.Bytes("校验解压组件 " + name, read, item.Length)), Category = "channel-sdk" });
+                    files.Add(new() { Name = name, Size = item.Length, Md5 = Hashes.Digest(path, token, read => progress.Bytes($"校验解压组件 {name}", read, item.Length)), Category = "channel-sdk" });
                 }
             }
             string versionFile = Paths.Safe(stage, sdk.PkgVersionFileName);

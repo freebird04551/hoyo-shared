@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.17
+
+- Skip interpolation and byte-progress formatting before throttled messages are built; retain forced updates, completed-item counts and final stage messages.
+- Plan adjacent local source ranges in batches of up to 256 KiB, share in-flight reads and retain two bounded windows per source; verify every returned block and fall back independently for corrupt or missing ranges.
+- Keep smaller official Zstandard blocks compressed in the download cache, reducing cache writes while preserving checked raw-cache reuse, cancellation/resume and cleanup of both representations.
+- Avoid redundant position changes during sequential reconstruction writes, allowing the existing output buffer to batch writes; retain durable flushes, whole-file checks and atomic publication.
+
 ## 0.9.16
 
 - Start native final-path queries with a small buffer and grow it to the required length, reducing temporary allocations while preserving long paths and native error handling.

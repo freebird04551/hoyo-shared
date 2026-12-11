@@ -16,6 +16,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly StageProgress progress = new(report);
     readonly ChunkRequests chunks = new();
     readonly LocalChunkReader localChunks = new();
+    readonly ChunkCache chunkCache = new(settings.CacheDir);
     readonly Stopwatch idleTimer = Stopwatch.StartNew();
     readonly object idleGate = new();
     bool updating;
@@ -105,7 +106,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         finally { scan.EndStage(); }
     }
-    async Task<byte[]> ReadChunk(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token)
+    async Task<byte[]> ReadChunk(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token, LocalReadPlan? plan)
     {
         token.ThrowIfCancellationRequested();
         if (index.TryGetValue((chunk.Md5, chunk.Size), out var locations))
@@ -114,20 +115,14 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 try
                 {
-                    byte[] raw = await localChunks.Read(loc.Path, loc.Offset, chunk.Size, token);
+                    byte[] raw = await localChunks.Read(loc.Path, loc.Offset, chunk.Size, token, plan);
                     if (Hashes.Digest(raw) == chunk.Md5)
                         return raw;
                 }
                 catch (IOException) { }
             }
         }
-        string cached = Paths.Safe(c.CacheDir, "chunks/" + chunk.Md5 + ".chunk");
-        if (File.Exists(cached) && new FileInfo(cached).Length == chunk.Size)
-        {
-            var raw = await File.ReadAllBytesAsync(cached, token);
-            if (Hashes.Digest(raw) == chunk.Md5)
-                return raw;
-        }
+        if (await chunkCache.Read(chunk, token, (read, total) => progress.Bytes($"读取缓存块 · {entry.Name}", read, total)) is { } cached) return cached;
         var (file, ch) = cnProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
         byte[] compressed = await official.Get(file.Download.UrlPrefix.TrimEnd('/') + "/" + ch.Id + file.Download.UrlSuffix, checked((int)Math.Max(ch.CompressedSize + 1024, 16 * 1024 * 1024)), token);
         if (ch.CompressedMd5.Length > 0 && Hashes.Digest(compressed) != ch.CompressedMd5)
@@ -135,14 +130,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         byte[] data = Official.Decode(compressed, file.Download, ch.Size);
         if (data.Length != chunk.Size || Hashes.Digest(data) != chunk.Md5)
             throw new InvalidDataException("解压资源块校验失败。");
-        Directory.CreateDirectory(Path.GetDirectoryName(cached)!);
-        string temp = cached + "." + Guid.NewGuid().ToString("N") + ".part";
-        try
-        {
-            await File.WriteAllBytesAsync(temp, data, token);
-            File.Move(temp, cached, true);
-        }
-        finally { File.Delete(temp); }
+        await chunkCache.Store(chunk, data, compressed, file.Download, token);
         return data;
     }
     public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
@@ -153,9 +141,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes, CancellationToken token, int parallelChunks)
     {
         token.ThrowIfCancellationRequested();
-        using var ownedHashes = hashes == null ? new Hashes(c.DataDir, token, (e, read) => progress.Bytes("校验重建文件 " + e.Name, read, e.Size)) : null;
+        using var ownedHashes = hashes == null ? new Hashes(c.DataDir, token, (e, read) => progress.Bytes($"校验重建文件 {e.Name}", read, e.Size)) : null;
         official.Progress = progress.Transfer;
         ManifestParser.Validate(entry);
+        var readPlans = LocalReadPlan.Create(entry, index);
         progress.Bytes("重建 " + entry.Name, 0, entry.Size, true);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string temp = target + ".hoyo-part";
@@ -178,7 +167,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     }
                 }
                 async Task<(long, byte[])> Read(Chunk chunk) => (chunk.Offset,
-                    await chunks.Get((chunk.Md5, chunk.Size), shared => ReadChunk(entry, chunk, index, providers, shared), reads.Token));
+                    await chunks.Get((chunk.Md5, chunk.Size), shared => ReadChunk(entry, chunk, index, providers, shared, readPlans.GetValueOrDefault(chunk)), reads.Token));
                 try
                 {
                     Fill();
@@ -186,10 +175,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     {
                         var part = await pending.Dequeue();
                         BeforeWrite();
-                        file.Position = part.Offset;
+                        if (file.Position != part.Offset) file.Position = part.Offset;
                         await file.WriteAsync(part.Bytes, token);
                         written += part.Bytes.Length;
-                        progress.Bytes("重建 " + entry.Name, written, entry.Size);
+                        progress.Bytes($"重建 {entry.Name}", written, entry.Size);
                         part = default;
                         Fill();
                     }
@@ -285,7 +274,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         var tracked = (old?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         tracked.UnionWith(["config.ini", WorkspaceLayout.StageMarker]);
-        foreach (string file in Paths.Files(root, ct, visited ?? (path => progress.Report("扫描运行文件：" + path))))
+        foreach (string file in Paths.Files(root, ct, visited ?? (path => progress.Report($"扫描运行文件：{path}"))))
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
@@ -374,7 +363,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         BeforeWrite();
         progress.Report(phase + "：" + Path.GetFileName(source), true);
-        Native.Copy(source, target, ct, (done, total) => { BeforeWrite(); progress.Bytes(phase + " " + Path.GetFileName(source), done, total); });
+        Native.Copy(source, target, ct, (done, total) => { BeforeWrite(); progress.Bytes($"{phase} {Path.GetFileName(source)}", done, total); });
     }
     void ValidateStage(SwitchItem item, Transaction transaction)
     {
@@ -496,9 +485,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var chunk in entry.Chunks)
             {
                 if (localChunks.Contains((chunk.Md5, chunk.Size)) || !downloads.Add((chunk.Md5, chunk.Size))) continue;
-                string cached = Paths.Safe(c.CacheDir, "chunks/" + chunk.Md5 + ".chunk");
-                if (!File.Exists(cached) || new FileInfo(cached).Length != chunk.Size
-                    || Hashes.Digest(cached, ct, read => progress.Bytes("核对缓存块 · " + entry.Name, read, chunk.Size)) != chunk.Md5)
+                progress.Report($"核对缓存块 · {entry.Name}");
+                if (chunkCache.Read(chunk, ct, (read, total) => progress.Bytes($"核对缓存块 · {entry.Name}", read, total)).GetAwaiter().GetResult() == null)
                     need = checked(need + chunk.Size);
             }
         }
@@ -510,25 +498,25 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 foreach (var entry in previous[client.Id]?.Entries ?? [])
                 {
                     BeforeWrite();
-                    progress.Report("核对本地资源：" + entry.Name);
+                    progress.Report($"核对本地资源：{entry.Name}");
                     if (hashes.Matches(Paths.Safe(client.Directory, entry.Name), entry))
                         localChunks.UnionWith(entry.Chunks.Select(x => (x.Md5, x.Size)));
-                    progress.Advance("已核对：" + entry.Name);
+                    progress.Advance($"已核对：{entry.Name}");
                 }
             foreach (var plan in planned)
             {
                 foreach (var entry in plan.Files)
                 {
                     BeforeWrite();
-                    progress.Report("核对更新文件：" + entry.Name);
+                    progress.Report($"核对更新文件：{entry.Name}");
                     Estimate(plan.Item, entry);
-                    progress.Advance("已核对：" + entry.Name);
+                    progress.Advance($"已核对：{entry.Name}");
                 }
                 foreach (var file in plan.Runtime)
                 {
                     BeforeWrite();
                     need = checked(need + new FileInfo(file.Path).Length);
-                    progress.Advance("已核对运行文件：" + file.Name);
+                    progress.Advance($"已核对运行文件：{file.Name}");
                 }
             }
         }
@@ -704,7 +692,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             return;
         progress.Report("检查可清理的共享资源…", true);
         int processed = 0, removed = 0;
-        foreach (var file in Paths.Files(root, ct, path => progress.Report("检查共享资源：" + path)))
+        foreach (var file in Paths.Files(root, ct, path => progress.Report($"检查共享资源：{path}")))
         {
             BeforeWrite();
             string md5 = Path.GetFileNameWithoutExtension(file);
@@ -713,7 +701,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 Native.DeleteName(file);
                 removed++;
             }
-            progress.Report($"检查共享资源：已扫描 {++processed} 项，回收 {removed} 个");
+            processed++;
+            progress.Report($"检查共享资源：已扫描 {processed} 项，回收 {removed} 个");
         }
         progress.Report($"共享资源检查完成：扫描 {processed} 项，回收 {removed} 个。", true);
     }
@@ -798,7 +787,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var roots = c.Clients.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
         foreach (var root in top)
-            foreach (var path in Paths.Files(root, ct, path => progress.Report("统计目录：" + path)))
+            foreach (var path in Paths.Files(root, ct, path => progress.Report($"统计目录：{path}")))
             {
                 ct.ThrowIfCancellationRequested();
                 var info = Native.Stat(path);

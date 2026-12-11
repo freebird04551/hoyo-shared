@@ -22,7 +22,7 @@ internal static class CacheMaintenance
             {
                 token.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(path);
-                if (name.Length == 38 && name.EndsWith(".chunk") && Hashes.IsDigest(name[..32])
+                if ((name.Length == 38 && name.EndsWith(".chunk", StringComparison.Ordinal) || name.Length == 39 && name.EndsWith(".zchunk", StringComparison.Ordinal)) && Hashes.IsDigest(name[..32])
                     && (clearChunks || manifests.Count > 0 && !currentChunks.Contains(name[..32])))
                     Delete(Paths.Safe(chunks, name));
             }

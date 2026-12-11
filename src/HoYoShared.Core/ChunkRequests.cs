@@ -18,7 +18,12 @@ internal sealed class ChunkRequests
             request.Users++;
         }
         if (start) _ = request.Run(fetch);
-        try { return await request.Result.Task.WaitAsync(token); }
+        try
+        {
+            byte[] result = await request.Result.Task.WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            return result;
+        }
         finally
         {
             bool last;
