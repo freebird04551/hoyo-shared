@@ -11,7 +11,7 @@ public sealed record LocalChunk(string Path, long Offset);
 
 public sealed class Engine(Settings settings, Action<string> report, CancellationToken token = default, Official? source = null) : IDisposable
 {
-    readonly Settings c = settings; readonly Action<string> emit = report; readonly CancellationToken ct = token; readonly Official official = source ?? new(settings.Game);
+    readonly Settings c = settings; readonly CancellationToken ct = token; readonly Official official = source ?? new(settings.Game);
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
     readonly Stopwatch idleTimer = Stopwatch.StartNew();
@@ -116,8 +116,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             if (Hashes.Digest(raw) == chunk.Md5)
                 return raw;
         }
-        var provider = cnProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
-        var (file, ch) = provider;
+        var (file, ch) = cnProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
         byte[] compressed = await official.Get(file.Download.UrlPrefix.TrimEnd('/') + "/" + ch.Id + file.Download.UrlSuffix, checked((int)Math.Max(ch.CompressedSize + 1024, 16 * 1024 * 1024)), token);
         if (ch.CompressedMd5.Length > 0 && Hashes.Digest(compressed) != ch.CompressedMd5)
             throw new InvalidDataException("下载资源块校验失败。");
@@ -308,13 +307,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         if (t.Phase == "switching")
         {
-            emit("正在恢复上次未完成的更新，请稍候…");
+            progress.Report("正在恢复上次未完成的更新，请稍候…", true);
             // Roll back participating clients. Inspect per-directory transaction markers to
             // handle a crash between rename and journal write, without guessing.
             foreach (var x in t.Items.AsEnumerable().Reverse())
             {
                 BeforeWrite(true);
-                emit("恢复目录：" + c.Game.Client(x.Region).Name);
+                progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
                 if (Directory.Exists(x.Root) && IsNew(x.Root, t, x.Region))
                 {
                     if (Directory.Exists(x.Stage))
@@ -586,7 +585,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 foreach (var item in items)
                 {
                     BeforeWrite(true);
-                    emit("切换目录：" + c.Game.Client(item.Region).Name);
+                    progress.Report("切换目录：" + c.Game.Client(item.Region).Name, true);
                     Directory.CreateDirectory(Path.GetDirectoryName(item.Root)!);
                     if (Directory.Exists(item.Root))
                         Directory.Move(item.Root, item.Backup);
