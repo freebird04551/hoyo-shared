@@ -14,3 +14,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 程序结构见 [架构说明](architecture.md)。界面显示用户摘要，命令行保留详细 JSON；错误堆栈保存在资源目录 Data/logs/hoyo-last-error.log，不在用户界面展示。
 
 测试项目可通过 HOYO_SHARED_PREVIEW 环境变量保存界面截图；生产程序不包含截图演示入口。
+
+常规测试包含真实子进程终止后的恢复验证。管理员终端可执行 `./scripts/Test-LowDisk.ps1`，仅在隔离的小型测试 VHD 中验证真实磁盘已满行为。使用与发布门槛见 [发布验收](release-acceptance.md)。
+
+GitHub 工作流位于 `.github/workflows`。普通提交和拉取请求运行 Windows 测试与打包；推送与程序版本一致的 `v*` 标签才触发发布。正式版本在验收记录未完成时被阻止，候选版保留待验收状态。

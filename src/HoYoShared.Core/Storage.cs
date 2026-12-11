@@ -10,13 +10,17 @@ public static class Json
 {
     public static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     public static T? Read<T>(string path) => File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) : default;
-    public static void Write<T>(string path, T value)
+    public static void Write<T>(string path, T value, bool durable = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(value, Options));
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(file, value, Options);
+                file.Flush(durable);
+            }
             File.Move(temp, path, true);
         }
         finally { File.Delete(temp); }
@@ -44,7 +48,9 @@ public sealed record Settings
     public string ClientDirectory(string id) => Clients.Single(x => x.Id == id).Directory;
     public static Settings Load(string root)
     {
-        var c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。");
+        Settings c;
+        try { c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。"); }
+        catch (JsonException error) { throw new IOException("目录配置无法读取，请保留现有资源并按使用说明恢复配置。", error); }
         c.Validate();
         if (!Paths.Equal(c.DataDir, Path.Combine(root, "Data")))
             throw new IOException("保存的目录设置与当前资源目录不一致，请确认所选目录。");
@@ -66,6 +72,11 @@ public sealed record Settings
     {
         if (LayoutVersion != 3)
             throw new IOException("配置版本不支持，请使用当前格式的配置。");
+        if (string.IsNullOrWhiteSpace(GameId) || !GameCatalog.All.Any(x => x.Id == GameId))
+            throw new IOException("配置中的游戏无效，请重新选择资源目录。");
+        foreach (string path in new[] { SharedDir, CacheDir, BackupDir, DataDir })
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+                throw new IOException("资源目录配置不完整，请保留现有资源并按使用说明恢复配置。");
         if (Clients is not { Count: > 0 })
             throw new IOException("请至少填写一个区服的游戏目录。");
         if (Clients.Any(x => x == null || string.IsNullOrWhiteSpace(x.Id) || string.IsNullOrWhiteSpace(x.Directory)))
@@ -90,7 +101,7 @@ public sealed record Settings
             throw new IOException("各服及资源目录需要位于同一 NTFS 分区。请先在官方启动器中迁移游戏。");
         if (ResourceDownloadSource != "cn")
             throw new IOException("此版本仅支持官服优先下载。");
-        if (Languages.Length == 0 || Languages.Any(x => !new[] { "zh-cn", "en-us", "ja-jp", "ko-kr" }.Contains(x)))
+        if (Languages is not { Length: > 0 } || Languages.Any(x => !new[] { "zh-cn", "en-us", "ja-jp", "ko-kr" }.Contains(x)))
             throw new IOException("语音设置无效，请检查配置中的语音选项。");
     }
 }

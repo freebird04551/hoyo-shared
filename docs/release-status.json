@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "target_version": "0.8.0",
+  "stable_clients": [],
+  "checks": [
+    { "id": "clean-windows", "status": "pending", "evidence": "" },
+    { "id": "actual-low-disk", "status": "pending", "evidence": "" },
+    { "id": "official-update-cycle", "status": "pending", "evidence": "" },
+    { "id": "independent-files-live", "status": "pending", "evidence": "" }
+  ]
+}

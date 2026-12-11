@@ -4,6 +4,9 @@ using System.Text;
 using HoYoShared.Core;
 using ZstdSharp;
 
+if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
+if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
+
 int count = 0;
 void Test(string name, Action action) { action(); count++; Console.WriteLine("PASS " + name); }
 void Assert(bool ok) { if (!ok) throw new Exception("Assertion failed"); }
@@ -294,9 +297,11 @@ try
     count += MultiGameTests.Run(root);
     count += ConfigurationTests.Run(root);
     count += LibraryTests.Run(root);
+    count += ReleaseSafetyTests.Run(root);
     count += VerificationTests.Run(root);
     count += ProcessingTests.Run(root);
     count += RecoveryTests.Run(root);
+    count += CrashRecoveryTests.Run(root);
     Console.WriteLine($"{count} tests passed.");
     return 0;
 }

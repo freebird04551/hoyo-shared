@@ -15,6 +15,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
+    internal Action<string> TransactionBoundary { get; init; } = _ => { };
     string TransactionFile => layout.TransactionFile;
     string MetaPath(string region) => layout.Manifest(region);
     string StagePath(string region) => layout.Stage(region);
@@ -302,7 +303,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             Json.Write(TransactionFile, t with
             {
                 Phase = "building"
-            });
+            }, durable: true);
         }
         else if (t.Phase != "building")
             throw new IOException("无法识别上次更新的进度。请保留现有文件并提供错误日志。");
@@ -411,6 +412,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         Settings.EnsureCurrent(c);
         IdleCheck();
         Recover();
+        Preflight.Check(c, ct, message => progress.Report(message));
         official.Progress = progress.Transfer;
         Log($"获取{c.ScopeName}资源清单…");
         var metadata = await ReadManifests();
@@ -454,7 +456,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             var items = c.ClientsInOrder.Where(x => !readiness[x.Info.Id] || tx?.Items.Any(item => item.Region == x.Info.Id) == true).Select(x => new SwitchItem(x.Info.Id, x.Directory, StagePath(x.Info.Id), layout.Backup(id, x.Info.Id), Directory.Exists(x.Directory))).ToList();
             tx = new(id, "building", version, items);
             ValidateTransaction(tx);
-            Json.Write(TransactionFile, tx);
+            Json.Write(TransactionFile, tx, durable: true);
+            TransactionBoundary("building");
             long need = 0;
             foreach (var client in c.ClientsInOrder.Where(client => items.Any(item => item.Region == client.Info.Id)))
             {
@@ -490,6 +493,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var item in items)
             {
                 await Build(item, tx, metadata, hashes, index, providers);
+                TransactionBoundary("prepared");
                 hashes.Save();
                 progress.Report("整理已准备的更新文件：" + c.Game.Client(item.Region).Name, true);
                 AddIndex(index, metadata[item.Region], item.Stage, ct, name => progress.Report("整理更新文件：" + name));
@@ -497,7 +501,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             IdleCheck();
             ct.ThrowIfCancellationRequested();
             tx = tx with { Phase = "switching" };
-            Json.Write(TransactionFile, tx);
+            Json.Write(TransactionFile, tx, durable: true);
             Directory.CreateDirectory(c.BackupDir);
             progress.Report("正在应用已校验的更新，请稍候…", true);
             try
@@ -508,12 +512,15 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     Directory.CreateDirectory(Path.GetDirectoryName(item.Root)!);
                     if (Directory.Exists(item.Root))
                         Directory.Move(item.Root, item.Backup);
+                    TransactionBoundary("backed-up");
                     Directory.Move(item.Stage, item.Root);
+                    TransactionBoundary("switched");
                 }
             }
             catch { Recover(); throw; }
             tx = tx with { Phase = "committed" };
-            Json.Write(TransactionFile, tx);
+            Json.Write(TransactionFile, tx, durable: true);
+            TransactionBoundary("committed");
         }
         Log($"整理{c.ScopeName}共享资源关系…");
         var groups = c.ClientsInOrder.SelectMany(client => metadata[client.Info.Id].Files.Where(c.Game.CanShare).Select(entry => (Client: client, Entry: entry)))
@@ -726,6 +733,24 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             }
         progress.Report($"下载缓存清理完成：{removed} 个，{size / 1048576.0:F1} MiB。", true);
         return size;
+    }
+    public object Detach(bool apply)
+    {
+        c.Validate();
+        using var guard = Lock(c);
+        Settings.EnsureCurrent(c);
+        if (File.Exists(TransactionFile)) throw new IOException("有未完成的更新，请先完成更新再恢复独立文件。");
+        if (apply) IdleCheck();
+        return IndependentFiles.Run(c, apply, message => progress.Report(message), ct);
+    }
+    public object CheckEnvironment()
+    {
+        c.Validate();
+        using var guard = Lock(c);
+        Settings.EnsureCurrent(c);
+        IdleCheck();
+        Preflight.Check(c, ct, message => progress.Report(message));
+        return new { ready = true, game_id = c.GameId };
     }
     public void Dispose() => official.Dispose();
 }

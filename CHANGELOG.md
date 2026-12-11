@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0-rc.1
+
+- Check write, hardlink and directory-switch access before requesting downloads; validate incomplete current-format settings and library records without overwriting them.
+- Add offline detach-plan and detach maintenance commands to restore independent client files with verified copying, cancellation recovery and read-only metadata preservation; retain the existing compact UI.
+- Flush transaction journals before switching clients and add real process-kill recovery coverage across five games, ACL denial tests and isolated NTFS disk-full validation tooling.
+- Configure Windows checks and tag releases with pinned actions, version checks, optional certificate signing and stable-release acceptance gates.
+- Publish explicit experimental support and acceptance status, official-launcher hardlink-write behavior, configuration recovery and stop-sharing instructions.
+
 ## 0.7.0-preview.4
 
 - Deduplicate installation-folder scans and avoid revalidating already identified clients during discovery; read regional edition hints once per directory.

@@ -1,0 +1,61 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Validate tag, test, sign if configured, and package
+        shell: pwsh
+        env:
+          SIGNING_PFX: ${{ secrets.HOYO_SIGNING_PFX }}
+          SIGNING_PASSWORD: ${{ secrets.HOYO_SIGNING_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          if ($env:GITHUB_REF_NAME -cne ('v' + $version)) { throw 'Tag and package version do not match.' }
+          $thumbprint = ''
+          $pfx = Join-Path $env:RUNNER_TEMP 'hoyo-shared-signing.pfx'
+          try {
+            if ($env:SIGNING_PFX) {
+              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX))
+              $password = ConvertTo-SecureString $env:SIGNING_PASSWORD -AsPlainText -Force
+              $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+              $thumbprint = $certificate.Thumbprint
+            }
+            ./scripts/build.ps1 -CertificateThumbprint $thumbprint
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          }
+      - name: Verify actual disk-full behavior on an isolated VHD
+        shell: pwsh
+        run: ./scripts/Test-LowDisk.ps1
+      - name: Publish verified release files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          $text = Get-Content CHANGELOG.md -Raw
+          $pattern = '(?ms)^## ' + [regex]::Escape($version) + '\r?\n(.*?)(?=^## |\z)'
+          $match = [regex]::Match($text, $pattern)
+          if (!$match.Success) { throw 'Release notes missing for this version.' }
+          $notes = Join-Path $env:RUNNER_TEMP 'hoyo-shared-release-notes.md'
+          Set-Content -LiteralPath $notes -Value $match.Groups[1].Value.Trim() -Encoding utf8
+          $arguments = @('release', 'create', $env:GITHUB_REF_NAME, 'dist/HoYoShared.exe', ('dist/HoYoShared-v' + $version + '-windows-x64.zip'), 'dist/SHA256SUMS.txt', '--verify-tag', '--title', ('HoYo Shared ' + $version), '--notes-file', $notes)
+          if ($version.Contains('-')) { $arguments += '--prerelease' }
+          gh @arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }

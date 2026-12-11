@@ -27,12 +27,18 @@ public static class Native
     {
         public long Size; public ushort Format; public byte Unit, Chunk, Cluster, R0, R1, R2;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct RenameInfo
+    {
+        public uint Flags; public IntPtr Root; public uint Length; public char Name;
+    }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out Info info);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Standard info, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Identity info, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Compression info, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, ref uint info, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, IntPtr info, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, System.Text.StringBuilder s, uint count, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateHardLinkW(string target, string source, IntPtr security);
     delegate uint CopyProgress(long size, long transferred, long streamSize, long streamTransferred, uint stream, uint reason, IntPtr source, IntPtr target, IntPtr data);
@@ -45,6 +51,11 @@ public static class Native
         if (h.IsInvalid)
             throw new Win32Exception(Marshal.GetLastWin32Error(), p);
         return h;
+    }
+    internal static void CheckRenameAccess(string path)
+    {
+        using var handle = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法切换游戏目录，请检查权限和文件占用：" + path);
     }
     public static string FinalPath(string p)
     {
@@ -138,5 +149,37 @@ public static class Native
         uint flags = 0x13; // DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
         if (!SetFileInformationByHandle(handle, 21, ref flags, 4))
             throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+    }
+    internal static void MakeIndependent(string path, string temporary, CancellationToken token, Action<long, long>? progress = null)
+    {
+        var before = Stat(path);
+        if (before.Links <= 1) return;
+        try
+        {
+            Copy(path, temporary, token, progress);
+            var attributes = File.GetAttributes(temporary);
+            File.SetAttributes(temporary, attributes & ~FileAttributes.ReadOnly);
+            using (var file = new FileStream(temporary, FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) file.Flush(true);
+            File.SetAttributes(temporary, attributes);
+            if (Hashes.Digest(path, token) != Hashes.Digest(temporary, token) || Stat(path).Fingerprint != before.Fingerprint)
+                throw new IOException("恢复独立文件期间原文件发生变化，请退出游戏和启动器后重试。");
+            token.ThrowIfCancellationRequested();
+            byte[] name = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(path));
+            int offset = (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Name));
+            int size = checked(offset + name.Length + 2);
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.Copy(new byte[size], 0, buffer, size);
+                Marshal.WriteInt32(buffer, 0, 0x41); // REPLACE_IF_EXISTS | IGNORE_READONLY_ATTRIBUTE
+                Marshal.WriteInt32(buffer, (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Length)), name.Length);
+                Marshal.Copy(name, 0, IntPtr.Add(buffer, offset), name.Length);
+                using var handle = CreateFileW(temporary, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+                if (handle.IsInvalid || !SetFileInformationByHandle(handle, 22, buffer, (uint)size))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally { if (File.Exists(temporary)) DeleteName(temporary); }
     }
 }

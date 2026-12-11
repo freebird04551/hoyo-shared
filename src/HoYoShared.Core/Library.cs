@@ -2,7 +2,8 @@ using System.Text.Json.Serialization;
 
 namespace HoYoShared.Core;
 
-public sealed record WorkspaceReference(string GameId, string Root);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record WorkspaceReference([property: JsonRequired] string GameId, [property: JsonRequired] string Root);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record GameLibrary
 {
@@ -39,9 +40,16 @@ public static class Library
     }
     static GameLibrary Read(string file)
     {
-        var library = Json.Read<GameLibrary>(file) ?? new();
+        if (!File.Exists(file)) return new();
+        GameLibrary library;
+        try { library = Json.Read<GameLibrary>(file) ?? throw new IOException("保存的资源目录记录为空，请按使用说明恢复目录记录。"); }
+        catch (System.Text.Json.JsonException error) { throw new IOException("保存的资源目录记录无法读取，请按使用说明恢复目录记录。", error); }
         if (library.Schema != 1)
             throw new IOException("此配置需要更新版本，请升级 HoYo Shared 后重试。");
+        if (!GameCatalog.All.Any(x => x.Id == library.SelectedGame) || library.Workspaces == null
+            || library.Workspaces.Any(x => x == null || !GameCatalog.All.Any(game => game.Id == x.GameId)
+                || string.IsNullOrWhiteSpace(x.Root) || !Path.IsPathFullyQualified(x.Root)))
+            throw new IOException("保存的资源目录记录不完整，请按使用说明恢复目录记录。");
         return library;
     }
     static GameLibrary RemoveMissing(GameLibrary library)

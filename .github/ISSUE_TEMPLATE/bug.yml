@@ -1,0 +1,26 @@
+name: 问题反馈
+description: 提交使用过程中的问题
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 软件与 Windows 版本
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: 游戏、区服与游戏版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 操作步骤、预期结果与实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 错误提示或日志
+      description: 提交前移除账号、私人路径和令牌等信息。
