@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.4
+
+- Add compact game portraits before tab names, showing the portrait area without the company-name strip.
+- Embed all five icons for offline use and retain readable game names for accessibility.
+- Document official icon sources and artwork ownership.
+
 ## 0.8.3
 
 - Show installation and manual-directory guidance below setup buttons when no regional client is detected.

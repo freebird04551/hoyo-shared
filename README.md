@@ -88,4 +88,4 @@ Windows 可能重复累加共享文件的大小。请使用「实际磁盘占用
 - [卸载与目录清理](docs/uninstall.md)
 - [测试与发布](docs/release-acceptance.md)
 
-HoYo Shared 是社区开源工具，与米哈游、HoYoverse 无隶属关系，不包含游戏资源、账号数据或下载凭据。源码与自制图标采用 [MIT 协议](LICENSE)，依赖和运行库许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+HoYo Shared 是社区开源工具，与米哈游、HoYoverse 无隶属关系，不包含游戏资源包、账号数据或下载凭据。源码与自制图标采用 [MIT 协议](LICENSE)，游戏标签图标版权归各自权利人，素材来源、依赖和运行库许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。

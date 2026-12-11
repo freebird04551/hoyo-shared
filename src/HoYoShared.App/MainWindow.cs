@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using HoYoShared.Core;
 using Microsoft.Win32;
 
@@ -72,7 +73,19 @@ public sealed class MainWindow : Window
         status.Text = "正在查找游戏…";
         games.Background = Background;
         foreach (var item in GameCatalog.All)
-            games.Items.Add(new TabItem { Header = item.Name, Tag = item });
+        {
+            var header = new StackPanel { Orientation = Orientation.Horizontal };
+            var icon = new ImageBrush(new BitmapImage(new Uri($"pack://application:,,,/HoYoShared;component/GameIcons/{item.Id}.png")))
+            {
+                // The launcher artwork includes a company-name strip; show only the portrait region.
+                Viewbox = new Rect(0, 0, 1, 5.0 / 6), ViewboxUnits = BrushMappingMode.RelativeToBoundingBox, Stretch = Stretch.UniformToFill
+            };
+            header.Children.Add(new Border { Width = 16, Height = 16, Margin = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(3), Background = icon, VerticalAlignment = VerticalAlignment.Center });
+            header.Children.Add(new TextBlock { Text = item.Name, VerticalAlignment = VerticalAlignment.Center });
+            var page = new TabItem { Header = header, Tag = item };
+            System.Windows.Automation.AutomationProperties.SetName(page, item.Name);
+            games.Items.Add(page);
+        }
         var initialPage = games.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == game.Id);
         initialPage.Content = scroll;
         games.SelectedItem = initialPage;

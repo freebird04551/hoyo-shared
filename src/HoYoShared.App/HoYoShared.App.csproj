@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../HoYoShared.Core/HoYoShared.Core.csproj" />
+    <Resource Include="../../assets/games/*.png" Link="GameIcons/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
