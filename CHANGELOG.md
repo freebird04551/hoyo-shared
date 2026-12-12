@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.1
+
+- Compare only previously written streamed ranges during retries, skipping matching bytes while retaining block and whole-file validation.
+- Consume completed prefetch work without waiting behind a slow first request, with bounded adjacent-write coalescing and existing byte/request limits.
+- Skip unchanged pool, cache and hash-index cleanup only when a checksummed checkpoint, actual directory identities, resource selections and complete NTFS journal coverage agree; fall back to full cleanup otherwise.
+- Tune network, decode and disk concurrency by aggregate throughput and slow-operation latency, rolling back ineffective probes and checking whether fewer permits preserve throughput.
+- Remove the obsolete whole-block decoder and redundant scan/index state; locally cover retries, cancelled and failed ready work, cleanup invalidation and concurrency feedback.
+
 ## 0.11.0
 
 - Plan source reads across target files, merge adjacent ranges up to 1 MiB, and order queued HDD reads by source and offset.

@@ -31,6 +31,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     bool updating;
     internal Action IdleCheck { get; init; } = () => EnsureIdle(settings.Game);
     internal Action<string> TransactionBoundary { get; init; } = _ => { };
+    internal IChangeJournal Journal { get; init; } = new ChangeJournal();
     internal Func<long> AvailableSpace { get; init; } = () => new DriveInfo(Native.VolumeRoot(settings.CacheDir)).AvailableFreeSpace;
     internal Action<long> SpaceEstimate { get; init; } = _ => { };
     void Log(string s)
@@ -146,10 +147,13 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     }
     async Task StreamToSession(Entry entry, Chunk chunk, RebuildStore.Session session, int at, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, CancellationToken token)
     {
+        long writtenThrough = 0;
         async Task Write(long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
         {
             BeforeWrite();
-            await io.Run(session.DataPath, async () => { await session.WriteRange(at, offset, bytes, ct); return true; }, ct, bytes.Length);
+            int previous = (int)Math.Clamp(writtenThrough - offset, 0, bytes.Length);
+            await io.Run(session.DataPath, () => session.WriteRange(at, offset, bytes, ct, previous), ct, bytes.Length, count => count);
+            writtenThrough = Math.Max(writtenThrough, offset + bytes.Length);
         }
         try
         {
@@ -230,15 +234,15 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 long written = await io.Run(temp, () => session.Verify(token, (done, total) => progress.Bytes($"核对续做资源 {entry.Name}", done, total)), token);
                 // A rolling window keeps reads running while completed chunks are written.
                 using var reads = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var pending = new Queue<Task<(int Index, ReadOnlyMemory<byte> Bytes, bool Stored, IDisposable Lease)>>();
-                int next = 0;
+                var pending = new Dictionary<int, Task<(int Index, ReadOnlyMemory<byte> Bytes, bool Stored, IDisposable Lease)>>();
+                int next = 0, nextWrite = 0;
                 void Fill()
                 {
                     while (pending.Count < parallelChunks && next < session.Chunks.Count)
                     {
                         int at = next++;
                         if (!session.Contains(at))
-                            pending.Enqueue(Read(at));
+                            pending.Add(at, Read(at));
                     }
                 }
                 async Task<(int, ReadOnlyMemory<byte>, bool, IDisposable)> Read(int at)
@@ -264,16 +268,29 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                     Fill();
                     while (pending.Count > 0)
                     {
-                        var part = await pending.Dequeue();
+                        if (!pending.Values.Any(task => task.IsCompleted))
+                            await Task.WhenAny(pending.Values);
+                        // Briefly coalesce adjacent completions, then bypass a stalled gap.
+                        if (!pending.Values.Any(task => task.IsFaulted || task.IsCanceled)
+                            && pending.TryGetValue(nextWrite, out var adjacent) && !adjacent.IsCompleted)
+                            await Task.WhenAny(adjacent, Task.Delay(2, reads.Token));
+                        var completed = pending.FirstOrDefault(item => item.Value.IsFaulted || item.Value.IsCanceled);
+                        if (completed.Value == null)
+                            completed = pending.Where(item => item.Value.IsCompletedSuccessfully).MinBy(item => item.Key);
+                        pending.Remove(completed.Key);
+                        var part = await completed.Value;
                         using (part.Lease)
                         {
                             BeforeWrite();
                             if (!part.Stored)
-                                await io.Run(temp, async () => { await session.Write(part.Index, part.Bytes, token); return true; }, token);
+                                await io.Run(temp, async () => { await session.Write(part.Index, part.Bytes, token); return true; }, token, part.Bytes.Length);
                             written += session.Chunks[part.Index].Size;
                             reuse.Consumed(session.Chunks[part.Index]);
                             progress.Bytes($"重建 {entry.Name}", written, entry.Size);
                         }
+                        nextWrite = part.Index + 1;
+                        while (nextWrite < session.Chunks.Count && session.Contains(nextWrite))
+                            nextWrite++;
                         Fill();
                     }
                 }
@@ -281,9 +298,9 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 {
                     reads.Cancel();
                     try
-                    { await Task.WhenAll(pending); }
+                    { await Task.WhenAll(pending.Values); }
                     catch { /* Preserve the failing read or cancellation. */ }
-                    foreach (var task in pending)
+                    foreach (var task in pending.Values)
                         if (task.IsCompletedSuccessfully)
                             task.Result.Lease.Dispose();
                 }
@@ -648,7 +665,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         BeforeWrite(true);
         Pool();
-        var scanner = new VerificationScan(hashes, io, verification, Index);
+        var scanner = new VerificationScan(hashes, io, verification, Index, Journal);
         async Task<bool> Valid(ClientInstall client)
         {
             var manifest = metadata[client.Info.Id];
@@ -783,11 +800,16 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         hashes.Save();
         if (tx != null)
             Cleanup(tx);
-        CollectPool();
-        CacheMaintenance.Run(c, metadata.Values.ToArray(), false, ct, message => { BeforeWrite(); progress.Report(message); });
-        Rebuilds.Clear(ct, message => progress.Report(message));
-        hashes.Keep(CurrentHashFiles(metadata));
-        hashes.Save();
+        var maintenance = new MaintenanceScan(c, Index, Journal, ct);
+        if (!maintenance.CanSkip(metadata))
+        {
+            CollectPool();
+            CacheMaintenance.Run(c, metadata.Values.ToArray(), false, ct, message => { BeforeWrite(); progress.Report(message); });
+            Rebuilds.Clear(ct, message => progress.Report(message));
+            hashes.Keep(CurrentHashFiles(metadata), maintenance.Observed);
+            hashes.Save();
+            maintenance.Save();
+        }
         Json.Write(layout.StateFile, new { game_id = c.GameId, ready = true, version, shared_files = shared, shared_bytes = bytes, saved_bytes = savedBytes, clients = c.ClientsInOrder.Select(x => new { region = x.Info.Id, version = metadata[x.Info.Id].Version, sdk_version = metadata[x.Info.Id].Sdk?.Version }), checked_at = DateTimeOffset.Now });
         string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
         Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");

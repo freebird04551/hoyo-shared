@@ -80,33 +80,27 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     public int Prefetch => Policy.Available < (1L << 30) ? 2 : 4;
     public Task<IDisposable> Reserve(int bytes, CancellationToken token) { memory.Resize(Policy.PayloadBytes); return memory.Acquire(bytes, token); }
     public Task<T> Network<T>(Func<Task<T>> operation, CancellationToken token, long bytes) => network.Run(operation, token, bytes, () => Policy.Available < (1L << 30) ? 4 : 16);
-    public Task<T> Decode<T>(Func<Task<T>> operation, CancellationToken token, long bytes) => cpu.Run(operation, token, bytes, () => Math.Min(Environment.ProcessorCount, Policy.Available < (1L << 30) ? 1 : Policy.Available < (4L << 30) ? 2 : 8));
+    public Task<T> Decode<T>(Func<Task<T>> operation, CancellationToken token, long bytes, Func<T, long>? measured = null) => cpu.Run(operation, token, bytes, () => Math.Min(Environment.ProcessorCount, Policy.Available < (1L << 30) ? 1 : Policy.Available < (4L << 30) ? 2 : 8), measured);
     sealed class Lane(int maximum, int initial, double target)
     {
         readonly IoBudget slots = new(maximum);
+        readonly ConcurrencyFeedback feedback = new(maximum, initial, target);
         readonly object gate = new();
-        int current = initial, samples;
-        double elapsed;
-        public void Backoff() { lock (gate) { current = Math.Max(1, current - 1); slots.Resize(current); } }
-        public async Task<T> Run<T>(Func<Task<T>> operation, CancellationToken token, long bytes, Func<int> ceiling)
+        public void Backoff() { lock (gate) slots.Resize(feedback.Backoff()); }
+        public async Task<T> Run<T>(Func<Task<T>> operation, CancellationToken token, long bytes, Func<int> ceiling, Func<T, long>? measured = null)
         {
             lock (gate)
-            { current = Math.Min(current, Math.Clamp(ceiling(), 1, maximum)); slots.Resize(current); }
+                slots.Resize(feedback.Constrain(ceiling()));
             using var lease = await slots.Acquire(1, token);
+            feedback.Started();
             var timer = System.Diagnostics.Stopwatch.StartNew();
             bool ok = false;
             try
-            { var result = await operation(); ok = true; return result; }
+            { var result = await operation(); bytes = measured?.Invoke(result) ?? bytes; ok = true; return result; }
             finally
             {
                 lock (gate)
-                {
-                    elapsed += timer.Elapsed.TotalMilliseconds / Math.Max(1, bytes / 1048576.0);
-                    if (!ok)
-                    { current = Math.Max(1, current - 1); slots.Resize(current); }
-                    if (++samples >= 16)
-                    { double mean = elapsed / samples; if (mean < target) current = Math.Min(Math.Clamp(ceiling(), 1, maximum), current + 1); else if (mean > target * 4) current = Math.Max(1, current - 1); slots.Resize(current); samples = 0; elapsed = 0; }
-                }
+                    slots.Resize(feedback.Completed(bytes, timer.Elapsed.TotalMilliseconds, ok));
             }
         }
     }
@@ -122,17 +116,19 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     public Task<T> Read<T>(string path, long offset, Func<Task<T>> operation, CancellationToken token, long bytes = 0)
     {
         var device = For(path);
-        return device.Sequential ? device.Reads.Enqueue(path, offset, () => Run(path, operation, token, bytes), token) : Run(path, operation, token, bytes);
+        return device.Sequential ? device.Reads.Enqueue(path, offset, () => Run(device, operation, token, bytes, null), token) : Run(device, operation, token, bytes, null);
     }
-    public async Task<T> Run<T>(string path, Func<Task<T>> operation, CancellationToken token, long bytes = 0)
+    public Task<T> Run<T>(string path, Func<Task<T>> operation, CancellationToken token, long bytes = 0, Func<T, long>? measured = null) => Run(For(path), operation, token, bytes, measured);
+    static async Task<T> Run<T>(Device device, Func<Task<T>> operation, CancellationToken token, long bytes, Func<T, long>? measured)
     {
-        var device = For(path);
         using var lease = await device.Slots.Acquire(1, token);
         token.ThrowIfCancellationRequested();
+        device.Feedback.Started();
         var timer = System.Diagnostics.Stopwatch.StartNew();
+        bool ok = false;
         try
-        { return await operation(); }
-        finally { device.Observe(timer.Elapsed.TotalMilliseconds / Math.Max(1, bytes / (4.0 * 1024 * 1024))); }
+        { var result = await operation(); bytes = measured?.Invoke(result) ?? bytes; ok = true; return result; }
+        finally { device.Completed(bytes, timer.Elapsed.TotalMilliseconds, ok); }
     }
     sealed class OrderedReads
     {
@@ -177,34 +173,18 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
         public readonly IoBudget Slots;
         public readonly OrderedReads Reads = new();
         public readonly bool Sequential;
-        readonly int maximum;
-        int current, samples;
-        double elapsed;
+        public readonly ConcurrencyFeedback Feedback;
         readonly object gate = new();
+        public void Completed(long bytes, double elapsed, bool success)
+        { lock (gate) Slots.Resize(Feedback.Completed(bytes, elapsed, success)); }
         public Device(bool? seeks)
         {
             Sequential = seeks == true;
-            maximum = seeks == true ? 1 : seeks == false ? 8 : 2;
-            current = Math.Min(2, maximum);
+            int maximum = seeks == true ? 1 : seeks == false ? 8 : 2;
+            int current = seeks == false ? 4 : Math.Min(2, maximum);
+            Feedback = new(maximum, current, 50);
             Slots = new(maximum);
             Slots.Resize(current);
-        }
-        public void Observe(double ms)
-        {
-            lock (gate)
-            {
-                elapsed += ms;
-                if (++samples < 16)
-                    return;
-                double mean = elapsed / samples;
-                if (mean < 50)
-                    current = Math.Min(maximum, current + 1);
-                else if (mean > 250)
-                    current = Math.Max(1, current - 1);
-                Slots.Resize(current);
-                samples = 0;
-                elapsed = 0;
-            }
         }
     }
 }

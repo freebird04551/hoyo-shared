@@ -24,7 +24,7 @@ internal static class BlockPipeline
                     if (read > 0)
                         hash.AppendData(buffer, 0, read);
                     return read;
-                }, token, PageSize);
+                }, token, PageSize, count => count);
                 if (count == 0)
                     throw new InvalidDataException("资源块不完整。");
                 try

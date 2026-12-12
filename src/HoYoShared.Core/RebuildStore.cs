@@ -172,21 +172,43 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
         public bool Contains(int index) { lock (stateGate) return completed[index]; }
-        public async Task WriteRange(int index, long offset, ReadOnlyMemory<byte> data, CancellationToken token)
+        public async Task<int> WriteRange(int index, long offset, ReadOnlyMemory<byte> data, CancellationToken token, int previousBytes = 0)
         {
             var chunk = chunks[index];
             if (offset < 0 || offset > chunk.Size - (long)data.Length)
                 throw new InvalidDataException("重建块范围不匹配。");
+            if (previousBytes < 0 || previousBytes > data.Length)
+                throw new ArgumentOutOfRangeException(nameof(previousBytes));
             await bufferGate.WaitAsync(token);
             try
             {
                 lock (stateGate)
-                if (completed[index])
-                    throw new IOException("已校验的重建块不能再次改写。");
+                    if (completed[index])
+                        throw new IOException("已校验的重建块不能再次改写。");
                 await file.FlushAsync(token);
             }
             finally { bufferGate.Release(); }
-            await RandomAccess.WriteAsync(handle, data, chunk.Offset + offset, token);
+            int matched = 0;
+            if (previousBytes > 0)
+            {
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(Math.Min(previousBytes, BlockPipeline.PageSize));
+                try
+                {
+                    while (matched < previousBytes)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int wanted = Math.Min(buffer.Length, previousBytes - matched);
+                        int count = await RandomAccess.ReadAsync(handle, buffer.AsMemory(0, wanted), chunk.Offset + offset + matched, token);
+                        if (count != wanted || !buffer.AsSpan(0, count).SequenceEqual(data.Span.Slice(matched, count)))
+                        { matched = 0; break; }
+                        matched += count;
+                    }
+                }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
+            }
+            if (matched < data.Length)
+                await RandomAccess.WriteAsync(handle, data[matched..], chunk.Offset + offset + matched, token);
+            return data.Length - matched;
         }
         public void Commit(int index, CancellationToken token)
         {
@@ -213,8 +235,8 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             try
             {
                 lock (stateGate)
-                if (completed[index])
-                    throw new IOException("已校验的重建块不能再次改写。");
+                    if (completed[index])
+                        throw new IOException("已校验的重建块不能再次改写。");
                 if (file.Position != chunks[index].Offset)
                     file.Position = chunks[index].Offset;
                 await file.WriteAsync(data, token);
@@ -237,8 +259,8 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                         throw new IOException("重建数据尚未可靠落盘。");
                     journal.Append(changed, completed);
                     foreach (int index in changed)
-                    if (completed[index])
-                        reuse.Register(DataPath, [chunks[index]]);
+                        if (completed[index])
+                            reuse.Register(DataPath, [chunks[index]]);
                     double rate = sinceCheckpoint / Math.Max(0.05, checkpoint.Elapsed.TotalSeconds);
                     checkpointBytes = (long)Math.Clamp(rate * 2, 16L << 20, 256L << 20);
                     changed.Clear();

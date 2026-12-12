@@ -465,7 +465,7 @@ public sealed class Hashes : IDisposable
             checkpoint.Restart();
         }
     }
-    public void Keep(IEnumerable<string> files)
+    public void Keep(IEnumerable<string> files, Action<Native.FileInfo>? observed = null)
     {
         var live = new HashSet<string>();
         foreach (string file in files)
@@ -473,6 +473,7 @@ public sealed class Hashes : IDisposable
             token.ThrowIfCancellationRequested();
             if (Native.TryStat(file) is { } info)
             {
+                observed?.Invoke(info);
                 live.Add(info.Fingerprint);
                 if (usn.Probe(file).Key is { } key) live.Add(key);
             }

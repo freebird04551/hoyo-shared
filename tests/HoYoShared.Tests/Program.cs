@@ -31,6 +31,7 @@ var genshin = GameCatalog.Get("genshin");
 Directory.CreateDirectory(root);
 try
 {
+    count += PerformanceTuningTests.Run(root);
     Test("MMKV reads registered game only", () => { using var j = Discovery.ReadLauncher(Map(("other", Value("{}")), ("hk4e_cn", Value("{\"installPath\":\"X:\\\\Game\"}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("installPath").GetString() == @"X:\Game"); });
     Test("MMKV last write wins", () => { using var j = Discovery.ReadLauncher(Map(("hk4e_cn", Value("{\"n\":1}")), ("hk4e_cn", Value("{\"n\":2}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("n").GetInt32() == 2); });
     Test("MMKV tombstone", () => Assert(Discovery.ReadLauncher(Map(("hk4e_cn", Value("{}")), ("hk4e_cn", null)), "hk4e_cn") == null));

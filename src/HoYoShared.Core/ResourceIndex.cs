@@ -261,7 +261,9 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         string catalogFilter = "root NOT IN (" + string.Join(',', names) + ")";
         command.CommandText = "SELECT count(*) FROM catalogs WHERE " + catalogFilter;
         long catalogs = (long)command.ExecuteScalar()!;
-        var scanNames = roots.SelectMany(root => new[] { Path.GetFullPath(root).ToUpperInvariant() + "|FILES", Path.GetFullPath(root).ToUpperInvariant() + "|CURSOR" }).Select((key, i) => { string name = "$s" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
+        var scanNames = roots.SelectMany(root => new[] { Path.GetFullPath(root).ToUpperInvariant() + "|FILES", Path.GetFullPath(root).ToUpperInvariant() + "|CURSOR" })
+            .Concat(roots.Count > 0 ? [MaintenanceScan.Key] : [])
+            .Select((key, i) => { string name = "$s" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
         string scanFilter = "root NOT IN (" + string.Join(',', scanNames) + ")";
         command.CommandText = "SELECT count(*) FROM scans WHERE " + scanFilter;
         long scans = (long)command.ExecuteScalar()!;
