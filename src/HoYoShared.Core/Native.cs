@@ -5,7 +5,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace HoYoShared.Core;
 
-public static class Native
+public static partial class Native
 {
     [StructLayout(LayoutKind.Sequential)]
     struct Info

@@ -6,6 +6,7 @@ using ZstdSharp;
 
 if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
 if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
+if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return NtfsOptimizationTests.Child(rebuildRoot, bool.Parse(removeRecord));
 
 int count = 0;
 void Test(string name, Action action) { action(); count++; Console.WriteLine("PASS " + name); }
@@ -153,7 +154,8 @@ try
         Test("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
         Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
         Test("Failed reconstruction removes temporary file", () => Assert(!File.Exists(Path.Combine(root, "bad.dat.hoyo-part"))));
-        Test("Cache cleaner preserves unrelated files", () => { string unknown = Path.Combine(settings.CacheDir, "chunks", "keep.txt"); File.WriteAllText(unknown, "keep"); Assert(engine.ClearCache() == bytes.Length && File.Exists(unknown)); });
+        Test("Cache cleaner removes owned partial data and preserves unrelated files", () => { string unknown = Path.Combine(settings.CacheDir, "chunks", "keep.txt"); File.WriteAllText(unknown, "keep"); Assert(engine.ClearCache() >= bytes.Length && File.Exists(unknown)
+            && !Paths.Files(Path.Combine(settings.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))); });
         string id = Guid.NewGuid().ToString("N");
         var items = new List<SwitchItem>();
         foreach (var r in new[] { "global", "cn" })
@@ -348,8 +350,10 @@ try
     count += ReleaseSafetyTests.Run(root);
     count += VerificationTests.Run(root);
     count += MetadataTests.Run(root);
+    count += HashIndexTests.Run(root);
     count += ManifestSaveTests.Run(root);
     count += ProcessingTests.Run(root);
+    count += NtfsOptimizationTests.Run(root);
     count += UpdateOptimizationTests.Run(root);
     count += ReconstructionTests.Run(root);
     count += ChunkRequestTests.Run(root);

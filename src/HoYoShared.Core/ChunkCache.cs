@@ -45,19 +45,4 @@ internal sealed class ChunkCache(string directory)
         }
         return null;
     }
-    public async Task Store(Chunk chunk, byte[] data, byte[] compressed, Download download, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        bool smaller = download.Compression == 1 && compressed.Length < data.Length;
-        string path = PathFor(chunk.Md5, smaller);
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".part";
-        try
-        {
-            await File.WriteAllBytesAsync(temp, smaller ? compressed : data, token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            File.Move(temp, path, true);
-        }
-        finally { File.Delete(temp); }
-    }
 }

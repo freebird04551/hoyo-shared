@@ -9,6 +9,8 @@ internal static class RemainingOptimizationTests
     {
         int passed = 0;
         void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        void Seed(string directory, string md5, byte[] content, bool compressed = false)
+        { string path = Paths.Safe(directory, "chunks/" + md5 + (compressed ? ".zchunk" : ".chunk")); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
         string root = Path.Combine(temporaryRoot, "RemainingOptimizations"); Directory.CreateDirectory(root);
         var messages = new List<string>();
         var progress = new StageProgress(messages.Add);
@@ -29,9 +31,7 @@ internal static class RemainingOptimizationTests
         var chunk = new Chunk { Id = "compressed", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
         var cache = new ChunkCache(Path.Combine(root, "Cache"));
         string compressedPath = Paths.Safe(Path.Combine(root, "Cache"), "chunks/" + chunk.Md5 + ".zchunk");
-        await cache.Store(chunk, bytes, encoded, new() { Compression = 1 }, default);
-        Test("Smaller official compressed blocks stay compressed on disk", new FileInfo(compressedPath).Length == encoded.Length && encoded.Length < bytes.Length
-            && !File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
+        Seed(Path.Combine(root, "Cache"), chunk.Md5, encoded, true);
         Test("Compressed cached blocks are decoded and checked against the raw checksum", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
         var pool = new ReadBufferPool();
         var pooledCache = new ChunkCache(Path.Combine(root, "Cache")) { Buffers = pool };
@@ -55,12 +55,10 @@ internal static class RemainingOptimizationTests
         Test("Damaged compressed caches are rejected and their rented buffers returned", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
         File.WriteAllBytes(compressedPath, compressor.Wrap(bytes.Reverse().ToArray()).ToArray());
         Test("Decodable compressed blocks with the wrong raw checksum release their buffers", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
-        await cache.Store(chunk, bytes, bytes, new(), default);
+        Seed(Path.Combine(root, "Cache"), chunk.Md5, bytes);
         Test("Valid raw cache blocks remain usable after a compressed cache is damaged", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
         var tiny = new Chunk { Id = "tiny", Size = 3, Md5 = Hashes.Digest([1, 2, 3]) };
-        await cache.Store(tiny, [1, 2, 3], compressor.Wrap(new byte[] { 1, 2, 3 }).ToArray(), new() { Compression = 1 }, default);
-        Test("Compression without a size benefit retains the original raw cache representation", File.Exists(Paths.Safe(Path.Combine(root, "Cache"), "chunks/" + tiny.Md5 + ".chunk"))
-            && (await cache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }));
+        Seed(Path.Combine(root, "Cache"), tiny.Md5, [1, 2, 3]);
         int rents = pool.Rents;
         Test("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         using (var cancel = new CancellationTokenSource())
@@ -68,18 +66,11 @@ internal static class RemainingOptimizationTests
             bool stopped = false;
             try { await cache.Read(chunk, cancel.Token, (read, _) => { if (read > 0) cancel.Cancel(); }); } catch (OperationCanceledException) { stopped = true; }
             Test("Cancelling cached block reads leaves resumable cache files intact", stopped && File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
-            string raw = Paths.Safe(Path.Combine(root, "Cache"), "chunks/" + tiny.Md5 + ".chunk");
-            string identity = Native.Stat(raw).Fingerprint;
-            stopped = false;
-            try { await cache.Store(tiny, [1, 2, 3], [1, 2, 3], new(), cancel.Token); } catch (OperationCanceledException) { stopped = true; }
-            Test("Cancelled cache publication preserves existing blocks and leaves no partial files", stopped && Native.Stat(raw).Fingerprint == identity
-                && !Paths.Files(Path.Combine(root, "Cache")).Any(file => file.EndsWith(".part")));
         }
 
         var settings = Settings.Create(Path.Combine(root, "Maintenance"), "genshin", [new("cn", Path.Combine(root, "Maintenance", "CN"))]);
-        var managed = new ChunkCache(settings.CacheDir);
-        await managed.Store(chunk, bytes, encoded, new() { Compression = 1 }, default);
-        await managed.Store(tiny, [1, 2, 3], [1, 2, 3], new(), default);
+        Seed(settings.CacheDir, chunk.Md5, encoded, true);
+        Seed(settings.CacheDir, tiny.Md5, [1, 2, 3]);
         string current = Paths.Safe(settings.CacheDir, "chunks/" + chunk.Md5 + ".zchunk");
         string unknown = Paths.Safe(settings.CacheDir, "chunks/notes.zchunk"); File.WriteAllText(unknown, "keep");
         CacheMaintenance.Run(settings, [new() { Entries = [new() { Chunks = [chunk] }] }], false, default, _ => { });
@@ -144,14 +135,15 @@ internal static class RemainingOptimizationTests
         {
             bool stopped = false;
             try { await engine.Reconstruct(resource, output, [], []); } catch (OperationCanceledException) { stopped = true; }
-            Test("Cancellation keeps the original target and the smaller reusable compressed cache", stopped && File.ReadAllText(output) == "original"
-                && File.Exists(Paths.Safe(resume.CacheDir, "chunks/" + chunk.Md5 + ".zchunk")) && !File.Exists(output + ".hoyo-part"));
+            Test("Cancellation keeps the original target and verified partial without a second block-cache write", stopped && File.ReadAllText(output) == "original"
+                && Paths.Files(Path.Combine(resume.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))
+                && !File.Exists(Paths.Safe(resume.CacheDir, "chunks/" + chunk.Md5 + ".zchunk")) && !File.Exists(output + ".hoyo-part"));
         }
         using (var source = new CompressedSource(resume.Game, encoded))
         using (var engine = new Engine(resume, _ => { }, source: source))
         {
             await engine.Reconstruct(resource, output, [], []);
-            Test("Cancelled reconstruction resumes from compressed blocks without another download", source.Requests == 0 && Hashes.Digest(output) == resource.Md5);
+            Test("Cancelled reconstruction resumes from its verified partial without another download", source.Requests == 0 && Hashes.Digest(output) == resource.Md5);
         }
         string damaged = Path.Combine(root, "damaged-source.bin");
         byte[] damagedBytes = localBytes.ToArray(); damagedBytes[0] ^= 1; File.WriteAllBytes(damaged, damagedBytes);

@@ -1,0 +1,231 @@
+using System.Diagnostics;
+using System.Net;
+using HoYoShared.Core;
+using ZstdSharp;
+
+internal static class NtfsOptimizationTests
+{
+    static readonly byte[][] blocks = Enumerable.Range(0, 4).Select(i => { byte[] value = new byte[32768]; new Random(890 + i).NextBytes(value); return value; }).ToArray();
+    static Entry Resource() => new()
+    {
+        Name = "resume.bin",
+        Size = blocks.Sum(x => x.Length),
+        Md5 = Hashes.Digest(blocks.SelectMany(x => x).ToArray()),
+        Chunks = blocks.Select((x, i) => new Chunk { Id = "b" + i, Md5 = Hashes.Digest(x), Size = x.Length, Offset = (long)i * x.Length, CompressedSize = x.Length }).ToList(),
+        Download = new() { UrlPrefix = "https://fixture.mihoyo.com" }
+    };
+    static Settings At(string root) => Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN"))]);
+    public static int Child(string root, bool removeRecord)
+    {
+        string relative = Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(root));
+        if (!relative.Split(Path.DirectorySeparatorChar)[0].StartsWith("HoYoSharedTests-", StringComparison.Ordinal))
+            throw new IOException("Unowned test root");
+        var settings = At(root);
+        using var reuse = new BlockReuse();
+        var store = new RebuildStore(settings, reuse);
+        using var session = store.Open(Resource(), Path.Combine(root, "target.bin"));
+        session.Write(0, blocks[0], default).GetAwaiter().GetResult();
+        session.Checkpoint();
+        if (removeRecord)
+            File.Delete(Path.ChangeExtension(session.DataPath, ".json"));
+        Json.Write(Path.Combine(root, "ready.json"), new { ready = true }, durable: true);
+        Thread.Sleep(Timeout.Infinite);
+        return 1;
+    }
+    public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
+    static async Task<int> RunAsync(string temporaryRoot)
+    {
+        int passed = 0;
+        void Test(string name, bool ok)
+        { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        string root = Path.Combine(temporaryRoot, "NtfsOptimization");
+        var entry = Resource();
+        foreach (bool corrupt in new[] { false, true })
+        {
+            var settings = At(Path.Combine(root, corrupt ? "Corrupt" : "Resume"));
+            string target = Path.Combine(settings.Root, "target.bin"), partial;
+            using (var reuse = new BlockReuse())
+            {
+                var store = new RebuildStore(settings, reuse);
+                using var session = store.Open(entry, target);
+                await session.Write(0, blocks[0], default);
+                await session.Write(1, blocks[1], default);
+                session.Checkpoint();
+                partial = session.DataPath;
+            }
+            File.WriteAllText(target, "original target");
+            if (corrupt)
+            { using var file = File.OpenWrite(partial); file.WriteByte((byte)(blocks[0][0] ^ 1)); }
+            using var source = new Source(settings.Game);
+            using (var engine = new Engine(settings, _ => { }, source: source))
+                await engine.Reconstruct(entry, target, [], []);
+            Test(corrupt ? "Resume rechecks completed ranges and repairs only the corrupt or missing blocks" : "Resume preserves completed ranges and downloads only missing blocks",
+                source.Requests.Count == (corrupt ? 3 : 2) && !source.Requests.Contains("b1") && Hashes.Digest(target) == entry.Md5 && !File.Exists(partial)
+                && !File.GetAttributes(target).HasFlag(FileAttributes.SparseFile));
+            Test("A completed resumed reconstruction creates no duplicate downloaded block files", !Directory.Exists(Path.Combine(settings.CacheDir, "chunks")));
+        }
+        var cancelled = At(Path.Combine(root, "Cancel"));
+        var merged = At(Path.Combine(root, "MergedValidation"));
+        using (var source = new Source(merged.Game))
+        using (var hashes = new Hashes(merged.DataDir))
+        using (var engine = new Engine(merged, _ => { }, source: source))
+        {
+            string first = Path.Combine(merged.Root, "first.bin"), second = Path.Combine(merged.Root, "second.bin");
+            var shareable = entry with { Name = merged.Game.Client("cn").DataDirectory + "/StreamingAssets/shared.blk" };
+            await engine.Reconstruct(shareable, first, [], [], hashes);
+            bool rejected = false;
+            try { await engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes); }
+            catch (InvalidDataException) { rejected = true; }
+            Test("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
+        }
+        string cancelledTarget = Path.Combine(cancelled.Root, "target.bin");
+        Directory.CreateDirectory(cancelled.Root);
+        File.WriteAllText(cancelledTarget, "live original");
+        using (var cancel = new CancellationTokenSource())
+        using (var source = new Source(cancelled.Game))
+        using (var engine = new Engine(cancelled, text => { if (text.StartsWith("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
+        {
+            bool stopped = false;
+            try
+            { await engine.Reconstruct(entry, cancelledTarget, [], []); }
+            catch (OperationCanceledException) { stopped = true; }
+            Test("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
+                && Directory.EnumerateFiles(Path.Combine(cancelled.CacheDir, "rebuild"), "*.data").Count() == 1);
+        }
+        using (var source = new Source(cancelled.Game))
+        using (var engine = new Engine(cancelled, _ => { }, source: source))
+        {
+            await engine.Reconstruct(entry, cancelledTarget, [], []);
+            Test("A fully written cancelled file resumes without downloading or rewriting its blocks", source.Requests.Count == 0 && Hashes.Digest(cancelledTarget) == entry.Md5);
+        }
+        var protectedSettings = At(Path.Combine(root, "Protection"));
+        using (var reuse = new BlockReuse())
+        {
+            var store = new RebuildStore(protectedSettings, reuse);
+            string partial;
+            using (var session = store.Open(entry, Path.Combine(protectedSettings.Root, "target")))
+            { partial = session.DataPath; }
+            string alias = Path.Combine(protectedSettings.Root, "alias");
+            Native.Link(partial, alias);
+            bool rejected = false;
+            try
+            { using var session = store.Open(entry, Path.Combine(protectedSettings.Root, "target")); }
+            catch (IOException) { rejected = true; }
+            Test("A linked partial cannot be overwritten through a shared physical file", rejected && File.Exists(alias) && Native.Stat(alias).Links == 2);
+            string unknown = Path.Combine(protectedSettings.CacheDir, "rebuild", "keep.txt");
+            File.WriteAllText(unknown, "keep");
+            store.Clear(default, _ => { });
+            Test("Owned rebuild cleanup preserves unknown files and surviving hardlinks", File.ReadAllText(unknown) == "keep" && File.Exists(alias));
+        }
+        var budget = new IoBudget(8);
+        using (await budget.Acquire(8, default))
+        using (var cancel = new CancellationTokenSource())
+        {
+            var waiting = budget.Acquire(4, cancel.Token);
+            Test("Byte budgets prevent queued work from exceeding their memory limit", !waiting.IsCompleted);
+            cancel.Cancel();
+            bool stopped = false;
+            try
+            { using var ignored = await waiting; }
+            catch (OperationCanceledException) { stopped = true; }
+            Test("Queued byte-budget cancellation releases no unowned permits", stopped);
+        }
+        using (await budget.Acquire(8, default))
+            Test("A cancelled byte waiter leaves the complete budget available", true);
+
+        int active = 0, peak = 0;
+        var scheduler = new IoScheduler(_ => ("fixture-disk", true));
+        async Task<int> Work()
+        {
+            int current = Interlocked.Increment(ref active);
+            peak = Math.Max(peak, current);
+            try
+            { await Task.Delay(5); return current; }
+            finally { Interlocked.Decrement(ref active); }
+        }
+        await Task.WhenAll(Enumerable.Range(0, 12).Select(i => scheduler.Run(Path.Combine(root, i + ".bin"), Work, default)));
+        Test("Seek-heavy storage serializes disk operations across files", peak == 1 && active == 0);
+
+        byte[] raw = Enumerable.Range(0, 64).SelectMany(_ => blocks.SelectMany(x => x)).ToArray();
+        using var compressor = new Compressor();
+        byte[] encoded = compressor.Wrap(raw).ToArray();
+        foreach (bool knownLength in new[] { false, true })
+        {
+            using var source = new StreamingOfficial(protectedSettings.Game, new Handler(encoded, knownLength));
+            var chunk = new Chunk { Id = "block", Size = raw.Length, Md5 = Hashes.Digest(raw), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
+            var file = new Entry { Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
+            Test("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await source.DownloadChunk(file, chunk, default)).SequenceEqual(raw));
+            bool rejected = false;
+            try
+            { await source.DownloadChunk(file, chunk with { CompressedMd5 = new string('0', 32) }, default); }
+            catch (InvalidDataException) { rejected = true; }
+            Test("Streaming compressed-checksum failures never return decoded payloads", rejected);
+            rejected = false;
+            try
+            { await source.DownloadChunk(file, chunk with { Size = 4 * 1024 * 1024 }, default); }
+            catch (InvalidDataException) { rejected = true; }
+            Test("Streaming decompression refuses output larger than the declared resource", rejected);
+        }
+        foreach (bool removeRecord in new[] { false, true })
+        {
+            string crashRoot = Path.Combine(root, removeRecord ? "ProcessKillNoRecord" : "ProcessKill");
+            Directory.CreateDirectory(crashRoot);
+            var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
+            foreach (string arg in new[] { typeof(NtfsOptimizationTests).Assembly.Location, "--rebuild-child", crashRoot, removeRecord.ToString() })
+                start.ArgumentList.Add(arg);
+            using (var child = Process.Start(start)!)
+            {
+                var error = child.StandardError.ReadToEndAsync();
+                var output = child.StandardOutput.ReadToEndAsync();
+                try
+                {
+                    var timer = Stopwatch.StartNew();
+                    while (!File.Exists(Path.Combine(crashRoot, "ready.json")) && !child.HasExited && timer.Elapsed < TimeSpan.FromSeconds(15))
+                        await Task.Delay(20);
+                    if (!File.Exists(Path.Combine(crashRoot, "ready.json")))
+                        throw new Exception("Resume child failed: " + (child.HasExited ? await error : "timeout"));
+                }
+                finally { if (!child.HasExited) child.Kill(true); await child.WaitForExitAsync(); }
+                _ = await error;
+                _ = await output;
+            }
+            var crashSettings = At(crashRoot);
+            using (var source = new Source(crashSettings.Game))
+            using (var engine = new Engine(crashSettings, _ => { }, source: source))
+            {
+                string target = Path.Combine(crashRoot, "target.bin");
+                await engine.Reconstruct(entry, target, [], []);
+                Test("A real process kill preserves durable blocks " + (removeRecord ? "without a bitmap record" : "with a bitmap record"), source.Requests.Count == 3 && !source.Requests.Contains("b0") && Hashes.Digest(target) == entry.Md5);
+            }
+        }
+        return passed;
+    }
+    sealed class Source(GameDefinition game) : Official(game)
+    {
+        public readonly System.Collections.Concurrent.ConcurrentBag<string> Requests = [];
+        public override Task<byte[]> Get(string url, int limit, CancellationToken token)
+        { string id = url.Split('/').Last(); Requests.Add(id); return Task.FromResult(blocks[int.Parse(id[1..])]); }
+    }
+    sealed class Handler(byte[] bytes, bool knownLength) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Fragments(bytes)) };
+            if (knownLength)
+                response.Content.Headers.ContentLength = bytes.Length;
+            return Task.FromResult(response);
+        }
+    }
+    sealed class Fragments(byte[] bytes) : Stream
+    {
+        int position;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        { cancellationToken.ThrowIfCancellationRequested(); int count = Math.Min(113, Math.Min(buffer.Length, bytes.Length - position)); bytes.AsMemory(position, count).CopyTo(buffer); position += count; return ValueTask.FromResult(count); }
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).Result;
+        public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException(); public override long Position { get => position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException(); public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

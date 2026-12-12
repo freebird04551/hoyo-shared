@@ -4,7 +4,7 @@
 
 当前配置使用 `layout_version: 3`，必须包含 `game_id` 和 `clients`。每个客户端只记录 `id`、`directory`，未知字段会被拒绝。
 
-每款游戏使用统一的 `Data/settings.json`、`Data/state.json`、`Data/hashes.json` 和更新期间的 `Data/transaction.json`。配置、资源池和更新标记必须相互匹配。
+每款游戏使用统一的 `Data/settings.json`、`Data/state.json`、`Data/verification.db` 和更新期间的 `Data/transaction.json`。配置、资源池和更新标记必须相互匹配。校验索引可重新生成；程序不转换旧校验缓存，首次维护时重新建立当前索引。
 
 程序不自动搬迁文件或转换其他格式的数据，日常维护由用户手动执行。
 

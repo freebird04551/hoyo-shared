@@ -36,7 +36,7 @@ internal static class UpdateOptimizationTests
             Test("Reconstructed files reuse their completed whole-file verification after rename", () => verifiedReads > 1
                 && hashes.Matches(destination, rebuilt) && reads == verifiedReads);
             string alias = destination + ".alias";
-            Native.Link(destination, alias);
+            hashes.PublishVerified(destination, alias, rebuilt, true);
             Test("Publishing the verified file through a hardlink needs no second content read", () => hashes.Matches(alias, rebuilt) && reads == verifiedReads);
             Test("A forced full verification still reads the reconstructed file", () => hashes.Matches(destination, rebuilt, true) && reads > verifiedReads);
             verifiedReads = reads;
@@ -57,7 +57,7 @@ internal static class UpdateOptimizationTests
             Test("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
             hashes.Save();
-            Test("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "hashes.json")));
+            Test("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));
         }
 
         var settings = Settings.Create(Path.Combine(root, "Staging"), game.Id,
@@ -91,7 +91,7 @@ internal static class UpdateOptimizationTests
                 && settings.Clients.All(x => Paths.Version(x.Directory) == "1.0.0")
                 && Native.Stat(Path.Combine(layout.Stage("cn"), game.Client("cn").Executable)).Id == original["cn"]);
         }
-        Test("Space estimates exclude linked own files while counting independent copies and downloads", () => estimated == 3 * patch.Length + 2 * coupled.Length + 2 * preferences.Length);
+        Test("Space estimates exclude linked own files and duplicate chunk-cache writes", () => estimated == 2 * patch.Length + 2 * coupled.Length + 2 * preferences.Length);
         string stagedPlugin = Paths.Safe(layout.Stage("cn"), game.Client("cn").DataDirectory + "/Plugins/PCGameSDK.dll");
         string ownPlugin = Paths.Safe(cn, game.Client("cn").DataDirectory + "/Plugins/PCGameSDK.dll");
         Test("Unchanged login files reuse only their own client's independent file", () => Native.Stat(stagedPlugin).Id == Native.Stat(ownPlugin).Id

@@ -276,24 +276,24 @@ public static class Paths
 public sealed class Hashes : IDisposable
 {
     public static bool IsDigest(string value) => value.Length == 32 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
-    readonly string path; readonly Dictionary<string, string> values;
+    readonly HashIndex index;
+    readonly UsnTracker usn = new();
     readonly object gate = new();
     readonly CancellationToken token;
     readonly Action<Entry, long>? progress;
     readonly Stopwatch checkpoint = Stopwatch.StartNew();
-    bool dirty;
     internal TimeSpan CheckpointInterval { get; init; } = TimeSpan.FromSeconds(30);
     public Hashes(string data, CancellationToken token = default, Action<Entry, long>? progress = null)
     {
         this.token = token;
         this.progress = progress;
-        path = Path.Combine(data, "hashes.json");
-        var saved = Json.ReadCache<Dictionary<string, string>>(path);
-        values = saved?.Where(x => x.Value != null && IsDigest(x.Value)).ToDictionary(x => x.Key, x => x.Value) ?? [];
-        dirty = saved == null && File.Exists(path) || saved != null && saved.Count != values.Count;
+        index = new(data);
+        string retired = Paths.Safe(data, "hashes.json");
+        if (File.Exists(retired)) Native.DeleteName(retired);
     }
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
-    public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null)
+    public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null) => ReadDigest(path, token, progress, null, out _);
+    static string ReadDigest(string path, CancellationToken token, Action<long>? progress, UsnTracker? tracker, out UsnProbe stamp)
     {
         token.ThrowIfCancellationRequested();
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
@@ -314,6 +314,7 @@ public sealed class Hashes : IDisposable
                 progress?.Invoke(read);
             }
             token.ThrowIfCancellationRequested();
+            stamp = tracker?.Probe(f.SafeFileHandle, path) ?? default;
             return Convert.ToHexStringLower(hash.GetHashAndReset());
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
@@ -322,42 +323,53 @@ public sealed class Hashes : IDisposable
     {
         token.ThrowIfCancellationRequested();
         cancellation.ThrowIfCancellationRequested();
+        var probe = force ? default : usn.Probe(p);
+        if (!force && probe.Key is { } usnKey)
+            lock (gate)
+                if (index.Get(usnKey) is { } known) return known.Size == e.Size && known.Digest == e.Md5;
         var before = Native.TryStat(p);
         if (before == null || before.Length != e.Size)
             return false;
         lock (gate)
-            if (!force && values.TryGetValue(before.Fingerprint, out var cached))
-                return cached == e.Md5;
-        string digest = Digest(p, token, progress == null && !cancellation.CanBeCanceled ? null : read =>
+            if (!force && !probe.Available && index.Get(before.Fingerprint) is { } cached)
+                return cached.Digest == e.Md5;
+        string digest = ReadDigest(p, token, progress == null && !cancellation.CanBeCanceled ? null : read =>
         {
             cancellation.ThrowIfCancellationRequested();
             progress?.Invoke(e, read);
-        });
+        }, usn, out var stamp);
         cancellation.ThrowIfCancellationRequested();
         if (Native.TryStat(p)?.Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);
-        Remember(before.Fingerprint, digest);
+        Remember(before.Fingerprint, digest, e.Size, stamp.Key);
         return digest == e.Md5;
     }
-    void Remember(string key, string digest)
+    void Remember(string key, string digest, long size, string? usnKey)
     {
         lock (gate)
         {
-            if (values.TryGetValue(key, out var previous) && previous == digest) return;
-            values[key] = digest;
-            dirty = true;
+            index.Put(key, digest, size);
+            if (usnKey != null) index.Put(usnKey, digest, size);
             if (checkpoint.Elapsed >= CheckpointInterval)
                 Save();
         }
+    }
+    internal void PublishVerified(string source, string target, Entry entry, bool link)
+    {
+        token.ThrowIfCancellationRequested();
+        using var guard = File.OpenHandle(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (!Matches(source, entry)) throw new IOException("发布来源校验失败：" + entry.Name);
+        string identity = Native.Stat(source).Id;
+        if (link) Native.Link(source, target); else File.Move(source, target, true);
+        var after = Native.Stat(target);
+        if (after.Id != identity) throw new IOException("发布目标在处理期间发生变化：" + entry.Name);
+        Remember(after.Fingerprint, entry.Md5, entry.Size, usn.Probe(guard, target).Key);
     }
     public void Save()
     {
         lock (gate)
         {
-            if (!dirty)
-                return;
-            Json.Write(path, values);
-            dirty = false;
+            index.Save();
             checkpoint.Restart();
         }
     }
@@ -367,16 +379,16 @@ public sealed class Hashes : IDisposable
         foreach (string file in files)
         {
             token.ThrowIfCancellationRequested();
-            if (Native.TryStat(file) is { } info) live.Add(info.Fingerprint);
+            if (Native.TryStat(file) is { } info)
+            {
+                live.Add(info.Fingerprint);
+                if (usn.Probe(file).Key is { } key) live.Add(key);
+            }
         }
         lock (gate)
         {
-            foreach (string key in values.Keys.Where(x => !live.Contains(x)).ToArray())
-            {
-                values.Remove(key);
-                dirty = true;
-            }
+            index.Keep(live);
         }
     }
-    public void Dispose() => Save();
+    public void Dispose() { lock (gate) { try { index.Dispose(); } finally { usn.Dispose(); } } }
 }

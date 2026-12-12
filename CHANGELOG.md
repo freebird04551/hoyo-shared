@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0
+
+- Resume partially rebuilt files from verified ranges, including after process termination or a lost checkpoint record; keep live clients untouched until complete-file verification and atomic publication.
+- Use owned sparse partial storage during reconstruction and publish ordinary files; periodically commit data before resume metadata, and reclaim owned rebuild artifacts after success or explicit cache cleanup.
+- Avoid new per-block disk-cache copies, reuse existing checked caches, and estimate only additional target allocation and necessary independent copies.
+- Reuse verified blocks in a bounded task cache and durable range index, and merge identical shareable file builds across the task.
+- Bound queued payload memory and schedule I/O by physical storage, seek penalty and observed latency.
+- Preallocate known-length responses, use a fast buffered path for small blocks and stream larger blocks through bounded Zstandard decoding; preserve official compressed and raw checksums, retries, timeouts and cancellation.
+- Store verification results in incremental SQLite transactions using the Windows SQLite engine, with a bounded warm index, corruption recovery and ownership checks; use per-file USN identity when available and fall back without elevation or background services.
+
 ## 0.9.18
 
 - Throttle ordinary per-file preparation messages before formatting, retaining cancellation, running-game checks, stage starts and completed totals.

@@ -1,0 +1,69 @@
+using HoYoShared.Core;
+using Microsoft.Data.Sqlite;
+
+internal static class HashIndexTests
+{
+    public static int Run(string temporaryRoot)
+    {
+        int passed = 0;
+        void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        string root = Path.Combine(temporaryRoot, "HashIndex"); Directory.CreateDirectory(root);
+        string data = Path.Combine(root, "Data"), path = Path.Combine(data, "verification.db");
+        string digest = Hashes.Digest([1, 2, 3]);
+        using (var index = new HashIndex(data)) { index.Put("first", digest, 3); index.Put("second", digest, 3); index.Save(); }
+        Test("Incremental hash transactions persist distinct physical records", PhysicalHashes.Read(path).Count == 2);
+        string identity = Native.Stat(path).Fingerprint;
+        using (var index = new HashIndex(data)) { index.Put("first", digest, 3); index.Save(); }
+        Test("An unchanged verification row leaves the database untouched", Native.Stat(path).Fingerprint == identity);
+        using (var index = new HashIndex(data)) { index.Keep(["second"]); index.Save(); }
+        Test("Index pruning removes obsolete rows without rebuilding surviving records", PhysicalHashes.Read(path).Keys.SequenceEqual(["second"]));
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        var blocked = new HashIndex(data);
+        bool refused = false;
+        try { blocked.Put("third", digest, 3); blocked.Save(); } catch (SqliteException) { refused = true; }
+        finally { try { blocked.Dispose(); } catch (SqliteException) { } File.SetAttributes(path, FileAttributes.Normal); }
+        Test("A blocked incremental commit preserves the existing index", refused && PhysicalHashes.Read(path).Keys.SequenceEqual(["second"]));
+        string alias = Path.Combine(root, "index-alias"); Native.Link(path, alias);
+        bool rejected = false;
+        using (var index = new HashIndex(data))
+            try { _ = index.Get("second"); } catch (IOException) { rejected = true; }
+        Test("Mutable SQLite indexes cannot write through hardlinked cache files", rejected && Native.Stat(alias).Links == 2);
+        File.Delete(alias);
+        string foreignData = Path.Combine(root, "Foreign"); Directory.CreateDirectory(foreignData);
+        string foreign = Path.Combine(foreignData, "verification.db");
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = foreign, Pooling = false }.ToString()))
+        {
+            connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "PRAGMA application_id=42; CREATE TABLE keep(value TEXT); INSERT INTO keep VALUES('preserved');"; command.ExecuteNonQuery();
+        }
+        string original = Hashes.Digest(foreign);
+        rejected = false;
+        using (var index = new HashIndex(foreignData))
+            try { _ = index.Get("any"); } catch (IOException) { rejected = true; }
+        Test("Foreign SQLite databases are rejected without being reinitialized", rejected && Hashes.Digest(foreign) == original);
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = foreign, Pooling = false }.ToString()))
+        {
+            connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "PRAGMA application_id=0; DROP TABLE keep; CREATE VIEW keep_view AS SELECT 'preserved';"; command.ExecuteNonQuery();
+        }
+        original = Hashes.Digest(foreign); rejected = false;
+        using (var index = new HashIndex(foreignData))
+            try { _ = index.Get("any"); } catch (IOException) { rejected = true; }
+        Test("A foreign database containing only views is also left untouched", rejected && Hashes.Digest(foreign) == original);
+        byte[] record = new byte[76]; BitConverter.TryWriteBytes(record.AsSpan(), record.Length); BitConverter.TryWriteBytes(record.AsSpan(4), (ushort)3);
+        BitConverter.TryWriteBytes(record.AsSpan(8), 7UL); BitConverter.TryWriteBytes(record.AsSpan(16), 9UL); BitConverter.TryWriteBytes(record.AsSpan(40), 123L);
+        Test("USN version three preserves the complete 128-bit physical identity", Native.ParseFileUsn(record) == (((UInt128)9 << 64) | 7, 123));
+        Test("Truncated and unsupported USN records fall back instead of inventing an identity", Native.ParseFileUsn(record.AsSpan(0, 40)) == null);
+        BitConverter.TryWriteBytes(record.AsSpan(4), (ushort)99);
+        Test("New USN formats are treated as unavailable", Native.ParseFileUsn(record) == null);
+        string file = Path.Combine(root, "usn.bin"); File.WriteAllBytes(file, [1, 2, 3]);
+        using var tracker = new UsnTracker();
+        var probe = tracker.Probe(file);
+        Console.WriteLine("INFO Native USN capability: " + (probe.Key == null ? "metadata fallback" : "available"));
+        var entry = new Entry { Name = "usn.bin", Size = 3, Md5 = digest };
+        string checks = Path.Combine(root, "Checks");
+        using (var hashes = new Hashes(checks)) Test("File verification works with the current journal capability", hashes.Matches(file, entry));
+        DateTime timestamp = File.GetLastWriteTimeUtc(file);
+        File.WriteAllBytes(file, [3, 2, 1]); File.SetLastWriteTimeUtc(file, timestamp);
+        using (var hashes = new Hashes(checks)) Test("USN identity changes or explicit full verification reject timestamp-restored corruption", !hashes.Matches(file, entry, probe.Key == null));
+        return passed;
+    }
+}

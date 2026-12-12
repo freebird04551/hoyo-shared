@@ -25,7 +25,35 @@ public class Official : IDisposable
         if (uri.Scheme != "https" || uri.UserInfo.Length != 0 || !DownloadDomains.Any(x => uri.Host.Equals(x, StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith("." + x, StringComparison.OrdinalIgnoreCase)))
             throw new IOException("拒绝非官方 HTTPS 下载地址：" + uri.Host);
     }
-    public virtual async Task<byte[]> Get(string url, int limit, CancellationToken ct)
+    public virtual Task<byte[]> Get(string url, int limit, CancellationToken ct) => Transfer(url, limit, async (input, length, token) =>
+    {
+        if (length is >= 0)
+        {
+            byte[] result = new byte[checked((int)length.Value)];
+            int read = 0;
+            while (read < result.Length)
+            {
+                int count = await input.ReadAsync(result.AsMemory(read), token);
+                if (count == 0) throw new InvalidDataException("下载响应不完整。");
+                read += count;
+            }
+            byte[] tail = new byte[1];
+            if (await input.ReadAsync(tail, token) != 0) throw new InvalidDataException("下载响应大小不一致。");
+            return result;
+        }
+        using var output = new MemoryStream();
+        await input.CopyToAsync(output, 64 * 1024, token);
+        return output.ToArray();
+    }, ct);
+    internal virtual async Task<byte[]> DownloadChunk(Entry file, Chunk chunk, CancellationToken token)
+    {
+        byte[] compressed = await Get(file.Download.UrlPrefix.TrimEnd('/') + "/" + chunk.Id + file.Download.UrlSuffix,
+            checked((int)Math.Max(chunk.CompressedSize + 1024, 16 * 1024 * 1024)), token);
+        if (chunk.CompressedMd5.Length > 0 && Hashes.Digest(compressed) != chunk.CompressedMd5)
+            throw new InvalidDataException("下载资源块校验失败。");
+        return Decode(compressed, file.Download, chunk.Size);
+    }
+    protected async Task<T> Transfer<T>(string url, int limit, Func<Stream, long?, CancellationToken, Task<T>> consume, CancellationToken ct, string? checksum = null)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -46,22 +74,14 @@ public class Official : IDisposable
                     if (response.Content.Headers.ContentLength > limit)
                         throw new InvalidDataException("响应超出大小限制。");
                     await using var stream = await response.Content.ReadAsStreamAsync(ct);
-                    using var output = new MemoryStream();
-                    byte[] buffer = new byte[64 * 1024];
-                    int n;
-                    while (true)
-                    {
-                        using var readCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        readCancellation.CancelAfter(ReadTimeout);
-                        try { n = await stream.ReadAsync(buffer, readCancellation.Token).AsTask().WaitAsync(ReadTimeout, ct); }
-                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException("官方下载读取超时，连接长时间未返回数据。"); }
-                        if (n == 0) break;
-                        if (output.Length + n > limit)
-                            throw new InvalidDataException("响应超出大小限制。");
-                        await output.WriteAsync(buffer.AsMemory(0, n), ct);
-                        Progress?.Invoke(new(output.Length, response.Content.Headers.ContentLength, attempt + 1));
-                    }
-                    return output.ToArray();
+                    using var input = new DownloadStream(stream, limit, ReadTimeout,
+                        read => Progress?.Invoke(new(read, response.Content.Headers.ContentLength, attempt + 1)), checksum != null);
+                    T result = await consume(input, response.Content.Headers.ContentLength, ct);
+                    byte[] tail = new byte[64 * 1024];
+                    while (await input.ReadAsync(tail, ct) != 0) { }
+                    ct.ThrowIfCancellationRequested();
+                    if (checksum != null && input.Digest() != checksum) throw new InvalidDataException("下载资源块校验失败。");
+                    return result;
                 }
                 throw new IOException("重定向次数过多。");
             }

@@ -45,8 +45,8 @@ internal static class StageFeedbackTests
         long estimated = -1;
         using (var engine = new Engine(settings, messages.Add, source: new MultiGameOfficial(game, manifests, data))
         { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes }) engine.Update().GetAwaiter().GetResult();
-        Test("Space estimation counts old, current and runtime entries and reports a complete total", () => messages.Any(message => message.StartsWith("空间估算 0.0% · 0/14 项"))
-            && messages.Any(message => message.StartsWith("空间估算 100.0% · 14/14 项")) && messages.Any(message => message.StartsWith("空间估算完成"))
+        Test("Space estimation counts current and runtime entries without rescanning old blocks", () => messages.Any(message => message.StartsWith("空间估算 0.0% · 0/8 项"))
+            && messages.Any(message => message.StartsWith("空间估算 100.0% · 8/8 项")) && messages.Any(message => message.StartsWith("空间估算完成"))
             && estimated == 2 * Encoding.UTF8.GetByteCount("personal data"));
         Test("Both client indexes report manifest totals and registered candidate chunks", () => new[] { "官服", "国际服" }.All(name =>
             messages.Any(message => message.StartsWith("查找本地资源·" + name + " 0.0% · 0/3 项"))

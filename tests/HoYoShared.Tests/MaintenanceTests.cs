@@ -88,7 +88,7 @@ internal static class MaintenanceTests
             Test("A missing client needs space only for unique files when its resources can be linked", () =>
             {
                 engine.Update().GetAwaiter().GetResult();
-                Assert(estimated == executable * 2 && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), source.Asset("cn").Name)).Id
+                Assert(estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), source.Asset("cn").Name)).Id
                     == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), source.Asset("global").Name)).Id);
             });
         var empty = SettingsAt("SpaceEmpty");
@@ -98,7 +98,7 @@ internal static class MaintenanceTests
             {
                 engine.Update().GetAwaiter().GetResult();
                 long unique = source.Manifest("cn").Entries[0].Size + executable;
-                Assert(estimated == 2 * (source.Asset("cn").Size + unique));
+                Assert(estimated == source.Asset("cn").Size + unique);
             });
 
         var resume = SettingsAt("Resume");
@@ -136,7 +136,7 @@ internal static class MaintenanceTests
             Assert(Hashes.Digest(Paths.Safe(damaged.ClientDirectory("cn"), source.Manifest("cn").Entries[0].Name)) == source.Manifest("cn").Entries[0].Md5);
         });
 
-        string hashData = Path.Combine(root, "Hashes"), hashPath = Path.Combine(hashData, "hashes.json");
+        string hashData = Path.Combine(root, "Hashes"), hashPath = Path.Combine(hashData, "verification.db");
         string liveFile = Path.Combine(root, "live.bin"), deletedFile = Path.Combine(root, "deleted.bin");
         Write(liveFile, "live fingerprint"); Write(deletedFile, "deleted fingerprint");
         Entry Of(string path) => new() { Name = Path.GetFileName(path), Size = new FileInfo(path).Length, Md5 = Hashes.Digest(path) };
@@ -144,7 +144,7 @@ internal static class MaintenanceTests
         Test("Malformed disposable hash caches are rebuilt from actual files", () =>
         {
             using (var hashes = new Hashes(hashData)) Assert(hashes.Matches(liveFile, Of(liveFile)));
-            Assert(Json.Read<Dictionary<string, string>>(hashPath)!.Count == 1);
+            Assert(PhysicalHashes.Read(hashPath)!.Count == 1);
         });
         Test("Hash-cache pruning retains current fingerprints and removes deleted file records", () =>
         {
@@ -153,13 +153,13 @@ internal static class MaintenanceTests
                 Assert(hashes.Matches(deletedFile, Of(deletedFile)));
                 File.Delete(deletedFile); hashes.Keep([liveFile]);
             }
-            Assert(Json.Read<Dictionary<string, string>>(hashPath)!.Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
+            Assert(PhysicalHashes.Read(hashPath)!.Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
         });
         Write(hashPath, "{\"null-entry\":null,\"invalid-entry\":\"wrong\"}");
-        Test("Invalid hash-cache entries are removed even without new file verification", () =>
+        Test("A corrupted index is replaced only when actual content is verified", () =>
         {
-            using (var hashes = new Hashes(hashData)) { }
-            Assert(Json.Read<Dictionary<string, string>>(hashPath)!.Count == 0);
+            using (var hashes = new Hashes(hashData)) Assert(hashes.Matches(liveFile, Of(liveFile)));
+            Assert(PhysicalHashes.Read(hashPath).Count == 1 && File.ReadAllText(liveFile) == "live fingerprint");
         });
 
         byte[] sdkArchive = SdkArchive();
