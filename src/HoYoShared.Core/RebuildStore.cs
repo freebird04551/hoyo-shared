@@ -178,6 +178,12 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
         public bool Contains(int index) { lock (stateGate) return completed[index]; }
+        void RequireIncomplete(int index)
+        {
+            lock (stateGate)
+                if (completed[index])
+                    throw new IOException("已校验的重建块不能再次改写。");
+        }
         public async Task<int> WriteRange(int index, long offset, ReadOnlyMemory<byte> data, CancellationToken token, int previousBytes = 0)
         {
             var chunk = chunks[index];
@@ -186,17 +192,13 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             if (previousBytes < 0 || previousBytes > data.Length)
                 throw new ArgumentOutOfRangeException(nameof(previousBytes));
             token.ThrowIfCancellationRequested();
-            lock (stateGate)
-                if (completed[index])
-                    throw new IOException("已校验的重建块不能再次改写。");
+            RequireIncomplete(index);
             if (Volatile.Read(ref bufferedDirty) != 0)
             {
                 await bufferGate.WaitAsync(token);
                 try
                 {
-                    lock (stateGate)
-                        if (completed[index])
-                            throw new IOException("已校验的重建块不能再次改写。");
+                    RequireIncomplete(index);
                     if (bufferedDirty != 0)
                     { await file.FlushAsync(token); Volatile.Write(ref bufferedDirty, 0); }
                 }
@@ -248,9 +250,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             await bufferGate.WaitAsync(token);
             try
             {
-                lock (stateGate)
-                    if (completed[index])
-                        throw new IOException("已校验的重建块不能再次改写。");
+                RequireIncomplete(index);
                 Volatile.Write(ref bufferedDirty, 1);
                 if (file.Position != chunks[index].Offset)
                     file.Position = chunks[index].Offset;

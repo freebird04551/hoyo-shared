@@ -178,24 +178,25 @@ internal sealed class ResourceIndex(string directory) : IDisposable
                     throw new InvalidDataException("资源索引清单包含重复文件。");
                 string fileSignature = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
                     new { entry.Size, entry.Md5, Chunks = entry.Chunks.Select(chunk => new { chunk.Offset, chunk.Size, chunk.Md5 }) })));
-                if (previousFiles.Remove(entry.Name, out var known) && known == fileSignature)
-                { scan.Count(++processed); continue; }
-                deletedName.Value = entry.Name;
-                delete.ExecuteNonQuery();
-                name.Value = entry.Name;
-                fileSize.Value = entry.Size;
-                foreach (var chunk in entry.Chunks)
+                if (!previousFiles.Remove(entry.Name, out var known) || known != fileSignature)
                 {
-                    if (chunk.Offset < 0 || chunk.Size < 0 || chunk.Offset > entry.Size - chunk.Size || !Hashes.IsDigest(chunk.Md5))
-                        continue;
-                    digest.Value = chunk.Md5;
-                    size.Value = chunk.Size;
-                    offset.Value = chunk.Offset;
-                    command.ExecuteNonQuery();
+                    deletedName.Value = entry.Name;
+                    delete.ExecuteNonQuery();
+                    name.Value = entry.Name;
+                    fileSize.Value = entry.Size;
+                    foreach (var chunk in entry.Chunks)
+                    {
+                        if (chunk.Offset < 0 || chunk.Size < 0 || chunk.Offset > entry.Size - chunk.Size || !Hashes.IsDigest(chunk.Md5))
+                            continue;
+                        digest.Value = chunk.Md5;
+                        size.Value = chunk.Size;
+                        offset.Value = chunk.Offset;
+                        command.ExecuteNonQuery();
+                    }
+                    savedName.Value = entry.Name;
+                    savedSignature.Value = fileSignature;
+                    save.ExecuteNonQuery();
                 }
-                savedName.Value = entry.Name;
-                savedSignature.Value = fileSignature;
-                save.ExecuteNonQuery();
                 scan.Count(++processed);
             }
             foreach (string removed in previousFiles.Keys)
