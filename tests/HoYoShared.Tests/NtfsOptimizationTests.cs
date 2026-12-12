@@ -27,7 +27,7 @@ internal static class NtfsOptimizationTests
         session.Write(0, blocks[0], default).GetAwaiter().GetResult();
         session.Checkpoint();
         if (removeRecord)
-            File.Delete(Path.ChangeExtension(session.DataPath, ".json"));
+            File.Delete(Path.ChangeExtension(session.DataPath, ".journal"));
         Json.Write(Path.Combine(root, "ready.json"), new { ready = true }, durable: true);
         Thread.Sleep(Timeout.Infinite);
         return 1;

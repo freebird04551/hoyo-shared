@@ -227,12 +227,12 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 session.CloseData();
             }
             progress.Report("校验重建文件：" + entry.Name, true);
-            if (!await io.Run(temp, () => Task.FromResult((hashes ?? ownedHashes!).Matches(temp, entry, true, token)), token))
-                throw new InvalidDataException("重建文件校验失败：" + entry.Name);
+            using var verified = await io.Run(temp, () => Task.FromResult((hashes ?? ownedHashes!).VerifyForPublish(temp, entry, true, token)), token)
+                ?? throw new InvalidDataException("重建文件校验失败：" + entry.Name);
             token.ThrowIfCancellationRequested();
             BeforeWrite();
             localChunks.Clear();
-            (hashes ?? ownedHashes!).PublishVerified(temp, target, entry, false);
+            verified.Publish(target, false);
             session.Published(target);
             progress.Bytes("重建完成 " + entry.Name, entry.Size, entry.Size, true);
         }
@@ -571,6 +571,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         string version = metadata.Values.Select(x => x.Version).Distinct().Count() == 1 ? metadata["cn"].Version : "mixed";
         var verification = new VerificationProgress(Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
+        hashes.PrepareScan(c.Clients.Sum(client => metadata[client.Id].Files.Count()));
         BeforeWrite(true);
         Pool();
         bool Valid(ClientInstall client)
@@ -766,6 +767,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             int ok = 0;
             List<string> failed = [];
             var files = meta.Files.ToList();
+            hashes.PrepareScan(files.Count);
             verification.Start((full ? "完整校验" : "本地检查") + client.Info.Name, files);
             try
             {

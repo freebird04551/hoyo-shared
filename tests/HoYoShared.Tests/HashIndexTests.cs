@@ -12,6 +12,27 @@ internal static class HashIndexTests
         string digest = Hashes.Digest([1, 2, 3]);
         using (var index = new HashIndex(data)) { index.Put("first", digest, 3); index.Put("second", digest, 3); index.Save(); }
         Test("Incremental hash transactions persist distinct physical records", PhysicalHashes.Read(path).Count == 2);
+        string lazy = Path.Combine(root, "Lazy");
+        using (var index = new HashIndex(lazy)) { index.Prepare(10000); Test("Preparing a scan without a cache creates no database", !Directory.Exists(lazy)); }
+        string empty = Path.Combine(root, "Empty"); Directory.CreateDirectory(empty);
+        string emptyPath = Path.Combine(empty, "verification.db"); File.WriteAllBytes(emptyPath, []);
+        using (var index = new HashIndex(empty)) { index.Prepare(1000); Test("An empty index remains a cache miss before the first result batch", index.Get("missing") == null && new FileInfo(emptyPath).Length == 0); index.Put("new", digest, 3); index.Save(); }
+        Test("The first result batch creates and commits its schema with its records", PhysicalHashes.Read(emptyPath).Keys.SequenceEqual(["new"]));
+        string rollback = Path.Combine(root, "FirstRollback");
+        using (var index = new HashIndex(rollback))
+        {
+            index.Put("retry", null!, 3);
+            bool failed = false;
+            try { index.Save(); } catch (InvalidOperationException) { failed = true; }
+            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(rollback, "verification.db"), Pooling = false }.ToString()))
+            {
+                connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table'";
+                Test("Failure in the first result batch also rolls back schema creation", failed && (long)command.ExecuteScalar()! == 0);
+            }
+            index.Put("retry", digest, 3); index.Save();
+        }
+        Test("A rolled-back first batch can be corrected and committed on retry", PhysicalHashes.Read(Path.Combine(rollback, "verification.db")).Keys.SequenceEqual(["retry"]));
+        using (var index = new HashIndex(data)) { index.Prepare(1); Test("A point lookup works without preloading a scan", index.Get("second")?.Digest == digest && index.Get("missing") == null); index.Prepare(1000); Test("Bulk preloading preserves point lookup results", index.Get("first")?.Digest == digest && index.Get("missing") == null); }
         string identity = Native.Stat(path).Fingerprint;
         using (var index = new HashIndex(data)) { index.Put("first", digest, 3); index.Save(); }
         Test("An unchanged verification row leaves the database untouched", Native.Stat(path).Fingerprint == identity);

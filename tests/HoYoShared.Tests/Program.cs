@@ -354,6 +354,7 @@ try
     count += ManifestSaveTests.Run(root);
     count += ProcessingTests.Run(root);
     count += NtfsOptimizationTests.Run(root);
+    count += PublicationJournalTests.Run(root);
     count += UpdateOptimizationTests.Run(root);
     count += ReconstructionTests.Run(root);
     count += ChunkRequestTests.Run(root);

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1
+
+- Load verification-index rows according to scan size; keep point lookups lazy and commit first-time schema creation with the first result batch.
+- Append checksummed, sequenced resume changes instead of repeatedly serializing the full completion bitmap; compact bounded logs and recover valid prefixes after torn writes. Data still reaches disk before its completion record.
+- Retain one read-only handle from whole-file verification through publication, reducing repeated opens while preserving cancellation, writer exclusion and source/target identity checks.
+- Cover first-transaction rollback, interrupted and corrupt journals, bounded compaction, hardlink rejection and publication races with isolated local checks.
+
 ## 0.10.0
 
 - Resume partially rebuilt files from verified ranges, including after process termination or a lost checkpoint record; keep live clients untouched until complete-file verification and atomic publication.

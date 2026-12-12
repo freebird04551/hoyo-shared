@@ -88,6 +88,18 @@ public static partial class Native
         return (serial, f.ToString());
     }
     public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
+    internal static SafeFileHandle OpenReadFile(string path)
+    {
+        var handle = CreateFileW(path, 0x80000000, 5, IntPtr.Zero, 3, 0x08200000, IntPtr.Zero);
+        if (handle.IsInvalid) { int code = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(code, path); }
+        return handle;
+    }
+    internal static FileInfo Stat(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if ((info.Attributes & 0x410) != 0) throw new IOException("校验对象必须是普通文件。");
+        return Stat(handle, info);
+    }
     public static FileInfo Stat(string p)
     {
         using var h = Open(p);
@@ -129,6 +141,15 @@ public static partial class Native
     {
         if (File.Exists(target) && Stat(source).Id == Stat(target).Id)
             return;
+        LinkName(source, target);
+    }
+    internal static void LinkVerified(string source, string target, string identity)
+    {
+        if (TryStat(target)?.Id == identity) return;
+        LinkName(source, target);
+    }
+    static void LinkName(string source, string target)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".link";
         try

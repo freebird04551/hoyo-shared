@@ -5,8 +5,6 @@ using System.Text.Json;
 
 namespace HoYoShared.Core;
 
-internal sealed record RebuildState(string Tool, int Schema, string GameId, string Identity, bool[] Completed);
-
 internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
 {
     const string Marker = ".hoyo-rebuild-store.json";
@@ -45,7 +43,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
     public Session Open(Entry entry, string target)
     {
         ValidateRoot(true);
-        return new(settings.GameId, Root, Identity(entry, target), entry, reuse);
+        return new(Root, Identity(entry, target), entry, reuse);
     }
     public long Clear(CancellationToken token, Action<string> report)
     {
@@ -56,7 +54,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
         {
             token.ThrowIfCancellationRequested();
             string name = Path.GetFileNameWithoutExtension(path);
-            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || Path.GetExtension(path) is not (".json" or ".data")) continue;
+            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || Path.GetExtension(path) is not (".json" or ".data" or ".journal" or ".next")) continue;
             string safe = Paths.Safe(Root, Path.GetFileName(path));
             var info = Native.Stat(safe);
             removed += Path.GetExtension(path) == ".data" ? (info.Links == 1 ? info.Allocation : 0) : info.Length;
@@ -68,36 +66,37 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
 
     internal sealed class Session : IDisposable
     {
-        readonly string gameId, identity, statePath;
+        readonly string retiredState;
         readonly Entry entry;
         readonly Chunk[] chunks;
         readonly BlockReuse reuse;
         readonly FileStream lease;
         readonly FileStream file;
-        readonly bool[] completed, indexed;
+        readonly bool[] completed;
+        readonly HashSet<int> changed = [];
+        readonly ResumeJournal journal;
         readonly Stopwatch checkpoint = Stopwatch.StartNew();
         long sinceCheckpoint;
-        bool dirty, closed, flushed;
+        bool closed, flushed;
         readonly bool discover;
         readonly bool sparse;
         public string DataPath { get; }
         public IReadOnlyList<Chunk> Chunks => chunks;
-        public Session(string gameId, string root, string identity, Entry entry, BlockReuse reuse)
+        public Session(string root, string identity, Entry entry, BlockReuse reuse)
         {
-            this.gameId = gameId; this.identity = identity; this.entry = entry; this.reuse = reuse;
+            this.entry = entry; this.reuse = reuse;
             chunks = entry.Chunks.OrderBy(x => x.Offset).ToArray();
-            statePath = Paths.Safe(root, identity + ".json");
+            retiredState = Paths.Safe(root, identity + ".json");
+            journal = new(root, identity, chunks.Length);
             DataPath = Paths.Safe(root, identity + ".data");
             lease = new(Paths.Safe(root, identity + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
             try
             {
                 var info = Native.TryStat(DataPath);
                 if (info is { Links: not 1 }) throw new IOException("重建缓存不能包含硬链接。");
-                var saved = Json.ReadCache<RebuildState>(statePath);
                 discover = info?.Length == entry.Size;
-                completed = discover && saved is { Tool: "HoYoSharedRebuild", Schema: 1 } && saved.GameId == gameId
-                    && saved.Identity == identity && saved.Completed?.Length == chunks.Length ? saved.Completed : new bool[chunks.Length];
-                indexed = new bool[chunks.Length];
+                completed = journal.Read();
+                if (!discover) Array.Clear(completed);
                 file = new(DataPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.Asynchronous);
                 sparse = info == null ? Native.MakeSparse(file.SafeFileHandle) : File.GetAttributes(DataPath).HasFlag(FileAttributes.SparseFile);
                 if (file.Length != entry.Size) file.SetLength(entry.Size);
@@ -116,6 +115,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                 {
                     token.ThrowIfCancellationRequested();
                     var chunk = chunks[i];
+                    bool previous = completed[i];
                     if (ranges != null)
                         while (rangeIndex < ranges.Count && ranges[rangeIndex].Offset + ranges[rangeIndex].Length <= chunk.Offset) rangeIndex++;
                     if (discover && (ranges == null || rangeIndex < ranges.Count && ranges[rangeIndex].Offset < chunk.Offset + chunk.Size)) completed[i] = true;
@@ -131,10 +131,10 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                         progress(verified + read, entry.Size);
                     }
                     if (read != chunk.Size || Convert.ToHexStringLower(hash.GetHashAndReset()) != chunk.Md5)
-                    { completed[i] = false; dirty = true; continue; }
+                    { completed[i] = false; if (previous) changed.Add(i); continue; }
+                    if (!previous) changed.Add(i);
                     verified += chunk.Size;
                     reuse.Register(DataPath, [chunk]);
-                    indexed[i] = true;
                 }
                 return verified;
             }
@@ -148,21 +148,20 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             if (file.Position != chunk.Offset) file.Position = chunk.Offset;
             await file.WriteAsync(data, token);
             completed[index] = true;
-            dirty = true; flushed = false;
+            changed.Add(index); flushed = false;
             sinceCheckpoint += data.Length;
             if (sinceCheckpoint >= 16 * 1024 * 1024 || checkpoint.Elapsed >= TimeSpan.FromSeconds(5)) Checkpoint();
         }
         public void Checkpoint()
         {
-            if (!dirty) return;
+            if (changed.Count == 0) return;
             if (!closed) { file.Flush(true); flushed = true; }
             else if (!flushed) throw new IOException("重建数据尚未可靠落盘。");
-            Json.Write(statePath, new RebuildState("HoYoSharedRebuild", 1, gameId, identity, completed), durable: true);
-            dirty = false;
+            journal.Append(changed, completed);
+            foreach (int index in changed) if (completed[index]) reuse.Register(DataPath, [chunks[index]]);
+            changed.Clear();
             sinceCheckpoint = 0;
             checkpoint.Restart();
-            for (int i = 0; i < chunks.Length; i++)
-                if (completed[i] && !indexed[i]) { reuse.Register(DataPath, [chunks[i]]); indexed[i] = true; }
         }
         public void CloseData()
         {
@@ -178,7 +177,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
         public void Published(string target)
         {
             reuse.Register(target, chunks);
-            File.Delete(statePath);
+            journal.Delete(); File.Delete(retiredState);
         }
         public void Dispose() { file.Dispose(); lease.Dispose(); }
     }

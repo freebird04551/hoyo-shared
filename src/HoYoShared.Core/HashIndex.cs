@@ -16,6 +16,8 @@ internal sealed class HashIndex(string directory) : IDisposable
     SqliteConnection? connection;
     SqliteCommand? lookup;
     bool? exists;
+    bool needsSchema;
+    int warmed;
     string PathForDatabase => Paths.Safe(directory, "verification.db");
     static HashIndex() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     void ValidateFiles()
@@ -47,23 +49,8 @@ internal sealed class HashIndex(string directory) : IDisposable
             if (schema != 0 && schema != 1) throw new IOException("校验索引版本不支持。");
             command.CommandText = "PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8192;";
             command.ExecuteNonQuery();
-            if (objects == 0)
-            {
-                using var schemaTransaction = connection.BeginTransaction();
-                command.Transaction = schemaTransaction;
-                command.CommandText = $"CREATE TABLE hashes (key TEXT PRIMARY KEY, digest TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version=1;";
-                command.ExecuteNonQuery();
-                schemaTransaction.Commit();
-                command.Transaction = null;
-            }
+            needsSchema = objects == 0;
             exists = true;
-            command.CommandText = $"SELECT key,digest,size FROM hashes WHERE length(key)<=256 AND length(digest)=32 AND size>=0 LIMIT {LookupLimit}";
-            using (var rows = command.ExecuteReader())
-                while (rows.Read())
-                {
-                    string key = rows.GetString(0), digest = rows.GetString(1);
-                    if (Hashes.IsDigest(digest)) CacheLookup(key, new(digest, rows.GetInt64(2)));
-                }
             return connection;
         }
         catch { connection.Dispose(); connection = null; throw; }
@@ -74,7 +61,28 @@ internal sealed class HashIndex(string directory) : IDisposable
         connection?.Dispose(); connection = null;
         ValidateFiles();
         foreach (string suffix in new[] { "", "-journal", "-wal", "-shm" }) File.Delete(PathForDatabase + suffix);
-        exists = false; lookups.Clear(); lookupOrder.Clear();
+        exists = false; needsSchema = false; warmed = 0; lookups.Clear(); lookupOrder.Clear();
+    }
+    public void Prepare(int files)
+    {
+        if (files < 64 || !(exists ??= File.Exists(PathForDatabase))) return;
+        int limit = (int)Math.Min(LookupLimit, (long)files * 2);
+        if (limit <= warmed) return;
+        try
+        {
+            using var command = Open().CreateCommand();
+            if (needsSchema) return;
+            command.CommandText = "SELECT key,digest,size FROM hashes WHERE length(key)<=256 AND length(digest)=32 AND size>=0 LIMIT $limit";
+            command.Parameters.AddWithValue("$limit", limit);
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+            {
+                string key = rows.GetString(0), digest = rows.GetString(1);
+                if (Hashes.IsDigest(digest)) CacheLookup(key, new(digest, rows.GetInt64(2)));
+            }
+            warmed = limit;
+        }
+        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { DiscardCorruptCache(); }
     }
     public VerifiedHash? Get(string key)
     {
@@ -86,7 +94,7 @@ internal sealed class HashIndex(string directory) : IDisposable
             if (lookup == null)
             {
                 var database = Open();
-                if (lookups.TryGetValue(key, out var warm)) return warm;
+                if (needsSchema) return null;
                 lookup = database.CreateCommand();
                 lookup.CommandText = "SELECT digest,size FROM hashes WHERE key=$key";
                 lookup.Parameters.Add("$key", SqliteType.Text);
@@ -134,6 +142,11 @@ internal sealed class HashIndex(string directory) : IDisposable
         using var transaction = database.BeginTransaction();
         using var command = database.CreateCommand();
         command.Transaction = transaction;
+        if (needsSchema)
+        {
+            command.CommandText = $"CREATE TABLE hashes (key TEXT PRIMARY KEY, digest TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version=1;";
+            command.ExecuteNonQuery();
+        }
         command.CommandText = "INSERT OR REPLACE INTO hashes(key,digest,size) VALUES($key,$digest,$size)";
         var keyParameter = command.Parameters.Add("$key", SqliteType.Text);
         var digestParameter = command.Parameters.Add("$digest", SqliteType.Text);
@@ -158,6 +171,7 @@ internal sealed class HashIndex(string directory) : IDisposable
             command.ExecuteNonQuery();
         }
         transaction.Commit();
+        needsSchema = false;
         foreach (var item in pending) CacheLookup(item.Key, item.Value);
         pending.Clear(); retained = null;
     }
