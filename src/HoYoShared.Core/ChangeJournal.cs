@@ -93,12 +93,7 @@ internal sealed class ChangeJournal : IChangeJournal
 }
 public static partial class Native
 {
-    internal static SafeFileHandle OpenJournal(string root)
-    {
-        string volume = VolumeRoot(root);
-        string name = volume.StartsWith("\\\\?\\", StringComparison.Ordinal) ? volume.TrimEnd('\\') : "\\\\.\\" + volume.TrimEnd('\\');
-        return CreateFileW(name, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
-    }
+    internal static SafeFileHandle OpenJournal(string root) => OpenVolume(VolumeRoot(root), 0x80000000);
     internal static JournalPoint? JournalPoint(SafeFileHandle handle)
     {
         byte[] output = new byte[80];
