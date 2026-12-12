@@ -53,16 +53,13 @@ internal sealed class ConcurrencyFeedback(int maximum, int initial, double laten
             bool saturated = work > 0 && peak >= limit;
             if (direction != 0)
             {
-                bool accepted = direction > 0
-                    ? rate >= baselineRate * 1.05 && tail <= Math.Max(1, baselineTail) * 1.5
-                    : rate >= baselineRate * 0.97 && tail <= Math.Max(1, baselineTail) * 1.5;
+                bool accepted = rate >= baselineRate * (direction > 0 ? 1.05 : 0.97)
+                    && tail <= Math.Max(1, baselineTail) * 1.5;
                 if (!accepted)
                     limit = Math.Min(ceiling, baselineLimit);
                 nextDirection = accepted ? direction : -direction;
                 direction = 0;
                 cooldown = accepted ? 1 : 4;
-                baselineRate = accepted ? rate : baselineRate;
-                baselineTail = accepted ? tail : baselineTail;
             }
             else if (cooldown > 0)
                 cooldown--;
@@ -81,10 +78,7 @@ internal sealed class ConcurrencyFeedback(int maximum, int initial, double laten
                     limit = next;
                 }
             }
-            samples = 0;
-            work = normalizedLatency = tail = 0;
-            peak = active;
-            start = clock();
+            ResetWindow();
             return limit;
         }
     }
@@ -92,6 +86,10 @@ internal sealed class ConcurrencyFeedback(int maximum, int initial, double laten
     {
         direction = 0;
         baselineRate = baselineTail = 0;
+        ResetWindow();
+    }
+    void ResetWindow()
+    {
         samples = 0;
         work = normalizedLatency = tail = 0;
         peak = active;

@@ -234,7 +234,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 long written = await io.Run(temp, () => session.Verify(token, (done, total) => progress.Bytes($"核对续做资源 {entry.Name}", done, total)), token);
                 // A rolling window keeps reads running while completed chunks are written.
                 using var reads = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var pending = new Dictionary<int, Task<(int Index, ReadOnlyMemory<byte> Bytes, bool Stored, IDisposable Lease)>>();
+                var pending = new Dictionary<int, Task<(ReadOnlyMemory<byte> Bytes, bool Stored, IDisposable Lease)>>();
                 int next = 0, nextWrite = 0;
                 void Fill()
                 {
@@ -245,7 +245,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                             pending.Add(at, Read(at));
                     }
                 }
-                async Task<(int, ReadOnlyMemory<byte>, bool, IDisposable)> Read(int at)
+                async Task<(ReadOnlyMemory<byte>, bool, IDisposable)> Read(int at)
                 {
                     var chunk = session.Chunks[at];
                     bool streaming = chunk.Size >= 4 * 1024 * 1024;
@@ -255,11 +255,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                         if (streaming)
                         {
                             await StreamToSession(entry, chunk, session, at, index, providers, reads.Token);
-                            return (at, ReadOnlyMemory<byte>.Empty, true, lease);
+                            return (ReadOnlyMemory<byte>.Empty, true, lease);
                         }
                         var bytes = await chunks.Get((chunk.Md5, chunk.Size), shared => ReadChunk(entry, chunk, index, providers, shared, taskWindows.GetValueOrDefault((chunk.Md5, chunk.Size)) ?? readPlans.GetValueOrDefault(chunk)), reads.Token);
                         reuse.Remember(chunk, bytes);
-                        return (at, bytes, false, lease);
+                        return (bytes, false, lease);
                     }
                     catch { lease.Dispose(); throw; }
                 }
@@ -277,18 +277,19 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                         var completed = pending.FirstOrDefault(item => item.Value.IsFaulted || item.Value.IsCanceled);
                         if (completed.Value == null)
                             completed = pending.Where(item => item.Value.IsCompletedSuccessfully).MinBy(item => item.Key);
-                        pending.Remove(completed.Key);
+                        int at = completed.Key;
+                        pending.Remove(at);
                         var part = await completed.Value;
                         using (part.Lease)
                         {
                             BeforeWrite();
                             if (!part.Stored)
-                                await io.Run(temp, async () => { await session.Write(part.Index, part.Bytes, token); return true; }, token, part.Bytes.Length);
-                            written += session.Chunks[part.Index].Size;
-                            reuse.Consumed(session.Chunks[part.Index]);
+                                await io.Run(temp, async () => { await session.Write(at, part.Bytes, token); return true; }, token, part.Bytes.Length);
+                            written += session.Chunks[at].Size;
+                            reuse.Consumed(session.Chunks[at]);
                             progress.Bytes($"重建 {entry.Name}", written, entry.Size);
                         }
-                        nextWrite = part.Index + 1;
+                        nextWrite = at + 1;
                         while (nextWrite < session.Chunks.Count && session.Contains(nextWrite))
                             nextWrite++;
                         Fill();
