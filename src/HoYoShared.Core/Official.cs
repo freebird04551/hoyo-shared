@@ -34,11 +34,13 @@ public class Official : IDisposable
             while (read < result.Length)
             {
                 int count = await input.ReadAsync(result.AsMemory(read), token);
-                if (count == 0) throw new InvalidDataException("下载响应不完整。");
+                if (count == 0)
+                    throw new InvalidDataException("下载响应不完整。");
                 read += count;
             }
             byte[] tail = new byte[1];
-            if (await input.ReadAsync(tail, token) != 0) throw new InvalidDataException("下载响应大小不一致。");
+            if (await input.ReadAsync(tail, token) != 0)
+                throw new InvalidDataException("下载响应大小不一致。");
             return result;
         }
         using var output = new MemoryStream();
@@ -56,7 +58,8 @@ public class Official : IDisposable
     internal virtual async Task StreamChunk(Entry file, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
     {
         byte[] data = await DownloadChunk(file, chunk, token);
-        if (data.Length != chunk.Size || Hashes.Digest(data) != chunk.Md5) throw new InvalidDataException("资源块校验失败。");
+        if (data.Length != chunk.Size || Hashes.Digest(data) != chunk.Md5)
+            throw new InvalidDataException("资源块校验失败。");
         await write(0, data, token);
     }
     protected async Task<T> Transfer<T>(string url, int limit, Func<Stream, long?, CancellationToken, Task<T>> consume, CancellationToken ct, string? checksum = null)
@@ -81,12 +84,12 @@ public class Official : IDisposable
                         throw new InvalidDataException("响应超出大小限制。");
                     await using var stream = await response.Content.ReadAsStreamAsync(ct);
                     using var input = new DownloadStream(stream, limit, ReadTimeout,
-                        read => Progress?.Invoke(new(read, response.Content.Headers.ContentLength, attempt + 1)), checksum != null);
+                        read => Progress?.Invoke(new(read, response.Content.Headers.ContentLength, attempt + 1)), checksum != null, ct);
                     T result = await consume(input, response.Content.Headers.ContentLength, ct);
-                    byte[] tail = new byte[64 * 1024];
-                    while (await input.ReadAsync(tail, ct) != 0) { }
+                    await input.Drain(ct);
                     ct.ThrowIfCancellationRequested();
-                    if (checksum != null && input.Digest() != checksum) throw new InvalidDataException("下载资源块校验失败。");
+                    if (checksum != null && input.Digest() != checksum)
+                        throw new InvalidDataException("下载资源块校验失败。");
                     return result;
                 }
                 throw new IOException("重定向次数过多。");

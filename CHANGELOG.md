@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.3
+
+- Update source catalogs per changed, added or removed file in one transaction, retaining untouched block rows and rolling back per-file and catalog signatures together.
+- Reuse one transfer deadline controller across reads, avoid completed-read task allocations, and drain response tails through transport-owned scratch; retain caller cancellation, bounded reads and isolation from late transports.
+- Skip buffered-write synchronization for offset writes when no buffered data is pending, while retaining mixed-write coordination, durable checkpoints and whole-file verification.
+- Rebuild owned previous-format disposable source indexes with per-file signatures; preserve foreign or hardlinked databases and current user settings.
+- Cover catalog deltas, rollback and cancellation, timeout reset and late reads, and concurrent mixed-write checkpoint recovery locally.
+
 ## 0.11.2
 
 - Coalesce short stream reads into complete 1 MiB destination pages, retaining bounded buffers, per-read cancellation, block digests and terminal write-error handling.

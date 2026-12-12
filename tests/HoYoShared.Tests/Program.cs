@@ -31,6 +31,7 @@ var genshin = GameCatalog.Get("genshin");
 Directory.CreateDirectory(root);
 try
 {
+    count += DeltaOptimizationTests.Run(root);
     count += PagePipelineTests.Run(root);
     count += PerformanceTuningTests.Run(root);
     Test("MMKV reads registered game only", () => { using var j = Discovery.ReadLauncher(Map(("other", Value("{}")), ("hk4e_cn", Value("{\"installPath\":\"X:\\\\Game\"}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("installPath").GetString() == @"X:\Game"); });

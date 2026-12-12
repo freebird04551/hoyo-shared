@@ -34,7 +34,9 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             long objects = (long)command.ExecuteScalar()!;
             command.CommandText = "PRAGMA user_version";
             long version = (long)command.ExecuteScalar()!;
-            if (owner != 0 && owner != ApplicationId || owner == 0 && objects != 0 || version is not (0 or 1))
+            if (owner == ApplicationId && version == 1)
+            { database.Dispose(); Reset(); return Open(); }
+            if (owner != 0 && owner != ApplicationId || owner == 0 && objects != 0 || version is not (0 or 2))
                 throw new IOException("资源索引格式或归属不匹配。");
             command.CommandText = "PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096";
             command.ExecuteNonQuery();
@@ -50,7 +52,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     {
         if (!empty)
             return;
-        command.CommandText = $"CREATE TABLE catalogs(root TEXT PRIMARY KEY, signature TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE blocks(root TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL,size INTEGER NOT NULL,offset INTEGER NOT NULL,file_size INTEGER NOT NULL,PRIMARY KEY(root,name,offset)) WITHOUT ROWID; CREATE INDEX block_lookup ON blocks(root,digest,size); CREATE TABLE scans(root TEXT PRIMARY KEY,payload TEXT NOT NULL,digest TEXT NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version=1;";
+        command.CommandText = $"CREATE TABLE catalogs(root TEXT PRIMARY KEY, signature TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE catalog_files(root TEXT NOT NULL,name TEXT NOT NULL,signature TEXT NOT NULL,PRIMARY KEY(root,name)) WITHOUT ROWID; CREATE TABLE blocks(root TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL,size INTEGER NOT NULL,offset INTEGER NOT NULL,file_size INTEGER NOT NULL,PRIMARY KEY(root,name,offset)) WITHOUT ROWID; CREATE INDEX block_lookup ON blocks(root,digest,size); CREATE TABLE scans(root TEXT PRIMARY KEY,payload TEXT NOT NULL,digest TEXT NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version=2;";
         command.ExecuteNonQuery();
     }
     void Reset()
@@ -141,9 +143,25 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             using var command = database.CreateCommand();
             command.Transaction = transaction;
             Schema(command);
-            command.CommandText = "DELETE FROM blocks WHERE root=$root";
+            command.CommandText = "SELECT name,signature FROM catalog_files WHERE root=$root";
             command.Parameters.AddWithValue("$root", key);
-            command.ExecuteNonQuery();
+            var previousFiles = new Dictionary<string, string>(StringComparer.Ordinal);
+            using (var savedFiles = command.ExecuteReader())
+                while (savedFiles.Read())
+                    previousFiles.Add(savedFiles.GetString(0), savedFiles.GetString(1));
+            using var delete = database.CreateCommand();
+            delete.Transaction = transaction;
+            delete.CommandText = "DELETE FROM blocks WHERE root=$root AND name=$name; DELETE FROM catalog_files WHERE root=$root AND name=$name";
+            delete.Parameters.AddWithValue("$root", key);
+            var deletedName = delete.Parameters.Add("$name", SqliteType.Text);
+            delete.Prepare();
+            using var save = database.CreateCommand();
+            save.Transaction = transaction;
+            save.CommandText = "INSERT OR REPLACE INTO catalog_files VALUES($root,$name,$signature)";
+            save.Parameters.AddWithValue("$root", key);
+            var savedName = save.Parameters.Add("$name", SqliteType.Text);
+            var savedSignature = save.Parameters.Add("$signature", SqliteType.Text);
+            save.Prepare();
             command.CommandText = "INSERT OR REPLACE INTO blocks VALUES($root,$name,$digest,$size,$offset,$file_size)";
             var name = command.Parameters.Add("$name", SqliteType.Text);
             var digest = command.Parameters.Add("$digest", SqliteType.Text);
@@ -151,10 +169,19 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             var offset = command.Parameters.Add("$offset", SqliteType.Integer);
             var fileSize = command.Parameters.Add("$file_size", SqliteType.Integer);
             command.Prepare();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in manifest.Entries)
             {
                 token.ThrowIfCancellationRequested();
                 Paths.RelativeParts(entry.Name);
+                if (!seen.Add(entry.Name))
+                    throw new InvalidDataException("资源索引清单包含重复文件。");
+                string fileSignature = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                    new { entry.Size, entry.Md5, Chunks = entry.Chunks.Select(chunk => new { chunk.Offset, chunk.Size, chunk.Md5 }) })));
+                if (previousFiles.Remove(entry.Name, out var known) && known == fileSignature)
+                { scan.Count(++processed); continue; }
+                deletedName.Value = entry.Name;
+                delete.ExecuteNonQuery();
                 name.Value = entry.Name;
                 fileSize.Value = entry.Size;
                 foreach (var chunk in entry.Chunks)
@@ -166,7 +193,16 @@ internal sealed class ResourceIndex(string directory) : IDisposable
                     offset.Value = chunk.Offset;
                     command.ExecuteNonQuery();
                 }
+                savedName.Value = entry.Name;
+                savedSignature.Value = fileSignature;
+                save.ExecuteNonQuery();
                 scan.Count(++processed);
+            }
+            foreach (string removed in previousFiles.Keys)
+            {
+                token.ThrowIfCancellationRequested();
+                deletedName.Value = removed;
+                delete.ExecuteNonQuery();
             }
             command.Parameters.Clear();
             command.CommandText = "INSERT OR REPLACE INTO catalogs VALUES($root,$signature)";
@@ -272,7 +308,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         using var transaction = database.BeginTransaction();
         command.Transaction = transaction;
         if (catalogs > 0)
-        { command.CommandText = "DELETE FROM catalogs WHERE " + catalogFilter + "; DELETE FROM blocks WHERE root NOT IN (SELECT root FROM catalogs)"; command.ExecuteNonQuery(); }
+        { command.CommandText = "DELETE FROM catalogs WHERE " + catalogFilter + "; DELETE FROM blocks WHERE root NOT IN (SELECT root FROM catalogs); DELETE FROM catalog_files WHERE root NOT IN (SELECT root FROM catalogs)"; command.ExecuteNonQuery(); }
         if (scans > 0)
         { command.CommandText = "DELETE FROM scans WHERE " + scanFilter; command.ExecuteNonQuery(); }
         transaction.Commit();

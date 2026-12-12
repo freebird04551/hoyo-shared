@@ -99,6 +99,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
         readonly Stopwatch checkpoint = Stopwatch.StartNew();
         long sinceCheckpoint;
         bool closed, flushed;
+        int bufferedDirty;
         readonly bool discover;
         readonly bool sparse;
         public string DataPath { get; }
@@ -184,15 +185,23 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                 throw new InvalidDataException("重建块范围不匹配。");
             if (previousBytes < 0 || previousBytes > data.Length)
                 throw new ArgumentOutOfRangeException(nameof(previousBytes));
-            await bufferGate.WaitAsync(token);
-            try
+            token.ThrowIfCancellationRequested();
+            lock (stateGate)
+                if (completed[index])
+                    throw new IOException("已校验的重建块不能再次改写。");
+            if (Volatile.Read(ref bufferedDirty) != 0)
             {
-                lock (stateGate)
-                    if (completed[index])
-                        throw new IOException("已校验的重建块不能再次改写。");
-                await file.FlushAsync(token);
+                await bufferGate.WaitAsync(token);
+                try
+                {
+                    lock (stateGate)
+                        if (completed[index])
+                            throw new IOException("已校验的重建块不能再次改写。");
+                    if (bufferedDirty != 0)
+                    { await file.FlushAsync(token); Volatile.Write(ref bufferedDirty, 0); }
+                }
+                finally { bufferGate.Release(); }
             }
-            finally { bufferGate.Release(); }
             int matched = 0;
             if (previousBytes > 0)
             {
@@ -242,6 +251,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                 lock (stateGate)
                     if (completed[index])
                         throw new IOException("已校验的重建块不能再次改写。");
+                Volatile.Write(ref bufferedDirty, 1);
                 if (file.Position != chunks[index].Offset)
                     file.Position = chunks[index].Offset;
                 await file.WriteAsync(data, token);
@@ -259,7 +269,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                     if (changed.Count == 0)
                         return;
                     if (!closed)
-                    { file.Flush(true); flushed = true; }
+                    { file.Flush(true); Volatile.Write(ref bufferedDirty, 0); flushed = true; }
                     else if (!flushed)
                         throw new IOException("重建数据尚未可靠落盘。");
                     journal.Append(changed, completed);
