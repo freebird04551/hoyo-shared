@@ -5,7 +5,7 @@ internal sealed class MemoryPolicy(Func<long>? available = null)
 {
     readonly object gate = new();
     long refreshed;
-    long free = 1024L * 1024 * 1024;
+    long free;
     public long Available
     {
         get { lock (gate) { if (Environment.TickCount64 - refreshed > 1000 || refreshed == 0) { free = Math.Max(0, (available ?? Native.AvailableMemory)()); refreshed = Environment.TickCount64; } return free; } }
