@@ -8,8 +8,8 @@ internal sealed class BlockBatch(SqliteConnection database, SqliteTransaction tr
     internal const int Capacity = 64;
     readonly record struct Row(string Name, string Digest, int Size, long Offset, long FileSize);
     readonly Row[] rows = new Row[Capacity];
-    readonly Dictionary<int, SqliteCommand> commands = [];
-    int count;
+    SqliteCommand? command;
+    int count, preparedCount;
     public void Add(Entry entry, Chunk chunk, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -22,10 +22,10 @@ internal sealed class BlockBatch(SqliteConnection database, SqliteTransaction tr
         if (count == 0)
             return;
         token.ThrowIfCancellationRequested();
-        if (!commands.TryGetValue(count, out var command))
+        if (command == null || preparedCount != count)
         {
+            command?.Dispose();
             command = database.CreateCommand();
-            commands.Add(count, command);
             command.Transaction = transaction;
             command.CommandText = "INSERT OR REPLACE INTO blocks VALUES " + string.Join(',', Enumerable.Range(0, count)
                 .Select(i => $"($root,$n{i},$d{i},$s{i},$o{i},$f{i})"));
@@ -39,6 +39,7 @@ internal sealed class BlockBatch(SqliteConnection database, SqliteTransaction tr
                 command.Parameters.Add("$f" + i, SqliteType.Integer);
             }
             command.Prepare();
+            preparedCount = count;
         }
         for (int i = 0; i < count; i++)
         {
@@ -55,5 +56,5 @@ internal sealed class BlockBatch(SqliteConnection database, SqliteTransaction tr
         Array.Clear(rows, 0, count);
         count = 0;
     }
-    public void Dispose() { foreach (var command in commands.Values) command.Dispose(); }
+    public void Dispose() => command?.Dispose();
 }
