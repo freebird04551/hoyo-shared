@@ -132,7 +132,8 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         scan.StartCount(label, manifest.Entries.Count, "项");
         int processed = 0, registered = 0;
         string key = Path.GetFullPath(root).ToUpperInvariant();
-        string signature = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest.Entries.Select(e => new { e.Name, e.Size, e.Md5, Chunks = e.Chunks.Select(ch => new { ch.Offset, ch.Size, ch.Md5 }) }))));
+        var signatures = CatalogSignatures.Create(manifest.Entries, token);
+        string signature = signatures.Catalog;
         var database = Open();
         string? previous = null;
         using (var check = database.CreateCommand())
@@ -162,13 +163,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             var savedName = save.Parameters.Add("$name", SqliteType.Text);
             var savedSignature = save.Parameters.Add("$signature", SqliteType.Text);
             save.Prepare();
-            command.CommandText = "INSERT OR REPLACE INTO blocks VALUES($root,$name,$digest,$size,$offset,$file_size)";
-            var name = command.Parameters.Add("$name", SqliteType.Text);
-            var digest = command.Parameters.Add("$digest", SqliteType.Text);
-            var size = command.Parameters.Add("$size", SqliteType.Integer);
-            var offset = command.Parameters.Add("$offset", SqliteType.Integer);
-            var fileSize = command.Parameters.Add("$file_size", SqliteType.Integer);
-            command.Prepare();
+            using var blocks = new BlockBatch(database, transaction, key);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in manifest.Entries)
             {
@@ -176,22 +171,16 @@ internal sealed class ResourceIndex(string directory) : IDisposable
                 Paths.RelativeParts(entry.Name);
                 if (!seen.Add(entry.Name))
                     throw new InvalidDataException("资源索引清单包含重复文件。");
-                string fileSignature = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                    new { entry.Size, entry.Md5, Chunks = entry.Chunks.Select(chunk => new { chunk.Offset, chunk.Size, chunk.Md5 }) })));
+                string fileSignature = signatures.Files[processed];
                 if (!previousFiles.Remove(entry.Name, out var known) || known != fileSignature)
                 {
                     deletedName.Value = entry.Name;
                     delete.ExecuteNonQuery();
-                    name.Value = entry.Name;
-                    fileSize.Value = entry.Size;
                     foreach (var chunk in entry.Chunks)
                     {
                         if (chunk.Offset < 0 || chunk.Size < 0 || chunk.Offset > entry.Size - chunk.Size || !Hashes.IsDigest(chunk.Md5))
                             continue;
-                        digest.Value = chunk.Md5;
-                        size.Value = chunk.Size;
-                        offset.Value = chunk.Offset;
-                        command.ExecuteNonQuery();
+                        blocks.Add(entry, chunk, token);
                     }
                     savedName.Value = entry.Name;
                     savedSignature.Value = fileSignature;
@@ -199,6 +188,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
                 }
                 scan.Count(++processed);
             }
+            blocks.Flush(token);
             foreach (string removed in previousFiles.Keys)
             {
                 token.ThrowIfCancellationRequested();

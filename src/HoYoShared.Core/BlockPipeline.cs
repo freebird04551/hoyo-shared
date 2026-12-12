@@ -1,5 +1,3 @@
-using System.Buffers;
-using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 using ZstdSharp;
 namespace HoYoShared.Core;
@@ -9,53 +7,14 @@ internal sealed class BlockWriteFailure(Exception error) : Exception("写入重�
 internal static class BlockPipeline
 {
     internal const int PageSize = 1024 * 1024;
-    public static async Task Copy(Stream input, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(PageSize);
-        long offset = 0;
-        try
-        {
-            while (offset < chunk.Size)
-            {
-                int size = (int)Math.Min(PageSize, chunk.Size - offset);
-                int filled = 0;
-                while (filled < size)
-                {
-                    int count = await io.Decode(async () =>
-                    {
-                        int read = await input.ReadAsync(buffer.AsMemory(filled, size - filled), token);
-                        if (read > 0)
-                            hash.AppendData(buffer, filled, read);
-                        return read;
-                    }, token, size - filled, count => count);
-                    if (count == 0)
-                        throw new InvalidDataException("资源块不完整。");
-                    filled += count;
-                }
-                token.ThrowIfCancellationRequested();
-                try
-                { await write(offset, buffer.AsMemory(0, filled), token); }
-                catch (Exception error) when (error is not OperationCanceledException) { throw new BlockWriteFailure(error); }
-                offset += filled;
-            }
-            if (await input.ReadAsync(buffer.AsMemory(0, 1), token) != 0)
-                throw new InvalidDataException("资源块大小不一致。");
-            token.ThrowIfCancellationRequested();
-            if (Convert.ToHexStringLower(hash.GetHashAndReset()) != chunk.Md5)
-                throw new InvalidDataException("资源块校验失败。");
-        }
-        finally { ArrayPool<byte>.Shared.Return(buffer); }
-    }
+    public static Task Copy(Stream input, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
+        => BlockFlow.Run(input, false, chunk, write, io, token);
     public static async Task Decode(Stream input, bool compressed, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
     {
         using var scheduled = input is FileStream local ? new Scheduled(local, io) : null;
         Stream source = scheduled ?? input;
-        using var decompressor = compressed ? new Decompressor() : null;
-        decompressor?.SetParameter(ZstdSharp.Unsafe.ZSTD_dParameter.ZSTD_d_windowLogMax, 26);
-        using var decoded = decompressor != null ? new DecompressionStream(source, decompressor, 64 * 1024, true, true, true) : null;
         try
-        { await Copy(decoded ?? source, chunk, write, io, token); }
+        { await BlockFlow.Run(source, compressed, chunk, write, io, token); }
         catch (ZstdException error) { throw new InvalidDataException("资源解压失败或超出官方声明大小。", error); }
     }
     sealed class Scheduled(FileStream input, IoScheduler io) : Stream

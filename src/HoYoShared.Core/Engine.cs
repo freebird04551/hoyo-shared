@@ -249,7 +249,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 {
                     var chunk = session.Chunks[at];
                     bool streaming = chunk.Size >= 4 * 1024 * 1024;
-                    var lease = await io.Reserve(streaming && official is StreamingOfficial ? 2 * BlockPipeline.PageSize : checked(chunk.Size * 2), reads.Token);
+                    var lease = await io.Reserve(streaming && official is StreamingOfficial ? BlockFlow.ReservedBytes : checked(chunk.Size * 2), reads.Token);
                     try
                     {
                         if (streaming)

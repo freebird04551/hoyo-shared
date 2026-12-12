@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.4
+
+- Overlap bounded input, synchronous decode/checksum and destination stages; network and buffer waits no longer hold CPU decode permits.
+- Retain pooled pages until every stage has drained after failure or cancellation, preserve terminal destination errors, and validate partial, empty and concatenated compressed frames.
+- Stream per-file SHA256 signatures through reusable JSON writers and compose catalog signatures from those digests instead of allocating complete manifest JSON payloads twice.
+- Insert block metadata in prepared batches of up to 64 rows within the existing atomic catalog transaction; retain parameterized names, delta rollback and unchanged-row reuse.
+- Preserve per-file signature and cache schema formats; switching catalog composition updates the catalog record without rewriting unchanged block rows.
+
 ## 0.11.3
 
 - Update source catalogs per changed, added or removed file in one transaction, retaining untouched block rows and rolling back per-file and catalog signatures together.

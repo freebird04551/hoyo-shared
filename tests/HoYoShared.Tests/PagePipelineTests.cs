@@ -23,12 +23,12 @@ internal static class PagePipelineTests
         }
         using (var input = new Fragmented(bytes[..(BlockPipeline.PageSize + 123)], 4093))
         {
-            int writes = 0;
+            var sizes = new List<int>();
             bool rejected = false;
             try
-            { await BlockPipeline.Copy(input, chunk, (_, _, _) => { writes++; return Task.CompletedTask; }, io, default); }
+            { await BlockPipeline.Copy(input, chunk, (_, data, _) => { sizes.Add(data.Length); return Task.CompletedTask; }, io, default); }
             catch (InvalidDataException) { rejected = true; }
-            Test("A truncated page is rejected without writing an incomplete destination page", rejected && writes == 1);
+            Test("A truncated page is rejected without writing an incomplete destination page", rejected && sizes.Count <= 1 && sizes.All(size => size == BlockPipeline.PageSize));
         }
         foreach (int cancelRead in new[] { 3, 16 })
             using (var cancel = new CancellationTokenSource())
