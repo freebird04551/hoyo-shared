@@ -131,11 +131,16 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
         }
         public async Task<long> Verify(CancellationToken token, Action<long, long> progress)
         {
+            token.ThrowIfCancellationRequested();
+            if (!discover)
+                return 0;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+            byte[] digest = new byte[16];
             byte[] buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
             long verified = 0;
             try
             {
-                var ranges = discover ? Native.AllocatedRanges(handle, entry.Size, token) : null;
+                var ranges = Native.AllocatedRanges(handle, entry.Size, token);
                 int rangeIndex = 0;
                 for (int i = 0; i < chunks.Length; i++)
                 {
@@ -145,11 +150,10 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                     if (ranges != null)
                         while (rangeIndex < ranges.Count && ranges[rangeIndex].Offset + ranges[rangeIndex].Length <= chunk.Offset)
                             rangeIndex++;
-                    if (discover && (ranges == null || rangeIndex < ranges.Count && ranges[rangeIndex].Offset < chunk.Offset + chunk.Size))
+                    if (ranges == null || rangeIndex < ranges.Count && ranges[rangeIndex].Offset < chunk.Offset + chunk.Size)
                         completed[i] = true;
                     if (!completed[i])
                         continue;
-                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
                     int read = 0;
                     while (read < chunk.Size)
                     {
@@ -160,7 +164,8 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                         read += count;
                         progress(verified + read, entry.Size);
                     }
-                    if (read != chunk.Size || Convert.ToHexStringLower(hash.GetHashAndReset()) != chunk.Md5)
+                    int digestSize = hash.GetHashAndReset(digest);
+                    if (read != chunk.Size || Convert.ToHexStringLower(digest.AsSpan(0, digestSize)) != chunk.Md5)
                     { completed[i] = false; if (previous) changed.Add(i); continue; }
                     if (!previous)
                         changed.Add(i);

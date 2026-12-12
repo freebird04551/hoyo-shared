@@ -18,19 +18,26 @@ internal static class BlockPipeline
         {
             while (offset < chunk.Size)
             {
-                int count = await io.Decode(async () =>
+                int size = (int)Math.Min(PageSize, chunk.Size - offset);
+                int filled = 0;
+                while (filled < size)
                 {
-                    int read = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(PageSize, chunk.Size - offset)), token);
-                    if (read > 0)
-                        hash.AppendData(buffer, 0, read);
-                    return read;
-                }, token, PageSize, count => count);
-                if (count == 0)
-                    throw new InvalidDataException("资源块不完整。");
+                    int count = await io.Decode(async () =>
+                    {
+                        int read = await input.ReadAsync(buffer.AsMemory(filled, size - filled), token);
+                        if (read > 0)
+                            hash.AppendData(buffer, filled, read);
+                        return read;
+                    }, token, size - filled, count => count);
+                    if (count == 0)
+                        throw new InvalidDataException("资源块不完整。");
+                    filled += count;
+                }
+                token.ThrowIfCancellationRequested();
                 try
-                { await write(offset, buffer.AsMemory(0, count), token); }
+                { await write(offset, buffer.AsMemory(0, filled), token); }
                 catch (Exception error) when (error is not OperationCanceledException) { throw new BlockWriteFailure(error); }
-                offset += count;
+                offset += filled;
             }
             if (await input.ReadAsync(buffer.AsMemory(0, 1), token) != 0)
                 throw new InvalidDataException("资源块大小不一致。");

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.2
+
+- Coalesce short stream reads into complete 1 MiB destination pages, retaining bounded buffers, per-read cancellation, block digests and terminal write-error handling.
+- Reuse one incremental hash context and digest buffer during a resume scan, reset it after every examined block and skip content scanning for newly allocated partial files.
+- Cover fragmented responses, truncated and extra output, cancellation while filling a page, destination failures and mixed valid/damaged/empty resume blocks locally.
+
 ## 0.11.1
 
 - Compare only previously written streamed ranges during retries, skipping matching bytes while retaining block and whole-file validation.
