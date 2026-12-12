@@ -40,14 +40,14 @@ internal sealed class HashIndex(string directory) : IDisposable
             long owner = (long)command.ExecuteScalar()!;
             if (owner != 0 && owner != ApplicationId) throw new IOException("校验索引归属不匹配。");
             command.CommandText = "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'";
-            long tables = (long)command.ExecuteScalar()!;
-            if (owner == 0 && tables != 0) throw new IOException("校验索引包含无法识别的数据。");
+            long objects = (long)command.ExecuteScalar()!;
+            if (owner == 0 && objects != 0) throw new IOException("校验索引包含无法识别的数据。");
             command.CommandText = "PRAGMA user_version";
             long schema = (long)command.ExecuteScalar()!;
             if (schema != 0 && schema != 1) throw new IOException("校验索引版本不支持。");
             command.CommandText = "PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8192;";
             command.ExecuteNonQuery();
-            if (tables == 0)
+            if (objects == 0)
             {
                 using var schemaTransaction = connection.BeginTransaction();
                 command.Transaction = schemaTransaction;

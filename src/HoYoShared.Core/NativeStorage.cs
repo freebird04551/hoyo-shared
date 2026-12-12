@@ -7,10 +7,14 @@ public static partial class Native
 {
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[]? input, int inputLength, byte[] output, int outputLength, out int returned, IntPtr overlapped);
-    internal static (string Id, bool? Seeks) StorageDevice(string volume)
+    internal static SafeFileHandle OpenVolume(string volume)
     {
         string name = volume.StartsWith("\\\\?\\", StringComparison.Ordinal) ? volume.TrimEnd('\\') : "\\\\.\\" + volume.TrimEnd('\\');
-        using var handle = CreateFileW(name, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        return CreateFileW(name, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    }
+    internal static (string Id, bool? Seeks) StorageDevice(string volume)
+    {
+        using var handle = OpenVolume(volume);
         if (handle.IsInvalid) return (volume, null);
         byte[] output = new byte[32];
         string id = volume;

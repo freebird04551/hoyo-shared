@@ -144,7 +144,7 @@ internal static class MaintenanceTests
         Test("Malformed disposable hash caches are rebuilt from actual files", () =>
         {
             using (var hashes = new Hashes(hashData)) Assert(hashes.Matches(liveFile, Of(liveFile)));
-            Assert(PhysicalHashes.Read(hashPath)!.Count == 1);
+            Assert(PhysicalHashes.Read(hashPath).Count == 1);
         });
         Test("Hash-cache pruning retains current fingerprints and removes deleted file records", () =>
         {
@@ -153,7 +153,7 @@ internal static class MaintenanceTests
                 Assert(hashes.Matches(deletedFile, Of(deletedFile)));
                 File.Delete(deletedFile); hashes.Keep([liveFile]);
             }
-            Assert(PhysicalHashes.Read(hashPath)!.Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
+            Assert(PhysicalHashes.Read(hashPath).Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
         });
         Write(hashPath, "{\"null-entry\":null,\"invalid-entry\":\"wrong\"}");
         Test("A corrupted index is replaced only when actual content is verified", () =>

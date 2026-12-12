@@ -55,11 +55,6 @@ internal sealed class UsnTracker : IDisposable
 
 public static partial class Native
 {
-    internal static SafeFileHandle OpenVolume(string volume)
-    {
-        string name = volume.StartsWith("\\\\?\\", StringComparison.Ordinal) ? volume.TrimEnd('\\') : "\\\\.\\" + volume.TrimEnd('\\');
-        return CreateFileW(name, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
-    }
     internal static ulong? JournalId(SafeFileHandle volume)
     {
         byte[] output = new byte[80];

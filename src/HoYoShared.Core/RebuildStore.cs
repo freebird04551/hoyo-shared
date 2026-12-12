@@ -95,7 +95,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                 if (info is { Links: not 1 }) throw new IOException("重建缓存不能包含硬链接。");
                 var saved = Json.ReadCache<RebuildState>(statePath);
                 discover = info?.Length == entry.Size;
-                completed = info?.Length == entry.Size && saved is { Tool: "HoYoSharedRebuild", Schema: 1 } && saved.GameId == gameId
+                completed = discover && saved is { Tool: "HoYoSharedRebuild", Schema: 1 } && saved.GameId == gameId
                     && saved.Identity == identity && saved.Completed?.Length == chunks.Length ? saved.Completed : new bool[chunks.Length];
                 indexed = new bool[chunks.Length];
                 file = new(DataPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.Asynchronous);

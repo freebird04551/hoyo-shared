@@ -31,8 +31,7 @@ internal sealed class IoBudget(int capacity)
         var lease = await node.Value.Result.Task;
         if (!token.IsCancellationRequested) return lease;
         lease.Dispose();
-        token.ThrowIfCancellationRequested();
-        return lease;
+        throw new OperationCanceledException(token);
     }
     public void Resize(int value)
     {

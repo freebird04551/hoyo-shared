@@ -25,7 +25,7 @@ internal static class ReconstructionTests
             engine.Update().GetAwaiter().GetResult();
             Test("Reconstruction overlaps two files while keeping at most eight chunk requests active", () => source.PeakFiles == 2 && source.PeakRequests is > 1 and <= 8);
             Test("Concurrent reconstruction completes every file with the declared whole-file checksum", () => source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)) == entry.Md5));
-            var cached = PhysicalHashes.Read(Path.Combine(parallel.DataDir, "verification.db"))!;
+            var cached = PhysicalHashes.Read(Path.Combine(parallel.DataDir, "verification.db"));
             Test("Concurrent reconstruction preserves every completed fingerprint in the common hash cache", () => source.Manifest.Entries.All(entry => cached.ContainsKey(Native.Stat(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)).Fingerprint)));
         }
 
@@ -67,7 +67,7 @@ internal static class ReconstructionTests
         {
             Task.WhenAll(files.Select(file => Task.Run(() => { if (!hashes.Matches(file, fileEntry)) throw new Exception("Concurrent verification failed"); }))).GetAwaiter().GetResult();
             hashes.Save();
-            Test("Concurrent cache checkpoints retain all verified files", () => PhysicalHashes.Read(Path.Combine(data, "verification.db"))!.Count == files.Length);
+            Test("Concurrent cache checkpoints retain all verified files", () => PhysicalHashes.Read(Path.Combine(data, "verification.db")).Count == files.Length);
         }
         using (var cancellation = new CancellationTokenSource())
         using (var hashes = new Hashes(Path.Combine(root, "CancelledCache"), progress: (_, bytes) => { if (bytes > 0) cancellation.Cancel(); }))
