@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -283,7 +284,7 @@ public sealed class Hashes : IDisposable
     readonly Action<Entry, long>? progress;
     readonly Stopwatch checkpoint = Stopwatch.StartNew();
     internal TimeSpan CheckpointInterval { get; init; } = TimeSpan.FromSeconds(30);
-    internal void PrepareScan(int files) { lock (gate) index.Prepare(files); }
+    internal void PrepareKeys(IEnumerable<string> keys) { lock (gate) index.Prepare(keys); }
     public Hashes(string data, CancellationToken token = default, Action<Entry, long>? progress = null)
     {
         this.token = token;
@@ -292,6 +293,7 @@ public sealed class Hashes : IDisposable
         string retired = Paths.Safe(data, "hashes.json");
         if (File.Exists(retired)) Native.DeleteName(retired);
     }
+    internal static string DigestMemory(ReadOnlyMemory<byte> data) => Convert.ToHexStringLower(MD5.HashData(data.Span));
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
     public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null) => ReadDigest(path, token, progress, null, out _);
     static string ReadDigest(string path, CancellationToken token, Action<long>? progress, UsnTracker? tracker, out UsnProbe stamp)
@@ -365,41 +367,77 @@ public sealed class Hashes : IDisposable
         using var verified = VerifyForPublish(source, entry) ?? throw new IOException("发布来源校验失败：" + entry.Name);
         verified.Publish(target, link);
     }
-    internal VerifiedFile? VerifyForPublish(string source, Entry entry, bool force = false, CancellationToken cancellation = default)
+    internal VerifiedFile? OpenForVerification(string source, Entry entry, CancellationToken cancellation = default)
     {
         token.ThrowIfCancellationRequested(); cancellation.ThrowIfCancellationRequested();
-        var handle = Native.OpenReadFile(source);
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle;
+        try { handle = Native.OpenReadFile(source); }
+        catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { return null; }
         FileStream? file = null;
         try
         {
             file = new(handle, FileAccess.Read, 128 * 1024, false);
-            var before = Native.Stat(handle);
-            if (before.Length != entry.Size) { file.Dispose(); return null; }
-            var stamp = usn.Probe(handle, source);
-            VerifiedHash? cached = null;
-            if (!force)
-                lock (gate) cached = stamp.Key is { } key ? index.Get(key) : !stamp.Available ? index.Get(before.Fingerprint) : null;
-            string digest = cached?.Digest ?? ReadDigest(file, source, token, read =>
-            {
-                cancellation.ThrowIfCancellationRequested(); progress?.Invoke(entry, read);
-            }, usn, out stamp);
-            token.ThrowIfCancellationRequested(); cancellation.ThrowIfCancellationRequested();
-            if (Native.Stat(handle).Fingerprint != before.Fingerprint) throw new IOException("校验期间文件发生变化：" + entry.Name);
-            Remember(before.Fingerprint, digest, entry.Size, stamp.Key);
-            if (digest != entry.Md5 || cached is { } known && known.Size != entry.Size) { file.Dispose(); return null; }
-            return new(this, file, source, before, entry, cancellation);
+            return new(this, file, source, Native.Stat(handle), entry, usn.Probe(handle, source), cancellation);
         }
         catch { file?.Dispose(); handle.Dispose(); throw; }
     }
-    internal sealed class VerifiedFile(Hashes owner, FileStream file, string source, Native.FileInfo info, Entry entry, CancellationToken cancellation) : IDisposable
+    internal VerifiedFile? VerifyForPublish(string source, Entry entry, bool force = false, CancellationToken cancellation = default)
     {
-        bool published;
-        public void Publish(string target, bool link)
+        var verified = OpenForVerification(source, entry, cancellation);
+        if (verified == null) return null;
+        try { if (verified.Check(force)) return verified; }
+        catch { verified.Dispose(); throw; }
+        verified.Dispose(); return null;
+    }
+    internal bool AlreadyShared(string pool, IReadOnlyList<string> paths, Entry entry)
+    {
+        using var verified = VerifyForPublish(pool, entry);
+        return verified != null && verified.HasLinks(paths);
+    }
+    internal sealed class VerifiedFile(Hashes owner, FileStream file, string source, Native.FileInfo info, Entry entry, UsnProbe stamp, CancellationToken cancellation) : IDisposable
+    {
+        bool verified, published;
+        public bool SizeMatches => info.Length == entry.Size;
+        public string? Key => stamp.Available ? stamp.Key : info.Fingerprint;
+        void Current()
         {
             owner.token.ThrowIfCancellationRequested(); cancellation.ThrowIfCancellationRequested();
-            if (published) throw new InvalidOperationException("校验结果已发布。");
-            if (Native.TryStat(source)?.Id != info.Id || Native.Stat(file.SafeFileHandle).Fingerprint != info.Fingerprint)
-                throw new IOException("发布来源在处理期间发生变化：" + entry.Name);
+            if (Native.Stat(file.SafeFileHandle).Fingerprint != info.Fingerprint || Native.TryStat(source)?.Fingerprint != info.Fingerprint)
+                throw new IOException("校验期间文件发生变化：" + entry.Name);
+        }
+        public bool Check(bool force = false)
+        {
+            owner.token.ThrowIfCancellationRequested(); cancellation.ThrowIfCancellationRequested();
+            if (!SizeMatches) return false;
+            VerifiedHash? cached = null;
+            if (!force && Key is { } key) lock (owner.gate) cached = owner.index.Get(key);
+            string digest;
+            if (cached != null) digest = cached.Value.Digest;
+            else
+            {
+                file.Position = 0;
+                digest = ReadDigest(file, source, owner.token, read =>
+                { cancellation.ThrowIfCancellationRequested(); owner.progress?.Invoke(entry, read); }, owner.usn, out stamp);
+            }
+            Current();
+            if (cached == null) owner.Remember(info.Fingerprint, digest, info.Length, stamp.Key);
+            verified = digest == entry.Md5 && (cached == null || cached.Value.Size == entry.Size);
+            return verified;
+        }
+        public bool HasLinks(IReadOnlyList<string> paths)
+        {
+            if (!verified) throw new InvalidOperationException("文件尚未校验。");
+            foreach (string path in paths)
+            {
+                owner.token.ThrowIfCancellationRequested(); cancellation.ThrowIfCancellationRequested();
+                if (Native.TryStat(path)?.Fingerprint != info.Fingerprint) return false;
+            }
+            Current(); return true;
+        }
+        public void Publish(string target, bool link)
+        {
+            if (!verified || published) throw new InvalidOperationException("校验结果不可发布。");
+            Current();
             if (link) Native.LinkVerified(source, target, info.Id); else File.Move(source, target, true);
             var after = Native.Stat(target);
             if (after.Id != info.Id) throw new IOException("发布目标在处理期间发生变化：" + entry.Name);

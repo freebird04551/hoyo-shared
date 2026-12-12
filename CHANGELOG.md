@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.2
+
+- Schedule initial and full verification by physical storage, keeping seek-heavy reads serial and bounding SSD concurrency; drain cancelled or failed scans before releasing read guards.
+- Fetch exact verification keys in parameterized batches from guarded files instead of warming unrelated historical rows; preserve first-batch transactions and cache ownership checks.
+- Recognize already-correct sharing through verified pool content and current physical file identities, avoiding redundant publication without trusting stale state records.
+- Carry read-only memory slices through local block reuse and reconstruction instead of copying each block from a coalesced window. Account shared backing arrays once within the bounded hot cache and retain payloads safely after window eviction.
+- Aggregate concurrent verification progress and retain manifest-order results, content checksums, cancellation and source-name replacement protection.
+
 ## 0.10.1
 
 - Load verification-index rows according to scan size; keep point lookups lazy and commit first-time schema creation with the first result batch.

@@ -88,7 +88,7 @@ internal static class RemainingOptimizationTests
         using (var reader = new LocalChunkReader { ReadIssued = (_, _) => calls++ })
         {
             foreach (var part in parts)
-                if (Hashes.Digest(await reader.Read(localPath, part.Offset, part.Size, default, plans[part])) != part.Md5) throw new Exception("Wrong coalesced bytes");
+                if (Hashes.DigestMemory(await reader.Read(localPath, part.Offset, part.Size, default, plans[part])) != part.Md5) throw new Exception("Wrong coalesced bytes");
             Test("Adjacent planned blocks share bounded reads while every block keeps its own checksum", calls == 4 && plans.Count == parts.Count && plans.Values.All(x => x.Size <= LocalReadPlan.MaxBytes));
             reader.Clear();
             Test("Releasing local read windows allows the source to be reopened exclusively", CanOpenExclusively(localPath));
@@ -114,16 +114,16 @@ internal static class RemainingOptimizationTests
             bool stopped = false;
             try { await first; } catch (OperationCanceledException) { stopped = true; }
             Test("Cancelling one block keeps a shared adjacent read alive for its other consumer", stopped
-                && (await second).SequenceEqual(localBytes[4096..8192]) && reads == 1);
+                && (await second).Span.SequenceEqual(localBytes[4096..8192]) && reads == 1);
         }
         string shortPath = Path.Combine(root, "short.bin"); File.WriteAllBytes(shortPath, localBytes[..6000]);
         using (var reader = new LocalChunkReader())
         {
             var plan = new LocalReadPlan(shortPath, 0, 12288);
-            byte[] first = await reader.Read(shortPath, 0, 4096, default, plan);
+            ReadOnlyMemory<byte> first = await reader.Read(shortPath, 0, 4096, default, plan);
             bool rejected = false;
             try { await reader.Read(shortPath, 8192, 4096, default, plan); } catch (EndOfStreamException) { rejected = true; }
-            Test("A truncated batch still provides valid prefix blocks and rejects missing ranges", first.SequenceEqual(localBytes[..4096]) && rejected);
+            Test("A truncated batch still provides valid prefix blocks and rejects missing ranges", first.Span.SequenceEqual(localBytes[..4096]) && rejected);
         }
 
         var resume = Settings.Create(Path.Combine(root, "Resume"), "genshin", [new("cn", Path.Combine(root, "Resume", "CN"))]);

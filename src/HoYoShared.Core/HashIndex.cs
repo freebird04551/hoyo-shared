@@ -17,7 +17,6 @@ internal sealed class HashIndex(string directory) : IDisposable
     SqliteCommand? lookup;
     bool? exists;
     bool needsSchema;
-    int warmed;
     string PathForDatabase => Paths.Safe(directory, "verification.db");
     static HashIndex() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     void ValidateFiles()
@@ -61,26 +60,30 @@ internal sealed class HashIndex(string directory) : IDisposable
         connection?.Dispose(); connection = null;
         ValidateFiles();
         foreach (string suffix in new[] { "", "-journal", "-wal", "-shm" }) File.Delete(PathForDatabase + suffix);
-        exists = false; needsSchema = false; warmed = 0; lookups.Clear(); lookupOrder.Clear();
+        exists = false; needsSchema = false; lookups.Clear(); lookupOrder.Clear();
     }
-    public void Prepare(int files)
+    public void Prepare(IEnumerable<string> keys)
     {
-        if (files < 64 || !(exists ??= File.Exists(PathForDatabase))) return;
-        int limit = (int)Math.Min(LookupLimit, (long)files * 2);
-        if (limit <= warmed) return;
+        if (!(exists ??= File.Exists(PathForDatabase))) return;
+        var wanted = keys.Distinct(StringComparer.Ordinal).Where(key => !pending.ContainsKey(key) && !lookups.ContainsKey(key)).Take(LookupLimit).ToArray();
+        if (wanted.Length == 0) return;
         try
         {
-            using var command = Open().CreateCommand();
+            var database = Open();
             if (needsSchema) return;
-            command.CommandText = "SELECT key,digest,size FROM hashes WHERE length(key)<=256 AND length(digest)=32 AND size>=0 LIMIT $limit";
-            command.Parameters.AddWithValue("$limit", limit);
-            using var rows = command.ExecuteReader();
-            while (rows.Read())
+            foreach (var batch in wanted.Chunk(128))
             {
-                string key = rows.GetString(0), digest = rows.GetString(1);
-                if (Hashes.IsDigest(digest)) CacheLookup(key, new(digest, rows.GetInt64(2)));
+                using var command = database.CreateCommand();
+                var parameters = batch.Select((key, i) => { string name = "$k" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
+                command.CommandText = "SELECT key,digest,size FROM hashes WHERE key IN (" + string.Join(',', parameters) + ")";
+                using var rows = command.ExecuteReader();
+                foreach (string key in batch) CacheLookup(key, null);
+                while (rows.Read())
+                {
+                    string key = rows.GetString(0), digest = rows.GetString(1); long size = rows.GetInt64(2);
+                    if (Hashes.IsDigest(digest) && size >= 0) CacheLookup(key, new(digest, size));
+                }
             }
-            warmed = limit;
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { DiscardCorruptCache(); }
     }

@@ -14,7 +14,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     readonly Settings c = settings; readonly CancellationToken ct = token; readonly Official official = source ?? new StreamingOfficial(settings.Game);
     readonly WorkspaceLayout layout = new(settings);
     readonly StageProgress progress = new(report);
-    readonly ChunkRequests chunks = new();
+    readonly ChunkRequests<ReadOnlyMemory<byte>> chunks = new();
     readonly LocalChunkReader localChunks = new();
     readonly ChunkCache chunkCache = new(settings.CacheDir);
     readonly BlockReuse reuse = new();
@@ -111,7 +111,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         finally { scan.EndStage(); }
     }
-    async Task<byte[]> ReadChunk(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token, LocalReadPlan? plan)
+    async Task<ReadOnlyMemory<byte>> ReadChunk(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token, LocalReadPlan? plan)
     {
         token.ThrowIfCancellationRequested();
         if (await reuse.Read(chunk, token) is { } reused) return reused;
@@ -121,8 +121,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 try
                 {
-                    byte[] raw = await io.Run(loc.Path, () => localChunks.Read(loc.Path, loc.Offset, chunk.Size, token, plan), token);
-                    if (Hashes.Digest(raw) == chunk.Md5)
+                    var raw = await io.Run(loc.Path, () => localChunks.Read(loc.Path, loc.Offset, chunk.Size, token, plan), token);
+                    if (Hashes.DigestMemory(raw) == chunk.Md5)
                         return raw;
                 }
                 catch (IOException) { }
@@ -179,7 +179,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 long written = await io.Run(temp, () => session.Verify(token, (done, total) => progress.Bytes($"核对续做资源 {entry.Name}", done, total)), token);
                 // A rolling window keeps reads running while completed chunks are written.
                 using var reads = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var pending = new Queue<Task<(int Index, byte[] Bytes, IDisposable Lease)>>();
+                var pending = new Queue<Task<(int Index, ReadOnlyMemory<byte> Bytes, IDisposable Lease)>>();
                 int next = 0;
                 void Fill()
                 {
@@ -189,7 +189,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                         if (!session.Contains(at)) pending.Enqueue(Read(at));
                     }
                 }
-                async Task<(int, byte[], IDisposable)> Read(int at)
+                async Task<(int, ReadOnlyMemory<byte>, IDisposable)> Read(int at)
                 {
                     var chunk = session.Chunks[at];
                     var lease = await io.Reserve(checked(chunk.Size * 2), reads.Token);
@@ -571,34 +571,25 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         string version = metadata.Values.Select(x => x.Version).Distinct().Count() == 1 ? metadata["cn"].Version : "mixed";
         var verification = new VerificationProgress(Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
-        hashes.PrepareScan(c.Clients.Sum(client => metadata[client.Id].Files.Count()));
         BeforeWrite(true);
         Pool();
-        bool Valid(ClientInstall client)
+        var scanner = new VerificationScan(hashes, io, verification);
+        async Task<bool> Valid(ClientInstall client)
         {
             var manifest = metadata[client.Info.Id];
             var files = manifest.Files.ToList();
-            verification.Start("核对" + client.Info.Name, files);
-            try
+            var checkedFiles = await scanner.Run(client.Directory, files, "核对" + client.Info.Name, false, true, ct);
+            int failed = Array.FindIndex(checkedFiles, ok => !ok);
+            if (failed >= 0)
             {
-                foreach (var e in files)
-                {
-                    verification.Begin(e);
-                    bool matches = hashes.Matches(Paths.Safe(client.Directory, e.Name), e);
-                    verification.Complete();
-                    if (!matches)
-                    {
-                        Log($"{client.Info.Name}需要补齐或修复：{e.Name}");
-                        return false;
-                    }
-                }
-                return Paths.Version(client.Directory) == manifest.Version && Paths.ConfigValue(client.Directory, "channel") == client.Info.Channel
-                    && (manifest.Sdk == null || Paths.ConfigValue(client.Directory, "sdk_version") == manifest.Sdk.Version);
+                Log($"{client.Info.Name}需要补齐或修复资源。"); return false;
             }
-            finally { verification.End(); }
+            return Paths.Version(client.Directory) == manifest.Version && Paths.ConfigValue(client.Directory, "channel") == client.Info.Channel
+                && (manifest.Sdk == null || Paths.ConfigValue(client.Directory, "sdk_version") == manifest.Sdk.Version);
         }
         Log("核对本地资源与官方清单…");
-        var readiness = c.ClientsInOrder.ToDictionary(client => client.Info.Id, Valid);
+        var readiness = new Dictionary<string, bool>();
+        foreach (var client in c.ClientsInOrder) readiness.Add(client.Info.Id, await Valid(client));
         bool ready = readiness.Values.All(value => value);
         var tx = Json.Read<Transaction>(layout.TransactionFile);
         if (!ready || tx != null)
@@ -671,14 +662,18 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 var entries = group.ToList();
                 var first = entries[0];
                 progress.Report($"已共享 {bytes / 1073741824.0:F2} GiB · {first.Entry.Name}");
-                foreach (var entry in entries)
-                    if (!hashes.Matches(Paths.Safe(entry.Client.Directory, entry.Entry.Name), entry.Entry))
-                        throw new IOException("共享文件校验失败。");
-                string obj = Publish(Paths.Safe(first.Client.Directory, first.Entry.Name), first.Entry, hashes);
-                foreach (var entry in entries)
+                BeforeWrite();
+                var paths = entries.Select(entry => Paths.Safe(entry.Client.Directory, entry.Entry.Name)).ToArray();
+                if (!hashes.AlreadyShared(ObjectPath(first.Entry), paths, first.Entry))
                 {
-                    BeforeWrite();
-                    hashes.PublishVerified(obj, Paths.Safe(entry.Client.Directory, entry.Entry.Name), entry.Entry, true);
+                    for (int at = 0; at < entries.Count; at++)
+                        if (!hashes.Matches(paths[at], entries[at].Entry)) throw new IOException("共享文件校验失败。");
+                    string obj = Publish(paths[0], first.Entry, hashes);
+                    for (int at = 0; at < entries.Count; at++)
+                    {
+                        BeforeWrite();
+                        hashes.PublishVerified(obj, paths[at], entries[at].Entry, true);
+                    }
                 }
                 shared++;
                 bytes += first.Entry.Size;
@@ -764,24 +759,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 });
                 continue;
             }
-            int ok = 0;
-            List<string> failed = [];
             var files = meta.Files.ToList();
-            hashes.PrepareScan(files.Count);
-            verification.Start((full ? "完整校验" : "本地检查") + client.Info.Name, files);
-            try
-            {
-                foreach (var e in files)
-                {
-                    verification.Begin(e);
-                    if (hashes.Matches(Paths.Safe(client.Directory, e.Name), e, full))
-                        ok++;
-                    else
-                        failed.Add(e.Name);
-                    verification.Complete();
-                }
-            }
-            finally { verification.End(); }
+            var checkedFiles = new VerificationScan(hashes, io, verification).Run(client.Directory, files,
+                (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct).GetAwaiter().GetResult();
+            int ok = checkedFiles.Count(value => value);
+            List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();
             results.Add(new
             {
                 region = client.Info.Id,

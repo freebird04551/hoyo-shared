@@ -24,7 +24,7 @@ internal static class LocalChunkReaderTests
         } };
         var offsets = Enumerable.Range(0, 64).Select(i => i * 701).ToArray();
         var results = await Task.WhenAll(offsets.Select(offset => reader.Read(path, offset, 1024, default)));
-        Test("Concurrent block reads use independent offsets on a single shared file handle", handles.Count == 1 && results.Select((bytes, i) => bytes.SequenceEqual(content.AsSpan(offsets[i], 1024).ToArray())).All(x => x));
+        Test("Concurrent block reads use independent offsets on a single shared file handle", handles.Count == 1 && results.Select((bytes, i) => bytes.Span.SequenceEqual(content.AsSpan(offsets[i], 1024).ToArray())).All(x => x));
         reader.Clear();
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Test("Ending a read phase closes idle handles before source files are changed", handles.All(x => x.IsClosed) && exclusive.Length == content.Length);
@@ -33,11 +33,11 @@ internal static class LocalChunkReaderTests
         var preserved = await Task.WhenAll(pending);
         reader.Clear();
         Test("Clearing retained handles does not interrupt active or queued readers", handles.All(x => x.IsClosed)
-            && preserved.Select((bytes, i) => bytes.SequenceEqual(content.AsSpan(offsets[i], 1024).ToArray())).All(x => x));
+            && preserved.Select((bytes, i) => bytes.Span.SequenceEqual(content.AsSpan(offsets[i], 1024).ToArray())).All(x => x));
         for (int i = 0; i < 40; i++)
         {
             string file = Path.Combine(root, "other-" + i); File.WriteAllBytes(file, [(byte)i]);
-            if ((await reader.Read(file, 0, 1, default))[0] != i) throw new Exception("Wrong source");
+            if ((await reader.Read(file, 0, 1, default)).Span[0] != i) throw new Exception("Wrong source");
         }
         Test("Reading many sources evicts idle handles without exceeding the fixed limit", peak <= LocalChunkReader.MaxHandles && handles.Count(x => !x.IsClosed) == LocalChunkReader.MaxHandles);
         reader.Clear();
@@ -51,7 +51,7 @@ internal static class LocalChunkReaderTests
         try { await reader.Read(path, 0, 1024, cancel.Token); } catch (OperationCanceledException) { stopped = true; }
         reader.Clear(); cancelOnOpen = false;
         Test("Cancellation after opening a source releases its lease and handle", stopped && handles.All(x => x.IsClosed));
-        Test("The source reader remains usable after cancelled or failed reads", (await reader.Read(path, 0, 3, default)).SequenceEqual(content[..3]));
+        Test("The source reader remains usable after cancelled or failed reads", (await reader.Read(path, 0, 3, default)).Span.SequenceEqual(content[..3]));
         reader.Clear();
 
         var settings = Settings.Create(Path.Combine(root, "Integration"), "genshin", [new("cn", Path.Combine(root, "Integration", "CN"))]);

@@ -66,7 +66,7 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Id, bool? Seeks)> volumes = new(StringComparer.OrdinalIgnoreCase);
     readonly IoBudget memory = new(128 * 1024 * 1024);
     public Task<IDisposable> Reserve(int bytes, CancellationToken token) => memory.Acquire(bytes, token);
-    public async Task<T> Run<T>(string path, Func<Task<T>> operation, CancellationToken token)
+    public async Task<T> Run<T>(string path, Func<Task<T>> operation, CancellationToken token, long bytes = 0)
     {
         var device = directories.GetOrAdd(Path.GetDirectoryName(Path.GetFullPath(path))!, directory =>
         {
@@ -78,7 +78,7 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
         token.ThrowIfCancellationRequested();
         var timer = System.Diagnostics.Stopwatch.StartNew();
         try { return await operation(); }
-        finally { device.Observe(timer.Elapsed.TotalMilliseconds); }
+        finally { device.Observe(timer.Elapsed.TotalMilliseconds / Math.Max(1, bytes / (4.0 * 1024 * 1024))); }
     }
     sealed class Device
     {

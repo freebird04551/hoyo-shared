@@ -7,7 +7,7 @@ internal static class ChunkRequestTests
     {
         int passed = 0;
         void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
-        var requests = new ChunkRequests();
+        var requests = new ChunkRequests<byte[]>();
         byte[] bytes = [1, 2, 3];
         var key = (Hashes.Digest(bytes), bytes.Length);
         int reads = 0;

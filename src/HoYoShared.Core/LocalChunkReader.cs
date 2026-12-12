@@ -24,10 +24,10 @@ internal sealed class LocalChunkReader : IDisposable
         public int Users;
         public long Used;
         public bool Retired;
-        public readonly ChunkRequests Windows = new();
+        public readonly ChunkRequests<byte[]> Windows = new();
         public Window? Recent, Previous;
     }
-    public async Task<byte[]> Read(string path, long offset, int size, CancellationToken token, LocalReadPlan? plan = null)
+    public async Task<ReadOnlyMemory<byte>> Read(string path, long offset, int size, CancellationToken token, LocalReadPlan? plan = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfNegative(size);
@@ -70,7 +70,7 @@ internal sealed class LocalChunkReader : IDisposable
                 int start = checked((int)(offset - plan.Offset));
                 token.ThrowIfCancellationRequested();
                 if (buffer.Length - start < size) throw new EndOfStreamException("本地资源块不完整：" + path);
-                return buffer.AsSpan(start, size).ToArray();
+                return buffer.AsMemory(start, size);
             }
             return await ReadRange(source, offset, size, true, token);
         }

@@ -355,6 +355,7 @@ try
     count += ProcessingTests.Run(root);
     count += NtfsOptimizationTests.Run(root);
     count += PublicationJournalTests.Run(root);
+    count += ScanOptimizationTests.Run(root);
     count += UpdateOptimizationTests.Run(root);
     count += ReconstructionTests.Run(root);
     count += ChunkRequestTests.Run(root);

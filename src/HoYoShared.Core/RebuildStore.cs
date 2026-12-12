@@ -141,7 +141,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
         public bool Contains(int index) => completed[index];
-        public async Task Write(int index, byte[] data, CancellationToken token)
+        public async Task Write(int index, ReadOnlyMemory<byte> data, CancellationToken token)
         {
             var chunk = chunks[index];
             if (data.Length != chunk.Size) throw new InvalidDataException("重建块范围不匹配。");
