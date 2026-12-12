@@ -10,14 +10,13 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
 {
     public bool RequireFresh { get; private set; }
     JournalPoint? point;
-    ScanSnapshot? previous;
     readonly Dictionary<string, ScanFile> files = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Prepare(IReadOnlyList<Entry> entries, bool full, CancellationToken token)
     {
         var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            previous = index.Snapshot<ScanSnapshot>(root + "|files", out bool hadFiles);
+            var previous = index.Snapshot<ScanSnapshot>(root + "|files", out bool hadFiles);
             var cursor = index.Snapshot<JournalPoint>(root + "|cursor", out bool hadCursor);
             RequireFresh = hadFiles || hadCursor;
             point = journal.Capture(root);
@@ -26,7 +25,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             RequireFresh = true;
             if (previous is not { Schema: 1, Files: not null, Directories: not null } || cursor == null || previous.RootId != Native.Stat(root).Id || full)
                 return skipped;
-            if (previous.Files.Count > 200000 || previous.Directories.Count > 200000 || previous.Files.Values.Any(file => file == null || string.IsNullOrEmpty(file.Id) || (file.Digest == null || !Hashes.IsDigest(file.Digest)) || file.Size < 0))
+            if (previous.Files.Count > 200000 || previous.Directories.Count > 200000 || previous.Files.Values.Any(file => file == null || string.IsNullOrEmpty(file.Id) || file.Digest == null || !Hashes.IsDigest(file.Digest) || file.Size < 0))
                 return skipped;
             var changes = journal.Read(root, cursor, point, token);
             if (changes == null)
@@ -35,7 +34,6 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             var byId = previous.Files.GroupBy(x => x.Value.Id).ToDictionary(g => g.Key, g => g.Select(x => x.Key).ToArray());
             var expected = entries.Select(x => RelativeName(x.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var expectedDirectories = entries.SelectMany(x => Parents(RelativeName(x.Name))).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            bool all = false;
             void Subtree(string prefix)
             { foreach (string name in expected) if (prefix.Length == 0 || name.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase)) dirty.Add(name); }
             foreach (var change in changes)
@@ -44,7 +42,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
                 if (byId.TryGetValue(change.Id, out var affected))
                     dirty.UnionWith(affected);
                 if (previous.Directories.TryGetValue(change.Id, out string? directory))
-                { if (directory == null) { all = true; break; } Subtree(directory); }
+                { if (directory == null) return skipped; Subtree(directory); }
                 if (previous.Directories.TryGetValue(change.Parent, out string? parent) && parent != null)
                 {
                     string path = parent.Length == 0 ? change.Name : parent + "/" + change.Name;
@@ -54,11 +52,12 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
                         Subtree(path);
                 }
             }
-            if (all)
-                return skipped;
             foreach (var entry in entries)
-                if (!dirty.Contains(RelativeName(entry.Name)) && previous.Files.TryGetValue(RelativeName(entry.Name), out var known) && known.Digest == entry.Md5 && known.Size == entry.Size)
-                { files[RelativeName(entry.Name)] = known; skipped.Add(entry.Name); }
+            {
+                string name = RelativeName(entry.Name);
+                if (!dirty.Contains(name) && previous.Files.TryGetValue(name, out var known) && known.Digest == entry.Md5 && known.Size == entry.Size)
+                { files[name] = known; skipped.Add(entry.Name); }
+            }
         }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { point = null; skipped.Clear(); files.Clear(); }
         return skipped;

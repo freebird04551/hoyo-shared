@@ -74,7 +74,8 @@ internal static class NtfsOptimizationTests
             var shareable = entry with { Name = merged.Game.Client("cn").DataDirectory + "/StreamingAssets/shared.blk" };
             await engine.Reconstruct(shareable, first, [], [], hashes);
             bool rejected = false;
-            try { await engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes); }
+            try
+            { await engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes); }
             catch (InvalidDataException) { rejected = true; }
             Test("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
         }
@@ -154,15 +155,21 @@ internal static class NtfsOptimizationTests
             using var source = new StreamingOfficial(protectedSettings.Game, new Handler(encoded, knownLength));
             var chunk = new Chunk { Id = "block", Size = raw.Length, Md5 = Hashes.Digest(raw), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
             var file = new Entry { Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
-            Test("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await source.DownloadChunk(file, chunk, default)).SequenceEqual(raw));
+            async Task<byte[]> Download(Chunk requested)
+            {
+                using var output = new MemoryStream();
+                await source.StreamChunk(file, requested, (_, bytes, token) => output.WriteAsync(bytes, token).AsTask(), new IoScheduler(), default);
+                return output.ToArray();
+            }
+            Test("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await Download(chunk)).SequenceEqual(raw));
             bool rejected = false;
             try
-            { await source.DownloadChunk(file, chunk with { CompressedMd5 = new string('0', 32) }, default); }
+            { await Download(chunk with { CompressedMd5 = new string('0', 32) }); }
             catch (InvalidDataException) { rejected = true; }
             Test("Streaming compressed-checksum failures never return decoded payloads", rejected);
             rejected = false;
             try
-            { await source.DownloadChunk(file, chunk with { Size = 4 * 1024 * 1024 }, default); }
+            { await Download(chunk with { Size = 4 * 1024 * 1024 }); }
             catch (InvalidDataException) { rejected = true; }
             Test("Streaming decompression refuses output larger than the declared resource", rejected);
         }

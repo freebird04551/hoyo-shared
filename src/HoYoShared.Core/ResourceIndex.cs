@@ -43,7 +43,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             return database;
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26)
-        { database.Dispose(); Validate(); foreach (string suffix in new[] { "", "-journal", "-wal", "-shm" }) File.Delete(PathForDatabase + suffix); return Open(); }
+        { database.Dispose(); Reset(); return Open(); }
         catch { database.Dispose(); throw; }
     }
     void Schema(SqliteCommand command)
@@ -208,16 +208,19 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             int size = rows.GetInt32(2);
             if (!Hashes.IsDigest(digest))
                 continue;
-            if ((result.GetValueOrDefault((digest, size))?.Count ?? 0) + (additions.GetValueOrDefault((digest, size))?.Count ?? 0) >= 4)
+            var keyForBlock = (digest, size);
+            var existing = result.GetValueOrDefault(keyForBlock);
+            additions.TryGetValue(keyForBlock, out var locations);
+            if ((existing?.Count ?? 0) + (locations?.Count ?? 0) >= 4)
                 continue;
             if (name != last)
             { path = Paths.Safe(root, name); last = name; available = File.Exists(path); }
             if (!available)
                 continue;
-            if (!additions.TryGetValue((digest, size), out var locations))
-                additions[(digest, size)] = locations = [];
+            if (locations == null)
+                additions[keyForBlock] = locations = [];
             var location = new LocalChunk(path!, rows.GetInt64(3));
-            if (locations.Count + (result.GetValueOrDefault((digest, size))?.Count ?? 0) < 4 && !locations.Contains(location) && !(result.GetValueOrDefault((digest, size))?.Contains(location) ?? false))
+            if (!locations.Contains(location) && !(existing?.Contains(location) ?? false))
             { locations.Add(location); registered++; }
             scan.Report($"候选块 {registered} 个");
         }
