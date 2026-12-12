@@ -38,6 +38,10 @@ internal sealed class StageProgress(Action<string> report)
             Report(message, completedItems == totalItems);
         }
     }
+    public void Count(int completed, string message = "", bool force = false)
+    {
+        lock (gate) { completedItems = Math.Clamp(completed, 0, totalItems); Report(message, force || completedItems == totalItems); }
+    }
     public void EndStage() { lock (gate) stage = null; }
     public void Report([InterpolatedStringHandlerArgument("")] ref ProgressText message)
     {

@@ -48,9 +48,9 @@ internal static class StageFeedbackTests
         Test("Space estimation counts current and runtime entries without rescanning old blocks", () => messages.Any(message => message.StartsWith("空间估算 0.0% · 0/8 项"))
             && messages.Any(message => message.StartsWith("空间估算 100.0% · 8/8 项")) && messages.Any(message => message.StartsWith("空间估算完成"))
             && estimated == 2 * Encoding.UTF8.GetByteCount("personal data"));
-        Test("Both client indexes report manifest totals and registered candidate chunks", () => new[] { "官服", "国际服" }.All(name =>
+        Test("Both client indexes report totals without registering blocks when complete sources exist", () => new[] { "官服", "国际服" }.All(name =>
             messages.Any(message => message.StartsWith("查找本地资源·" + name + " 0.0% · 0/3 项"))
-            && messages.Any(message => message.StartsWith("查找本地资源·" + name + " 100.0% · 3/3 项") && message.Contains("候选块 3 个"))));
+            && messages.Any(message => message.StartsWith("查找本地资源·" + name + " 100.0% · 3/3 项") && message.Contains("候选块 0 个"))));
         Test("Prepared-stage indexing also reports a complete manifest count", () => messages.Any(message => message.StartsWith("整理更新索引·官服 100.0% · 3/3 项")));
         Test("Shared-resource organization reports real group totals and shared capacity", () => messages.Any(message => message.StartsWith("整理共享资源 0.0% · 0/2 组"))
             && messages.Any(message => message.StartsWith("整理共享资源 100.0% · 2/2 组") && message.Contains("已共享")));

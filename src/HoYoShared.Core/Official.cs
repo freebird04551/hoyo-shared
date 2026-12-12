@@ -53,6 +53,12 @@ public class Official : IDisposable
             throw new InvalidDataException("下载资源块校验失败。");
         return Decode(compressed, file.Download, chunk.Size);
     }
+    internal virtual async Task StreamChunk(Entry file, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
+    {
+        byte[] data = await DownloadChunk(file, chunk, token);
+        if (data.Length != chunk.Size || Hashes.Digest(data) != chunk.Md5) throw new InvalidDataException("资源块校验失败。");
+        await write(0, data, token);
+    }
     protected async Task<T> Transfer<T>(string url, int limit, Func<Stream, long?, CancellationToken, Task<T>> consume, CancellationToken ct, string? checksum = null)
     {
         for (int attempt = 0; ; attempt++)

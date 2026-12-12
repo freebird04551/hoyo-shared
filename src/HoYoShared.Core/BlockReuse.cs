@@ -3,9 +3,11 @@ using System.Runtime.InteropServices;
 namespace HoYoShared.Core;
 
 // Task-scoped verified payloads and durable disk ranges, never a second disk copy.
-internal sealed class BlockReuse : IDisposable
+internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposable
 {
-    const long Limit = 64L * 1024 * 1024;
+    readonly MemoryPolicy policy = memoryPolicy ?? new();
+    readonly Dictionary<(string, int), int> future = [];
+    long Limit => policy.HotBytes;
     readonly object gate = new();
     readonly Dictionary<(string, int), (ReadOnlyMemory<byte> Bytes, byte[]? Owner, int Charge, LinkedListNode<(string, int)> Node)> memory = [];
     readonly Dictionary<byte[], int> owners = new(ReferenceEqualityComparer.Instance);
@@ -16,19 +18,29 @@ internal sealed class BlockReuse : IDisposable
     long bytes;
     internal IoScheduler Scheduler { get; } = new();
 
+    public void Plan(IEnumerable<Entry> targets)
+    {
+        lock (gate) { future.Clear(); foreach (var chunk in targets.SelectMany(x => x.Chunks)) { var key = (chunk.Md5, chunk.Size); future[key] = Math.Min(int.MaxValue - 1, future.GetValueOrDefault(key)) + 1; } }
+    }
+    public void Consumed(Chunk chunk) { lock (gate) { var key = (chunk.Md5, chunk.Size); if (future.TryGetValue(key, out int left)) future[key] = Math.Max(0, left - 1); } }
+    public ReadOnlyMemory<byte>? Hot(Chunk chunk) { lock (gate) { while (bytes > Limit && order.Last != null) Evict(); return memory.TryGetValue((chunk.Md5, chunk.Size), out var found) ? found.Bytes : (ReadOnlyMemory<byte>?)null; } }
+    public IEnumerable<LocalChunk> Locations(Chunk chunk) => ranges.GetValueOrDefault((chunk.Md5, chunk.Size)) ?? [];
     public async Task<ReadOnlyMemory<byte>?> Read(Chunk chunk, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var key = (chunk.Md5, chunk.Size);
         lock (gate)
+        {
+            while (bytes > Limit && order.Last != null) Evict();
             if (memory.TryGetValue(key, out var value))
             { order.Remove(value.Node); order.AddFirst(value.Node); return value.Bytes; }
+        }
         if (ranges.TryGetValue(key, out var locations))
             foreach (var location in locations)
             {
                 try
                 {
-                    var data = await Scheduler.Run(location.Path, () => reader.Read(location.Path, location.Offset, chunk.Size, token), token);
+                    var data = await Scheduler.Read(location.Path, location.Offset, () => reader.Read(location.Path, location.Offset, chunk.Size, token), token);
                     if (Hashes.DigestMemory(data) == chunk.Md5) { Remember(chunk, data); return data; }
                 }
                 catch (IOException) { }
@@ -47,18 +59,29 @@ internal sealed class BlockReuse : IDisposable
             long Additional() => owner != null && owners.ContainsKey(owner) ? 0 : charge;
             while (order.Last != null && (bytes + Additional() > Limit || memory.Count >= 8192))
             {
-                var last = order.Last;
-                var old = memory[last.Value];
-                if (old.Owner == null) bytes -= old.Charge;
-                else if (owners[old.Owner] == 1) { owners.Remove(old.Owner); bytes -= old.Charge; }
-                else owners[old.Owner]--;
-                memory.Remove(last.Value);
-                order.RemoveLast();
+                Evict();
             }
             bytes += Additional();
             if (owner != null) owners[owner] = owners.GetValueOrDefault(owner) + 1;
             memory.Add(key, (data, owner, charge, order.AddFirst(key)));
         }
+    }
+    void Evict()
+    {
+        var last = order.Last!;
+        if (future.Count > 0)
+        {
+            int lowest = future.GetValueOrDefault(last.Value);
+            int examined = 0;
+            for (var candidate = last.Previous; candidate != null && examined++ < 64; candidate = candidate.Previous)
+            { int remaining = future.GetValueOrDefault(candidate.Value); if (remaining < lowest) { last = candidate; lowest = remaining; } if (lowest == 0) break; }
+        }
+        var old = memory[last.Value];
+        if (old.Owner == null) bytes -= old.Charge;
+        else if (owners[old.Owner] == 1) { owners.Remove(old.Owner); bytes -= old.Charge; }
+        else owners[old.Owner]--;
+        memory.Remove(last.Value);
+        order.Remove(last);
     }
     public void Register(string path, IEnumerable<Chunk> chunks)
     {
@@ -70,5 +93,5 @@ internal sealed class BlockReuse : IDisposable
         }
     }
     public void ClearHandles() => reader.Clear();
-    public void Dispose() { reader.Dispose(); lock (gate) { memory.Clear(); owners.Clear(); order.Clear(); bytes = 0; } ranges.Clear(); }
+    public void Dispose() { reader.Dispose(); lock (gate) { memory.Clear(); owners.Clear(); order.Clear(); future.Clear(); bytes = 0; } ranges.Clear(); }
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0
+
+- Plan source reads across target files, merge adjacent ranges up to 1 MiB, and order queued HDD reads by source and offset.
+- Stream large blocks through bounded download, decode, checksum and destination pages; share active transfers and preserve buffered sequential writes for small blocks.
+- Adapt independent network, decode and physical-disk queues, payload reservations, hot-block cache and file concurrency to measured latency and available memory.
+- Persist source-block catalogs and query only needed blocks, retaining physical-source checks and per-block validation.
+- Save checksummed scan snapshots and NTFS journal cursors atomically; skip covered unchanged files and verify afresh when coverage is lost, without elevation or a background service.
+- Prefer blocks needed again when evicting hot data, adapt durable rebuild checkpoints to throughput, and select unbuffered large-file reads only after a bounded per-volume comparison shows a benefit.
+- Retain final file checksums, durable data-before-journal ordering, atomic publication and crash recovery; cover stream ownership, mixed writes, journal invalidation, corruption, cancellation and direct reads locally.
+
 ## 0.10.2
 
 - Schedule initial and full verification by physical storage, keeping seek-heavy reads serial and bounding SSD concurrency; drain cancelled or failed scans before releasing read guards.

@@ -96,7 +96,7 @@ internal static class ScanOptimizationTests
         }
         GC.Collect(); GC.WaitForPendingFinalizers();
         Test("Retained payloads remain valid after window eviction and reader disposal", first.Span.SequenceEqual(bytes.AsSpan(0, 4096)) && second.Span.SequenceEqual(bytes.AsSpan(4096, 4096)) && Exclusive(source));
-        using (var reuse = new BlockReuse())
+        using (var reuse = new BlockReuse(new MemoryPolicy(() => 1L << 30)))
         {
             var chunks = Enumerable.Range(0, 17).Select(i => new Chunk { Size = 1, Md5 = Hashes.Digest([(byte)i]) }).ToArray();
             foreach (var item in chunks.Select((chunk, i) => (chunk, i)))
@@ -106,7 +106,7 @@ internal static class ScanOptimizationTests
             }
             Test("Tiny slices are charged for their full backing arrays within the hot-cache budget", await reuse.Read(chunks[0], default) == null && (await reuse.Read(chunks[^1], default))!.Value.Span[0] == 16);
         }
-        using (var reuse = new BlockReuse())
+        using (var reuse = new BlockReuse(new MemoryPolicy(() => 1L << 30)))
         {
             byte[] owner = new byte[8 * 1024 * 1024];
             Chunk? firstChunk = null;

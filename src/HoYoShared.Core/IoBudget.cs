@@ -10,33 +10,39 @@ internal sealed class IoBudget(int capacity)
     sealed record Waiter(int Weight, TaskCompletionSource<IDisposable> Result);
     public async Task<IDisposable> Acquire(int weight, CancellationToken token)
     {
-        if (weight < 0 || weight > maximum) throw new ArgumentOutOfRangeException(nameof(weight));
+        if (weight < 0 || weight > maximum)
+            throw new ArgumentOutOfRangeException(nameof(weight));
         token.ThrowIfCancellationRequested();
         LinkedListNode<Waiter> node;
         lock (gate)
         {
-            if (waiting.Count == 0 && used + weight <= limit) { used += weight; return new Lease(this, weight); }
+            if (waiting.Count == 0 && used + weight <= limit)
+            { used += weight; return new Lease(this, weight); }
             node = waiting.AddLast(new Waiter(weight, new(TaskCreationOptions.RunContinuationsAsynchronously)));
         }
         using var cancel = token.Register(() =>
         {
             lock (gate)
             {
-                if (node.List == null) return;
+                if (node.List == null)
+                    return;
                 waiting.Remove(node);
                 node.Value.Result.TrySetCanceled(token);
                 Drain();
             }
         });
         var lease = await node.Value.Result.Task;
-        if (!token.IsCancellationRequested) return lease;
+        if (!token.IsCancellationRequested)
+            return lease;
         lease.Dispose();
         throw new OperationCanceledException(token);
     }
     public void Resize(int value)
     {
-        if (value < 1 || value > maximum) throw new ArgumentOutOfRangeException(nameof(value));
-        lock (gate) { limit = value; Drain(); }
+        if (value < 1 || value > maximum)
+            throw new ArgumentOutOfRangeException(nameof(value));
+        lock (gate)
+        { limit = value; Drain(); }
     }
     void Drain()
     {
@@ -53,8 +59,10 @@ internal sealed class IoBudget(int capacity)
         public void Dispose()
         {
             var value = Interlocked.Exchange(ref remaining, null);
-            if (value == null) return;
-            lock (value.gate) { value.used -= weight; value.Drain(); }
+            if (value == null)
+                return;
+            lock (value.gate)
+            { value.used -= weight; value.Drain(); }
         }
     }
 }
@@ -64,31 +72,118 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, Device> devices = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, Device> directories = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Id, bool? Seeks)> volumes = new(StringComparer.OrdinalIgnoreCase);
-    readonly IoBudget memory = new(128 * 1024 * 1024);
-    public Task<IDisposable> Reserve(int bytes, CancellationToken token) => memory.Acquire(bytes, token);
-    public async Task<T> Run<T>(string path, Func<Task<T>> operation, CancellationToken token, long bytes = 0)
+    internal MemoryPolicy Policy { get; } = new();
+    readonly IoBudget memory = new(512 * 1024 * 1024);
+    readonly Lane network = new(16, 8, 180), cpu = new(Math.Clamp(Environment.ProcessorCount, 1, 8), Math.Clamp(Environment.ProcessorCount / 2, 1, 4), 80);
+    public void Retry() => network.Backoff();
+    public int ParallelFiles => Policy.Files;
+    public int Prefetch => Policy.Available < (1L << 30) ? 2 : 4;
+    public Task<IDisposable> Reserve(int bytes, CancellationToken token) { memory.Resize(Policy.PayloadBytes); return memory.Acquire(bytes, token); }
+    public Task<T> Network<T>(Func<Task<T>> operation, CancellationToken token, long bytes) => network.Run(operation, token, bytes, () => Policy.Available < (1L << 30) ? 4 : 16);
+    public Task<T> Decode<T>(Func<Task<T>> operation, CancellationToken token, long bytes) => cpu.Run(operation, token, bytes, () => Math.Min(Environment.ProcessorCount, Policy.Available < (1L << 30) ? 1 : Policy.Available < (4L << 30) ? 2 : 8));
+    sealed class Lane(int maximum, int initial, double target)
     {
-        var device = directories.GetOrAdd(Path.GetDirectoryName(Path.GetFullPath(path))!, directory =>
+        readonly IoBudget slots = new(maximum);
+        readonly object gate = new();
+        int current = initial, samples;
+        double elapsed;
+        public void Backoff() { lock (gate) { current = Math.Max(1, current - 1); slots.Resize(current); } }
+        public async Task<T> Run<T>(Func<Task<T>> operation, CancellationToken token, long bytes, Func<int> ceiling)
+        {
+            lock (gate)
+            { current = Math.Min(current, Math.Clamp(ceiling(), 1, maximum)); slots.Resize(current); }
+            using var lease = await slots.Acquire(1, token);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            bool ok = false;
+            try
+            { var result = await operation(); ok = true; return result; }
+            finally
+            {
+                lock (gate)
+                {
+                    elapsed += timer.Elapsed.TotalMilliseconds / Math.Max(1, bytes / 1048576.0);
+                    if (!ok)
+                    { current = Math.Max(1, current - 1); slots.Resize(current); }
+                    if (++samples >= 16)
+                    { double mean = elapsed / samples; if (mean < target) current = Math.Min(Math.Clamp(ceiling(), 1, maximum), current + 1); else if (mean > target * 4) current = Math.Max(1, current - 1); slots.Resize(current); samples = 0; elapsed = 0; }
+                }
+            }
+        }
+    }
+    Device For(string path)
+    {
+        return directories.GetOrAdd(Path.GetDirectoryName(Path.GetFullPath(path))!, directory =>
         {
             string volume = Native.VolumeRoot(directory);
             var descriptor = volumes.GetOrAdd(volume, describe ?? Native.StorageDevice);
             return devices.GetOrAdd(descriptor.Id, _ => new(descriptor.Seeks));
         });
+    }
+    public Task<T> Read<T>(string path, long offset, Func<Task<T>> operation, CancellationToken token, long bytes = 0)
+    {
+        var device = For(path);
+        return device.Sequential ? device.Reads.Enqueue(path, offset, () => Run(path, operation, token, bytes), token) : Run(path, operation, token, bytes);
+    }
+    public async Task<T> Run<T>(string path, Func<Task<T>> operation, CancellationToken token, long bytes = 0)
+    {
+        var device = For(path);
         using var lease = await device.Slots.Acquire(1, token);
         token.ThrowIfCancellationRequested();
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        try { return await operation(); }
+        try
+        { return await operation(); }
         finally { device.Observe(timer.Elapsed.TotalMilliseconds / Math.Max(1, bytes / (4.0 * 1024 * 1024))); }
+    }
+    sealed class OrderedReads
+    {
+        readonly object gate = new();
+        readonly SortedDictionary<(string Path, long Offset, long Sequence), Func<Task>> pending = new(Comparer<(string Path, long Offset, long Sequence)>.Create((a, b) =>
+        { int path = string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase); if (path != 0) return path; int offset = a.Offset.CompareTo(b.Offset); return offset != 0 ? offset : a.Sequence.CompareTo(b.Sequence); }));
+        long sequence; bool running;
+        public async Task<T> Enqueue<T>(string path, long offset, Func<Task<T>> operation, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            (string, long, long) key;
+            lock (gate)
+            {
+                key = (Path.GetFullPath(path), offset, sequence++);
+                pending.Add(key, async () =>
+                {
+                    try
+                    { token.ThrowIfCancellationRequested(); result.TrySetResult(await operation()); }
+                    catch (OperationCanceledException error) { result.TrySetCanceled(error.CancellationToken); }
+                    catch (Exception error) { result.TrySetException(error); }
+                });
+                if (!running)
+                { running = true; _ = Task.Run(Drain); }
+            }
+            using var cancellation = token.Register(() => { lock (gate) if (pending.Remove(key)) result.TrySetCanceled(token); });
+            return await result.Task;
+        }
+        async Task Drain()
+        {
+            while (true)
+            {
+                Func<Task> work;
+                lock (gate)
+                { if (pending.Count == 0) { running = false; return; } var first = pending.First(); pending.Remove(first.Key); work = first.Value; }
+                await work();
+            }
+        }
     }
     sealed class Device
     {
         public readonly IoBudget Slots;
+        public readonly OrderedReads Reads = new();
+        public readonly bool Sequential;
         readonly int maximum;
         int current, samples;
         double elapsed;
         readonly object gate = new();
         public Device(bool? seeks)
         {
+            Sequential = seeks == true;
             maximum = seeks == true ? 1 : seeks == false ? 8 : 2;
             current = Math.Min(2, maximum);
             Slots = new(maximum);
@@ -99,12 +194,16 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
             lock (gate)
             {
                 elapsed += ms;
-                if (++samples < 16) return;
+                if (++samples < 16)
+                    return;
                 double mean = elapsed / samples;
-                if (mean < 50) current = Math.Min(maximum, current + 1);
-                else if (mean > 250) current = Math.Max(1, current - 1);
+                if (mean < 50)
+                    current = Math.Min(maximum, current + 1);
+                else if (mean > 250)
+                    current = Math.Max(1, current - 1);
                 Slots.Resize(current);
-                samples = 0; elapsed = 0;
+                samples = 0;
+                elapsed = 0;
             }
         }
     }

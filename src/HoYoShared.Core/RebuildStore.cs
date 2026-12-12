@@ -23,19 +23,23 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             }
             if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
                 throw new IOException("重建缓存包含无法识别的文件，已停止处理。");
-            if (!create) return false;
+            if (!create)
+                return false;
             Json.Write(marker, new PoolMarker("HoYoSharedRebuilds", 1, settings.GameId), durable: true);
             return true;
         }
     }
     static string Identity(Entry entry, string target) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
     {
-        target = Path.GetFullPath(target).ToUpperInvariant(), entry.Size, entry.Md5,
+        target = Path.GetFullPath(target).ToUpperInvariant(),
+        entry.Size,
+        entry.Md5,
         chunks = entry.Chunks.OrderBy(x => x.Offset).Select(x => new { x.Offset, x.Size, x.Md5 })
     })));
     public long AdditionalBytes(Entry entry, string target)
     {
-        if (!ValidateRoot(false)) return entry.Size;
+        if (!ValidateRoot(false))
+            return entry.Size;
         string path = Paths.Safe(Root, Identity(entry, target) + ".data");
         var info = Native.TryStat(path);
         return info is { Links: 1 } && info.Length == entry.Size ? Math.Max(0, entry.Size - info.Allocation) : entry.Size;
@@ -47,14 +51,16 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
     }
     public long Clear(CancellationToken token, Action<string> report)
     {
-        if (!ValidateRoot(false)) return 0;
+        if (!ValidateRoot(false))
+            return 0;
         reuse.ClearHandles();
         long removed = 0;
         foreach (string path in Directory.EnumerateFiles(Root))
         {
             token.ThrowIfCancellationRequested();
             string name = Path.GetFileNameWithoutExtension(path);
-            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || Path.GetExtension(path) is not (".json" or ".data" or ".journal" or ".next")) continue;
+            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || Path.GetExtension(path) is not (".json" or ".data" or ".journal" or ".next"))
+                continue;
             string safe = Paths.Safe(Root, Path.GetFileName(path));
             var info = Native.Stat(safe);
             removed += Path.GetExtension(path) == ".data" ? (info.Links == 1 ? info.Allocation : 0) : info.Length;
@@ -72,8 +78,23 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
         readonly BlockReuse reuse;
         readonly FileStream lease;
         readonly FileStream file;
+        readonly Microsoft.Win32.SafeHandles.SafeFileHandle handle;
         readonly bool[] completed;
         readonly HashSet<int> changed = [];
+        readonly object stateGate = new();
+        readonly SemaphoreSlim bufferGate = new(1);
+        int transfers;
+        TaskCompletionSource? drained;
+        long checkpointBytes = 16L << 20;
+        public async Task<T> Transfer<T>(Func<Task<T>> operation)
+        {
+            lock (stateGate)
+            { if (transfers++ == 0) drained = new(TaskCreationOptions.RunContinuationsAsynchronously); }
+            try
+            { return await operation(); }
+            finally { lock (stateGate) { if (--transfers == 0) drained!.TrySetResult(); } }
+        }
+        public Task DrainTransfers() { lock (stateGate) return transfers == 0 ? Task.CompletedTask : drained!.Task; }
         readonly ResumeJournal journal;
         readonly Stopwatch checkpoint = Stopwatch.StartNew();
         long sinceCheckpoint;
@@ -84,7 +105,8 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
         public IReadOnlyList<Chunk> Chunks => chunks;
         public Session(string root, string identity, Entry entry, BlockReuse reuse)
         {
-            this.entry = entry; this.reuse = reuse;
+            this.entry = entry;
+            this.reuse = reuse;
             chunks = entry.Chunks.OrderBy(x => x.Offset).ToArray();
             retiredState = Paths.Safe(root, identity + ".json");
             journal = new(root, identity, chunks.Length);
@@ -93,13 +115,17 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             try
             {
                 var info = Native.TryStat(DataPath);
-                if (info is { Links: not 1 }) throw new IOException("重建缓存不能包含硬链接。");
+                if (info is { Links: not 1 })
+                    throw new IOException("重建缓存不能包含硬链接。");
                 discover = info?.Length == entry.Size;
                 completed = journal.Read();
-                if (!discover) Array.Clear(completed);
+                if (!discover)
+                    Array.Clear(completed);
                 file = new(DataPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.Asynchronous);
-                sparse = info == null ? Native.MakeSparse(file.SafeFileHandle) : File.GetAttributes(DataPath).HasFlag(FileAttributes.SparseFile);
-                if (file.Length != entry.Size) file.SetLength(entry.Size);
+                handle = file.SafeFileHandle;
+                sparse = info == null ? Native.MakeSparse(handle) : File.GetAttributes(DataPath).HasFlag(FileAttributes.SparseFile);
+                if (file.Length != entry.Size)
+                    file.SetLength(entry.Size);
             }
             catch { file?.Dispose(); lease.Dispose(); throw; }
         }
@@ -109,7 +135,7 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             long verified = 0;
             try
             {
-                var ranges = discover ? Native.AllocatedRanges(file.SafeFileHandle, entry.Size, token) : null;
+                var ranges = discover ? Native.AllocatedRanges(handle, entry.Size, token) : null;
                 int rangeIndex = 0;
                 for (int i = 0; i < chunks.Length; i++)
                 {
@@ -117,22 +143,27 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
                     var chunk = chunks[i];
                     bool previous = completed[i];
                     if (ranges != null)
-                        while (rangeIndex < ranges.Count && ranges[rangeIndex].Offset + ranges[rangeIndex].Length <= chunk.Offset) rangeIndex++;
-                    if (discover && (ranges == null || rangeIndex < ranges.Count && ranges[rangeIndex].Offset < chunk.Offset + chunk.Size)) completed[i] = true;
-                    if (!completed[i]) continue;
+                        while (rangeIndex < ranges.Count && ranges[rangeIndex].Offset + ranges[rangeIndex].Length <= chunk.Offset)
+                            rangeIndex++;
+                    if (discover && (ranges == null || rangeIndex < ranges.Count && ranges[rangeIndex].Offset < chunk.Offset + chunk.Size))
+                        completed[i] = true;
+                    if (!completed[i])
+                        continue;
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
                     int read = 0;
                     while (read < chunk.Size)
                     {
-                        int count = await RandomAccess.ReadAsync(file.SafeFileHandle, buffer.AsMemory(0, Math.Min(buffer.Length, chunk.Size - read)), chunk.Offset + read, token);
-                        if (count == 0) break;
+                        int count = await RandomAccess.ReadAsync(handle, buffer.AsMemory(0, Math.Min(buffer.Length, chunk.Size - read)), chunk.Offset + read, token);
+                        if (count == 0)
+                            break;
                         hash.AppendData(buffer, 0, count);
                         read += count;
                         progress(verified + read, entry.Size);
                     }
                     if (read != chunk.Size || Convert.ToHexStringLower(hash.GetHashAndReset()) != chunk.Md5)
                     { completed[i] = false; if (previous) changed.Add(i); continue; }
-                    if (!previous) changed.Add(i);
+                    if (!previous)
+                        changed.Add(i);
                     verified += chunk.Size;
                     reuse.Register(DataPath, [chunk]);
                 }
@@ -140,45 +171,105 @@ internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
             }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
-        public bool Contains(int index) => completed[index];
-        public async Task Write(int index, ReadOnlyMemory<byte> data, CancellationToken token)
+        public bool Contains(int index) { lock (stateGate) return completed[index]; }
+        public async Task WriteRange(int index, long offset, ReadOnlyMemory<byte> data, CancellationToken token)
         {
             var chunk = chunks[index];
-            if (data.Length != chunk.Size) throw new InvalidDataException("重建块范围不匹配。");
-            if (file.Position != chunk.Offset) file.Position = chunk.Offset;
-            await file.WriteAsync(data, token);
-            completed[index] = true;
-            changed.Add(index); flushed = false;
-            sinceCheckpoint += data.Length;
-            if (sinceCheckpoint >= 16 * 1024 * 1024 || checkpoint.Elapsed >= TimeSpan.FromSeconds(5)) Checkpoint();
+            if (offset < 0 || offset > chunk.Size - (long)data.Length)
+                throw new InvalidDataException("重建块范围不匹配。");
+            await bufferGate.WaitAsync(token);
+            try
+            {
+                lock (stateGate)
+                if (completed[index])
+                    throw new IOException("已校验的重建块不能再次改写。");
+                await file.FlushAsync(token);
+            }
+            finally { bufferGate.Release(); }
+            await RandomAccess.WriteAsync(handle, data, chunk.Offset + offset, token);
+        }
+        public void Commit(int index, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            bool due;
+            lock (stateGate)
+            {
+                if (completed[index])
+                    return;
+                completed[index] = true;
+                changed.Add(index);
+                flushed = false;
+                sinceCheckpoint += chunks[index].Size;
+                due = sinceCheckpoint >= checkpointBytes || checkpoint.Elapsed >= TimeSpan.FromSeconds(5);
+            }
+            if (due)
+                Checkpoint();
+        }
+        public async Task Write(int index, ReadOnlyMemory<byte> data, CancellationToken token)
+        {
+            if (data.Length != chunks[index].Size)
+                throw new InvalidDataException("重建块范围不匹配。");
+            await bufferGate.WaitAsync(token);
+            try
+            {
+                lock (stateGate)
+                if (completed[index])
+                    throw new IOException("已校验的重建块不能再次改写。");
+                if (file.Position != chunks[index].Offset)
+                    file.Position = chunks[index].Offset;
+                await file.WriteAsync(data, token);
+            }
+            finally { bufferGate.Release(); }
+            Commit(index, token);
         }
         public void Checkpoint()
         {
-            if (changed.Count == 0) return;
-            if (!closed) { file.Flush(true); flushed = true; }
-            else if (!flushed) throw new IOException("重建数据尚未可靠落盘。");
-            journal.Append(changed, completed);
-            foreach (int index in changed) if (completed[index]) reuse.Register(DataPath, [chunks[index]]);
-            changed.Clear();
-            sinceCheckpoint = 0;
-            checkpoint.Restart();
+            bufferGate.Wait();
+            try
+            {
+                lock (stateGate)
+                {
+                    if (changed.Count == 0)
+                        return;
+                    if (!closed)
+                    { file.Flush(true); flushed = true; }
+                    else if (!flushed)
+                        throw new IOException("重建数据尚未可靠落盘。");
+                    journal.Append(changed, completed);
+                    foreach (int index in changed)
+                    if (completed[index])
+                        reuse.Register(DataPath, [chunks[index]]);
+                    double rate = sinceCheckpoint / Math.Max(0.05, checkpoint.Elapsed.TotalSeconds);
+                    checkpointBytes = (long)Math.Clamp(rate * 2, 16L << 20, 256L << 20);
+                    changed.Clear();
+                    sinceCheckpoint = 0;
+                    checkpoint.Restart();
+                }
+            }
+            finally { bufferGate.Release(); }
         }
         public void CloseData()
         {
             if (sparse)
             {
                 file.Flush();
-                if (!Native.MakeSparse(file.SafeFileHandle, false)) throw new IOException("重建文件无法完成空间分配。");
+                if (!Native.MakeSparse(handle, false))
+                    throw new IOException("重建文件无法完成空间分配。");
                 file.Flush(true);
             }
-            else if (!flushed) file.Flush(true);
-            flushed = true; file.Dispose(); closed = true; reuse.ClearHandles();
+            else if (!flushed)
+                file.Flush(true);
+            flushed = true;
+            file.Dispose();
+            closed = true;
+            reuse.ClearHandles();
         }
         public void Published(string target)
         {
             reuse.Register(target, chunks);
-            journal.Delete(); File.Delete(retiredState);
+            journal.Delete();
+            File.Delete(retiredState);
         }
-        public void Dispose() { file.Dispose(); lease.Dispose(); }
+        public void Dispose() { file.Dispose(); lease.Dispose(); bufferGate.Dispose(); }
     }
 }

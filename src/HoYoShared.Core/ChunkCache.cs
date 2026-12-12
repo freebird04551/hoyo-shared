@@ -8,6 +8,24 @@ internal sealed class ChunkCache(string directory)
     static readonly ArrayPool<byte> readBuffers = ArrayPool<byte>.Create(8 * 1024 * 1024, 2);
     internal ArrayPool<byte> Buffers { get; init; } = readBuffers;
     string PathFor(string md5, bool compressed) => Paths.Safe(directory, "chunks/" + md5 + (compressed ? ".zchunk" : ".chunk"));
+    public async Task<bool> Stream(Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
+    {
+        foreach (bool compressed in new[] { true, false })
+        {
+            string path = PathFor(chunk.Md5, compressed);
+            if (!File.Exists(path)) continue;
+            try
+            {
+                await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                if (compressed ? file.Length > 80L * 1024 * 1024 + 1024 : file.Length != chunk.Size) continue;
+                await BlockPipeline.Decode(file, compressed, chunk, write, io, token); return true;
+            }
+            catch (InvalidDataException) { }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+        return false;
+    }
     public async Task<byte[]?> Read(Chunk chunk, CancellationToken token, Action<long, long>? progress = null)
     {
         foreach (bool compressed in new[] { true, false })

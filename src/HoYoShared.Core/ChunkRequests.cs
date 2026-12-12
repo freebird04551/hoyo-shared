@@ -1,12 +1,13 @@
 namespace HoYoShared.Core;
 
 // Share active reads; retained payloads belong to the bounded caller caches.
-internal sealed class ChunkRequests<T>
+internal sealed class ChunkRequests<T>(Action<T>? release = null)
 {
     readonly object gate = new();
     readonly Dictionary<(string, int), Request> pending = [];
 
-    public async Task<T> Get((string, int) key, Func<CancellationToken, Task<T>> fetch, CancellationToken token)
+    public Task<T> Get((string, int) key, Func<CancellationToken, Task<T>> fetch, CancellationToken token) => Use(key, fetch, Task.FromResult, token);
+    public async Task<TResult> Use<TResult>((string, int) key, Func<CancellationToken, Task<T>> fetch, Func<T, Task<TResult>> consume, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         Request request;
@@ -22,7 +23,7 @@ internal sealed class ChunkRequests<T>
         {
             T result = await request.Result.Task.WaitAsync(token);
             token.ThrowIfCancellationRequested();
-            return result;
+            return await consume(result);
         }
         finally
         {
@@ -36,6 +37,7 @@ internal sealed class ChunkRequests<T>
             {
                 request.Cancellation.Cancel();
                 try { await request.Result.Task; } catch { /* Preserve this consumer's failure or cancellation. */ }
+                if (request.Result.Task.IsCompletedSuccessfully) release?.Invoke(request.Result.Task.Result);
                 request.Cancellation.Dispose();
             }
         }

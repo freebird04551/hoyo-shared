@@ -296,15 +296,25 @@ public sealed class Hashes : IDisposable
     internal static string DigestMemory(ReadOnlyMemory<byte> data) => Convert.ToHexStringLower(MD5.HashData(data.Span));
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
     public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null) => ReadDigest(path, token, progress, null, out _);
-    static string ReadDigest(string path, CancellationToken token, Action<long>? progress, UsnTracker? tracker, out UsnProbe stamp)
+    static string ReadDigest(string path, CancellationToken token, Action<long>? progress, UsnTracker? tracker, out UsnProbe stamp, long length = -1)
     {
         token.ThrowIfCancellationRequested();
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
-        return ReadDigest(f, path, token, progress, tracker, out stamp);
+        return ReadDigest(f, path, token, progress, tracker, out stamp, length < 0 ? f.Length : length);
     }
-    static string ReadDigest(FileStream f, string path, CancellationToken token, Action<long>? progress, UsnTracker? tracker, out UsnProbe stamp)
+    static string ReadDigest(FileStream f, string path, CancellationToken token, Action<long>? progress, UsnTracker? tracker, out UsnProbe stamp, long length)
     {
         token.ThrowIfCancellationRequested();
+        if (length >= 256L * 1024 * 1024)
+        {
+            bool direct = DirectReader.Prefer(path, f.SafeFileHandle, length, token);
+            f.Position = 0;
+            if (direct)
+            {
+                try { string result = DirectReader.Digest(path, length, token, progress, Native.Stat(f.SafeFileHandle).Id); stamp = tracker?.Probe(f.SafeFileHandle, path) ?? default; return result; }
+                catch (Win32Exception error) when (error.NativeErrorCode is 1 or 50 or 87) { f.Position = 0; }
+            }
+        }
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
         try
@@ -345,7 +355,7 @@ public sealed class Hashes : IDisposable
         {
             cancellation.ThrowIfCancellationRequested();
             progress?.Invoke(e, read);
-        }, usn, out var stamp);
+        }, usn, out var stamp, before.Length);
         cancellation.ThrowIfCancellationRequested();
         if (Native.TryStat(p)?.Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);
@@ -398,6 +408,7 @@ public sealed class Hashes : IDisposable
     {
         bool verified, published;
         public bool SizeMatches => info.Length == entry.Size;
+        public string Identity => info.Id;
         public string? Key => stamp.Available ? stamp.Key : info.Fingerprint;
         void Current()
         {
@@ -417,7 +428,7 @@ public sealed class Hashes : IDisposable
             {
                 file.Position = 0;
                 digest = ReadDigest(file, source, owner.token, read =>
-                { cancellation.ThrowIfCancellationRequested(); owner.progress?.Invoke(entry, read); }, owner.usn, out stamp);
+                { cancellation.ThrowIfCancellationRequested(); owner.progress?.Invoke(entry, read); }, owner.usn, out stamp, info.Length);
             }
             Current();
             if (cached == null) owner.Remember(info.Fingerprint, digest, info.Length, stamp.Key);

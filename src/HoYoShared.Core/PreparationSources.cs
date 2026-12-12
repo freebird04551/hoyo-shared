@@ -12,6 +12,9 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
     readonly Dictionary<string, HashSet<string>> sdkFiles = metadata.ToDictionary(x => x.Key,
         x => x.Value.Sdk?.Files.Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? []);
     readonly Dictionary<(string, Entry), Plan> plans = [];
+    readonly Dictionary<(string, Entry), bool> availability = [];
+    public bool NeedsRebuild(SwitchItem item, Entry entry) => !availability.GetValueOrDefault((item.Region, entry));
+    (string? Path, bool Common) Found(SwitchItem item, Entry entry, string? path, bool common) { availability[(item.Region, entry)] = path != null; return (path, common); }
 
     sealed record Plan(bool Shareable, bool Common, ChannelSdk? Sdk, Entry Download, (string[] Roots, Entry Entry)[] Peers);
     Plan Prepare(SwitchItem item, Entry entry)
@@ -46,28 +49,28 @@ internal sealed class PreparationSources(Settings settings, Transaction transact
         var plan = Prepare(item, entry);
         bool common = plan.Common;
         string stage = Paths.Safe(item.Stage, entry.Name);
-        if (hashes.Matches(stage, entry)) return (stage, common);
+        if (hashes.Matches(stage, entry)) return Found(item, entry, stage, common);
         if (common)
         {
             string pooled = objectPath(entry);
-            if (hashes.Matches(pooled, entry)) return (pooled, common);
+            if (hashes.Matches(pooled, entry)) return Found(item, entry, pooled, common);
         }
         string own = Paths.Safe(item.Root, entry.Name);
-        if (hashes.Matches(own, entry)) return (own, common);
+        if (hashes.Matches(own, entry)) return Found(item, entry, own, common);
         if (plan.Sdk is { } sdk)
         {
             string path = sdkPath(sdk, entry);
             if (!hashes.Matches(path, entry)) throw new IOException("登录组件缓存校验失败，请重新检查更新。");
-            return (path, common);
+            return Found(item, entry, path, common);
         }
         foreach (var peer in plan.Peers)
         {
             foreach (string root in peer.Roots)
             {
                 string path = Paths.Safe(root, peer.Entry.Name);
-                if (hashes.Matches(path, entry)) return (path, common);
+                if (hashes.Matches(path, entry)) return Found(item, entry, path, common);
             }
         }
-        return (null, common);
+        return Found(item, entry, null, common);
     }
 }

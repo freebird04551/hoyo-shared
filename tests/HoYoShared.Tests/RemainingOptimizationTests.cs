@@ -89,7 +89,7 @@ internal static class RemainingOptimizationTests
         {
             foreach (var part in parts)
                 if (Hashes.DigestMemory(await reader.Read(localPath, part.Offset, part.Size, default, plans[part])) != part.Md5) throw new Exception("Wrong coalesced bytes");
-            Test("Adjacent planned blocks share bounded reads while every block keeps its own checksum", calls == 4 && plans.Count == parts.Count && plans.Values.All(x => x.Size <= LocalReadPlan.MaxBytes));
+            Test("Adjacent planned blocks share bounded reads while every block keeps its own checksum", calls == (localBytes.Length + LocalReadPlan.MaxBytes - 1) / LocalReadPlan.MaxBytes && plans.Count == parts.Count && plans.Values.All(x => x.Size <= LocalReadPlan.MaxBytes));
             reader.Clear();
             Test("Releasing local read windows allows the source to be reopened exclusively", CanOpenExclusively(localPath));
         }
