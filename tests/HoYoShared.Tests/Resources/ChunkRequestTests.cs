@@ -58,7 +58,7 @@ internal static class ChunkRequestTests
         Directory.CreateDirectory(settings.ClientDirectory("cn"));
         File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
         using var source = new RepeatedSource(settings.Game);
-        using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { IdleCheck = () => { } }) await engine.Update();
+        using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } }) await engine.Update();
         Test("Two rebuilt files download their eight concurrent identical chunks only once", source.Requests == 1);
         Test("Request sharing retains whole-file verification without a duplicate chunk-cache write", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5)
             && !File.Exists(Paths.Safe(settings.CacheDir, "chunks/" + source.Chunk.Md5 + ".chunk"))

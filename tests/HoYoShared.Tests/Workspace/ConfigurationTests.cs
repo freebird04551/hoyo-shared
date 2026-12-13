@@ -18,6 +18,10 @@ internal static class ConfigurationTests
         File.WriteAllText(Path.Combine(proposed, "unrelated.txt"), "keep");
         File.WriteAllText(proposed + "-2", "occupied by file");
         Test("Occupied directories and files are skipped without mutation", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed + "-3" && File.ReadAllText(proposed + "-2") == "occupied by file");
+        string unrelated = WorkspaceLayout.SettingsFile(proposed);
+        File.WriteAllText(unrelated, "another application");
+        Test("Suggestions skip unrelated settings files without replacing them", () =>
+            WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed + "-3" && File.ReadAllText(unrelated) == "another application");
         string reusable = Path.Combine(root, "Reusable");
         var reusableSettings = Workspace.Create(reusable, "starrail", [new("cn", Path.Combine(root, "ReusableClient"))]);
         Json.Write(reusableSettings.Layout.ConfigFile, reusableSettings.Config);
@@ -68,6 +72,8 @@ internal static class ConfigurationTests
         Json.Write(settings.Layout.ConfigFile, current.Config);
         var found = Discovery.Find(root, settings.GameId);
         Test("Discovery retains the configured workspace and its game-aware directory map", () => Paths.Equal(found.WorkRoot, root) && found.GameId == settings.GameId && Paths.Equal(found.ClientDirectories["cn"], settings.Clients[0].Directory));
+        Test("Discovery returns the validated workspace without exposing its settings in CLI output", () =>
+            found.Workspace?.GameId == current.GameId && !System.Text.Json.JsonSerializer.SerializeToElement(found, Json.Options).TryGetProperty("workspace", out _));
         string old = Path.Combine(root, "Old"), previous = Path.Combine(old, "Data");
         Directory.CreateDirectory(previous);
         string oldFile = Path.Combine(previous, "settings.json");

@@ -72,20 +72,20 @@ internal static class LocalChunkReaderTests
         Json.Write(layout.Manifest("cn"), new Manifest { Version = "0.0.0", Entries = [old] });
         var latest = new Manifest { Version = "1.0.0", Entries = [Entry("new-a.blk", 1, 0), Entry("new-b.blk", 0, 0)] };
         using var source = new LocalOnly(game, latest);
-        using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
+        using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         await engine.Update();
         Test("Local source handles are released before switching and deleting the previous client", source.Requests == 0 && !File.Exists(original) && !File.Exists(layout.TransactionFile)
             && latest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         var index = new Dictionary<(string, int), List<LocalChunk>> { [(Hashes.Digest(content), content.Length)] = [new(path, 0)] };
         var standalone = new Entry { Name = "standalone.bin", Size = content.Length, Md5 = Hashes.Digest(content), Chunks = [new() { Id = "local", Md5 = Hashes.Digest(content), Size = content.Length, CompressedSize = content.Length }] };
-        await engine.Resources.Reconstruct(standalone, Path.Combine(root, "standalone.bin"), index, []);
+        await engine.Reconstruct(standalone, Path.Combine(root, "standalone.bin"), index, []);
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Test("Standalone reconstruction closes source handles while the engine remains alive", exclusive.Length == content.Length);
         string before = Native.Stat(path).Id;
-        await engine.Resources.Reconstruct(standalone, path, index, []);
+        await engine.Reconstruct(standalone, path, index, []);
         Test("A retained read-only source does not block atomic replacement of its own name", Native.Stat(path).Id != before && Hashes.Digest(path) == standalone.Md5);
         bool rejected = false;
-        try { await engine.Resources.Reconstruct(standalone with { Md5 = new string('0', 32) }, Path.Combine(root, "invalid.bin"), index, []); } catch (InvalidDataException) { rejected = true; }
+        try { await engine.Reconstruct(standalone with { Md5 = new string('0', 32) }, Path.Combine(root, "invalid.bin"), index, []); } catch (InvalidDataException) { rejected = true; }
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Test("Failed whole-file verification also closes retained source handles", rejected && exclusive.Length == content.Length);
         return passed;

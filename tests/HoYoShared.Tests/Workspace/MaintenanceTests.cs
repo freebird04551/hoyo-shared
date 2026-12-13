@@ -20,7 +20,7 @@ internal static class MaintenanceTests
             [new("cn", Path.Combine(root, name, "CN")), new("global", Path.Combine(root, name, "Global"))]);
         void Update(Workspace settings, Source source)
         {
-            using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
+            using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
             engine.Update().GetAwaiter().GetResult();
         }
         using var source = new Source();
@@ -32,7 +32,7 @@ internal static class MaintenanceTests
         string separateId = Native.Stat(globalAsset).Id;
         bool active = false;
         using (var engine = new Engine(settings, message => { if (message.StartsWith("核对本地资源与官方清单")) active = true; }, source: source)
-        { IdleCheck = () => { if (active) throw new IOException("fixture game started"); } })
+        { Context = { IdleCheck = () => { if (active) throw new IOException("fixture game started"); } } })
             Test("A game started during verification prevents same-version relinking", () => Assert(Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && Native.Stat(globalAsset).Id == separateId && Native.Stat(cnAsset).Id != separateId));
 
@@ -42,8 +42,10 @@ internal static class MaintenanceTests
         active = false;
         using (var engine = new Engine(upgrade, _ => { }, source: newer)
         {
-            IdleCheck = () => { if (active) throw new IOException("fixture launcher started"); },
-            TransactionBoundary = phase => { if (phase == "prepared") active = true; }
+            Context = {
+                IdleCheck = () => { if (active) throw new IOException("fixture launcher started"); },
+                TransactionBoundary = phase => { if (phase == "prepared") active = true; }
+            }
         })
             Test("A launcher started while preparing an update prevents directory switching", () => Assert(Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && upgrade.Clients.All(x => Paths.Version(x.Directory) == "1.0.0") && File.Exists(upgrade.Layout.TransactionFile)));
@@ -79,12 +81,16 @@ internal static class MaintenanceTests
         Test("A second workspace cannot register clients already owned by another workspace", () => Assert(Rejected(() => Library.Save(competing, index))
             && !File.Exists(competing.Layout.ConfigFile)));
 
+        var nested = TestFixtures.Workspace(Path.Combine(first.Root, "Nested"), first.GameId, "cn");
+        Test("A separate workspace cannot be created inside another registered root", () =>
+            Assert(Rejected(() => Library.Save(nested, index)) && !File.Exists(nested.Layout.ConfigFile) && File.ReadAllText(index) == savedIndex));
+
         var reuse = SettingsAt("SpaceReuse");
         source.Install(reuse, "cn");
         long estimated = -1;
         long executable = source.Manifest("global").Entries[0].Size;
         using (var engine = new Engine(reuse, _ => { }, source: source)
-        { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => Preflight.Reserve + executable * 2 })
+        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => Preflight.Reserve + executable * 2 } })
             Test("A missing client needs space only for unique files when its resources can be linked", () =>
             {
                 engine.Update().GetAwaiter().GetResult();
@@ -93,7 +99,7 @@ internal static class MaintenanceTests
             });
         var empty = SettingsAt("SpaceEmpty");
         using (var engine = new Engine(empty, _ => { }, source: source)
-        { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => long.MaxValue })
+        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => long.MaxValue } })
             Test("Space estimation counts a missing common resource and downloaded chunks once", () =>
             {
                 engine.Update().GetAwaiter().GetResult();
@@ -107,7 +113,7 @@ internal static class MaintenanceTests
         Write(runtime, "old preferences");
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(resume, _ => { }, cancellation.Token, newer)
-        { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } })
+        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
             Test("Cancelling preparation retains an owned resumable stage and the original client", () => Assert(Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(resume.Layout.TransactionFile)));
         string stage = resume.Layout.Stage("cn");
@@ -125,7 +131,7 @@ internal static class MaintenanceTests
         var damaged = SettingsAt("DamagedStage");
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(damaged, _ => { }, cancellation.Token, source)
-        { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } })
+        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
             Assert(Rejected(() => engine.Update().GetAwaiter().GetResult()));
         string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), source.Manifest("cn").Entries[0].Name);
         File.WriteAllBytes(damagedExe, new byte[source.Manifest("cn").Entries[0].Size]);

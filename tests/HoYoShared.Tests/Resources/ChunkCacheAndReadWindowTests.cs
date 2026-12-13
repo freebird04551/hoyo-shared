@@ -134,7 +134,7 @@ internal static class ChunkCacheAndReadWindowTests
         using (var engine = new Engine(resume, message => { if (message.Contains("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
         {
             bool stopped = false;
-            try { await engine.Resources.Reconstruct(resource, output, [], []); } catch (OperationCanceledException) { stopped = true; }
+            try { await engine.Reconstruct(resource, output, [], []); } catch (OperationCanceledException) { stopped = true; }
             Test("Cancellation keeps the original target and verified partial without a second block-cache write", stopped && File.ReadAllText(output) == "original"
                 && Paths.Files(Path.Combine(resume.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))
                 && !File.Exists(Paths.Safe(resume.CacheDir, "chunks/" + chunk.Md5 + ".zchunk")) && !File.Exists(output + ".hoyo-part"));
@@ -142,7 +142,7 @@ internal static class ChunkCacheAndReadWindowTests
         using (var source = new CompressedSource(resume.Game, encoded))
         using (var engine = new Engine(resume, _ => { }, source: source))
         {
-            await engine.Resources.Reconstruct(resource, output, [], []);
+            await engine.Reconstruct(resource, output, [], []);
             Test("Cancelled reconstruction resumes from its verified partial without another download", source.Requests == 0 && Hashes.Digest(output) == resource.Md5);
         }
         string damaged = Path.Combine(root, "damaged-source.bin");
@@ -153,7 +153,7 @@ internal static class ChunkCacheAndReadWindowTests
         using (var engine = new Engine(resume, _ => { }, source: source))
         {
             string target = Path.Combine(root, "fallback.bin");
-            await engine.Resources.Reconstruct(rebuilt, target, fallback, []);
+            await engine.Reconstruct(rebuilt, target, fallback, []);
             Test("A corrupt member of a batched read falls back independently without discarding valid members", source.Requests == 0 && Hashes.Digest(target) == rebuilt.Md5);
         }
         return passed;

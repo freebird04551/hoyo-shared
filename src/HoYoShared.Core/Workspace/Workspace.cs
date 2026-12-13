@@ -77,7 +77,7 @@ public sealed class Workspace
     {
         try
         {
-            string file = Paths.Safe(root, "settings.json");
+            string file = Paths.Safe(root, WorkspaceLayout.SettingsName);
             if (Native.Stat(file).Links != 1) throw new IOException("工作区配置不能使用硬链接。");
             var config = Json.Read<WorkspaceSettings>(file)
                 ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。");

@@ -33,7 +33,7 @@ internal static class ReleaseSafetyTests
         {
             clientDirectory.SetAccessControl(blockedAcl);
             using var source = new CountingSource(settings.Game);
-            using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
+            using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
             Test("A real directory access denial stops an update before any network request", () => Rejected(() => engine.Update().GetAwaiter().GetResult()) && source.Calls == 0);
         }
         finally

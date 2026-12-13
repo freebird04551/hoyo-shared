@@ -50,7 +50,7 @@ internal static class PerformanceTuningTests
         using (var engine = new Engine(retrySettings, _ => { }, source: source))
         {
             string target = Path.Combine(retrySettings.Root, "large");
-            await engine.Resources.Reconstruct(largeEntry, target, [], []);
+            await engine.Reconstruct(largeEntry, target, [], []);
             Test("A real streamed timeout retries and publishes a fully checked file", handler.Requests == 2 && Hashes.Digest(target) == largeEntry.Md5);
         }
         foreach (bool fail in new[] { false, true })
@@ -64,7 +64,7 @@ internal static class PerformanceTuningTests
             bool rejected = false;
             using (var engine = new Engine(slowSettings, _ => { }, timeout.Token, source))
                 try
-                { await engine.Resources.Reconstruct(source.Entry, target, [], []); }
+                { await engine.Reconstruct(source.Entry, target, [], []); }
                 catch (InvalidDataException) { rejected = true; }
             Test(fail ? "A failed ready tail cancels a blocked head and preserves the original target" : "Ready chunks replenish prefetch while the first chunk is still blocked",
                 fail ? rejected && source.Active == 0 && File.ReadAllText(target) == "original" : source.BeyondInitial && Hashes.Digest(target) == source.Entry.Md5);
@@ -168,7 +168,7 @@ internal static class PerformanceTuningTests
             async Task Update()
             {
                 using var fixture = new InstalledSource(updateSettings.Game);
-                using var engine = new Engine(updateSettings, messages.Add, source: fixture) { IdleCheck = () => { }, Journal = updateJournal };
+                using var engine = new Engine(updateSettings, messages.Add, source: fixture) { Context = { IdleCheck = () => { }, Journal = updateJournal } };
                 await engine.Update();
             }
             await Update();

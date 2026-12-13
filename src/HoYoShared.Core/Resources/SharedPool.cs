@@ -1,7 +1,5 @@
 namespace HoYoShared.Core;
 
-internal readonly record struct SharedSummary(int Files, long Bytes, long SavedBytes);
-
 internal sealed class SharedPool(WorkspaceContext context)
 {
     Workspace c => context.Workspace;
@@ -33,7 +31,7 @@ internal sealed class SharedPool(WorkspaceContext context)
         }
         return obj;
     }
-    public SharedSummary Share(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes)
+    public UpdateResult Share(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, string version)
     {
         context.BeforeWrite(true);
         context.Log($"整理{c.ScopeName}共享资源关系…");
@@ -71,7 +69,7 @@ internal sealed class SharedPool(WorkspaceContext context)
             }
         }
         finally { progress.EndStage(); }
-        return new(shared, bytes, savedBytes);
+        return new(version, shared, bytes, savedBytes);
     }
     public void Collect()
     {

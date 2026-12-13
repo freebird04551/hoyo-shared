@@ -12,8 +12,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     readonly Dictionary<string, Hashes.VerifiedFile> verifiedFiles = new(StringComparer.Ordinal);
     readonly WorkspaceLayout layout = settings.Layout;
     string Root => settings.Layout.Patches;
-    string Journal => Paths.Safe(Root, "journal.json");
-    string Records => Paths.Safe(Root, "journal.records");
+    string Journal => layout.PatchJournal;
+    string Records => layout.PatchRecords;
     sealed record Record(string Previous, string Latest, long Size, string Identity, PatchReference[] References, PatchRange[] Ranges, string UndoDigest);
     [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
     sealed record Header(string Tool, int Schema, string Game, string Transaction);

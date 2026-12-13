@@ -44,7 +44,7 @@ internal static class StageFeedbackTests
         var messages = new List<string>();
         long estimated = -1;
         using (var engine = new Engine(settings, messages.Add, source: new MultiGameOfficial(game, manifests, data))
-        { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes }) engine.Update().GetAwaiter().GetResult();
+        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes } }) engine.Update().GetAwaiter().GetResult();
         Test("Space estimation counts current and runtime entries without rescanning old blocks", () => messages.Any(message => message.StartsWith("空间估算 0.0% · 0/8 项"))
             && messages.Any(message => message.StartsWith("空间估算 100.0% · 8/8 项")) && messages.Any(message => message.StartsWith("空间估算完成"))
             && estimated == 2 * Encoding.UTF8.GetByteCount("personal data"));
@@ -70,7 +70,7 @@ internal static class StageFeedbackTests
             {
                 captured.Add(message);
                 if (message.StartsWith(stage + " 0.0%")) cancellation.Cancel();
-            }, cancellation.Token, new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } })
+            }, cancellation.Token, new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
                 try { engine.Update().GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { stopped = true; }
             string expectedVersion = stage == "整理共享资源" ? "2.0.0" : "1.0.0";
@@ -78,7 +78,7 @@ internal static class StageFeedbackTests
                 && !captured.Any(message => message.StartsWith(stage + " 100.0%"))
                 && !captured.Any(message => message.Contains("已就绪"))
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
-            using var resumed = new Engine(cancelled, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } };
+            using var resumed = new Engine(cancelled, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } };
             var result = resumed.Update().GetAwaiter().GetResult();
             Test(stage + " cancellation can resume through a complete update", () => !File.Exists(cancelled.Layout.TransactionFile)
                 && result.Version == "2.0.0" && cancelled.Clients.All(x => Paths.Version(x.Directory) == result.Version));

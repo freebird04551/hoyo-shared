@@ -19,10 +19,8 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
     }
-    public void Complete(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, string version, SharedSummary summary)
+    public void Complete(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, UpdateResult result)
     {
-        int shared = summary.Files;
-        long bytes = summary.Bytes;
         var maintenance = new MaintenanceScan(c, resources.Index, context.Journal, ct);
         if (!maintenance.CanSkip(metadata))
         {
@@ -33,8 +31,8 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             hashes.Save();
             maintenance.Save();
         }
-        string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
-        context.Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");
+        string versionLabel = result.Version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : result.Version;
+        context.Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {result.SharedFiles} 项共享资源（{result.SharedBytes / 1073741824.0:F2} GiB）。");
     }
     public async Task<CheckResult> CheckAsync(bool full = false)
     {

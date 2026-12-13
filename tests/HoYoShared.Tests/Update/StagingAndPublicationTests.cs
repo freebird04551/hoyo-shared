@@ -31,7 +31,7 @@ internal static class StagingAndPublicationTests
         using (var hashes = new Hashes(reconstruction.DataDir, progress: (_, _) => reads++))
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
         {
-            engine.Resources.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult();
+            engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult();
             int verifiedReads = reads;
             Test("Reconstructed files reuse their completed whole-file verification after rename", () => verifiedReads > 1
                 && hashes.Matches(destination, rebuilt) && reads == verifiedReads);
@@ -47,14 +47,14 @@ internal static class StagingAndPublicationTests
         }
         Write(destination, Encoding.UTF8.GetBytes("existing destination"));
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
-            Test("A whole-file checksum failure cannot publish reconstructed data", () => Rejected(() => engine.Resources.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []).GetAwaiter().GetResult())
+            Test("A whole-file checksum failure cannot publish reconstructed data", () => Rejected(() => engine.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []).GetAwaiter().GetResult())
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
         string cancelledData = Path.Combine(root, "CancelledHash");
         using (var cancellation = new CancellationTokenSource())
         using (var hashes = new Hashes(cancelledData, cancellation.Token, (_, bytes) => { if (bytes > 0) cancellation.Cancel(); }))
         using (var engine = new Engine(reconstruction, _ => { }, cancellation.Token, new MultiGameOfficial(game, [], data)))
         {
-            Test("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Resources.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
+            Test("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
             hashes.Save();
             Test("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));
@@ -85,7 +85,7 @@ internal static class StagingAndPublicationTests
         long estimated = -1;
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, _ => { }, cancellation.Token, new MultiGameOfficial(game, manifests, data))
-        { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } })
+        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
         {
             Test("Cancelling preparation preserves the original clients while reusing their own executable", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && settings.Clients.All(x => Paths.Version(x.Directory) == "1.0.0")
@@ -100,14 +100,14 @@ internal static class StagingAndPublicationTests
             && File.ReadAllText(Path.Combine(cn, "config.ini")).Contains("game_version=1.0.0"));
         Test("Pre-existing cross-client links on program files are detached during staging", () => Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
         using (var engine = new Engine(settings, _ => { }, source: new MultiGameOfficial(game, manifests, data))
-        { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); } })
+        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); } } })
             Test("A failed switch restores linked original files and their previous configurations", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"
                     && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
                 && File.Exists(layout.TransactionFile));
         Write(Path.Combine(cn, "prefs.txt"), Encoding.UTF8.GetBytes("latest preferences"));
         var preparationMessages = new List<string>();
-        using (var engine = new Engine(settings, preparationMessages.Add, source: new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } })
+        using (var engine = new Engine(settings, preparationMessages.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
             engine.Update().GetAwaiter().GetResult();
         Test("Resuming verified staging advances each client's real preparation count to completion", () => new[] { "官服", "国际服" }
             .All(name => preparationMessages.Any(message => message.StartsWith("准备" + name + " 100.0% · 5/5 文件"))));
@@ -126,7 +126,7 @@ internal static class StagingAndPublicationTests
         var configManifest = new Manifest { Version = "2.0.0", Entries = [Entry("config.ini", oldConfig), Entry(game.Client("cn").Executable, program)] };
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(configSettings, _ => { }, cancellation.Token, new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
-        { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } })
+        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
             Test("Rewriting a manifest-listed staged config cannot alter the original configuration", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
                 && Native.Stat(configPath).Id != Native.Stat(Path.Combine(configSettings.Layout.Stage("cn"), "config.ini")).Id);

@@ -97,7 +97,7 @@ internal static class MultiGameTests
             var glManifest = TestFixtures.ClientManifest(global, game.Id is "genshin" or "honkai3" ? "1.0.0" : "2.0.0",
                 bundleName, resource, executable, overseas);
             using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
-            using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
+            using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
             var result = engine.Update().GetAwaiter().GetResult();
             Test(game.Id + " returns the committed version and sharing statistics", () =>
                 result.Version == (cnManifest.Version == glManifest.Version ? cnManifest.Version : "mixed") &&
@@ -132,7 +132,7 @@ internal static class MultiGameTests
                 Directory.Move(items[0].Stage, items[0].Root);
                 Directory.Move(items[1].Root, items[1].Backup);
                 Json.Write(layout.TransactionFile, new Transaction(transaction, "switching", items));
-                engine.Recover();
+                engine.Transactions.Recover();
                 Test("New game-layout transactions restore original executable identities", () => settings.ClientsInOrder.All(x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == originalIds[x.Info.Id]));
                 engine.Update().GetAwaiter().GetResult();
                 Test("New-layout interrupted transactions can resume and clean their own backups", () => !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
@@ -147,7 +147,7 @@ internal static class MultiGameTests
         var railFile = TestFixtures.FileEntry("StarRail_Data/StreamingAssets/single.unity3d", resource, domestic);
         var singleCn = new Manifest { Version = "2.0.0", Entries = [railFile, TestFixtures.FileEntry("StarRail.exe", executable, domestic)] };
         using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable }))
-        using (var engine = new Engine(single, _ => { }, source: source) { IdleCheck = () => { } })
+        using (var engine = new Engine(single, _ => { }, source: source) { Context = { IdleCheck = () => { } } })
         {
             engine.Update().GetAwaiter().GetResult();
             Test("A single overseas client can use CN downloads without installing CN", () => single.ClientsInOrder.Count == 1 && !File.Exists(single.Layout.Manifest("cn")) && source.Requests.All(x => x.Contains("mihoyo.com")));

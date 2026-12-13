@@ -82,7 +82,7 @@ internal static class ManifestSaveTests
         Directory.CreateDirectory(settings.ClientDirectory("cn"));
         File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
         using var source = new Source(settings.Game, manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" }] });
-        using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
+        using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         engine.Update().GetAwaiter().GetResult();
         string installed = settings.Layout.Manifest("cn");
         fingerprint = Native.Stat(installed).Fingerprint;

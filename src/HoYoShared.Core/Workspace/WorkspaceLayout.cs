@@ -10,6 +10,8 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
     public string BackupDir { get; } = Path.Combine(root, "Backups");
     public string Logs => Paths.Safe(DataDir, "logs");
     internal string Patches => Paths.Safe(DataDir, "patches");
+    public string PatchJournal => Paths.Safe(Patches, "journal.json");
+    internal string PatchRecords => Paths.Safe(Patches, "journal.records");
     internal string Rebuild => Paths.Safe(CacheDir, "rebuild");
     internal const string ChunksFolder = "chunks";
     internal const string SdkFolder = "sdk";
@@ -28,15 +30,20 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
         while (File.Exists(root) || Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
         {
             token.ThrowIfCancellationRequested();
-            if (!File.Exists(PreviousSettings(root)) && File.Exists(SettingsFile(root)) && Workspace.Load(root).GameId == gameId)
-                return root;
+            try
+            {
+                if (Workspace.OpenIfConfigured(root)?.GameId == gameId) return root;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException)
+            { /* Skip occupied locations without changing their contents. */ }
             root = proposed + "-" + number++;
         }
         token.ThrowIfCancellationRequested();
         return root;
     }
     internal static string PreviousSettings(string root) => Path.Combine(root, "Data", "settings.json");
-    public static string SettingsFile(string root) => Path.Combine(root, "settings.json");
+    internal const string SettingsName = "settings.json";
+    public static string SettingsFile(string root) => Path.Combine(root, SettingsName);
     internal const string VerificationIndex = "verification.db";
     internal const string ResourceIndex = "resources.db";
     internal string VerificationDatabase => Paths.Safe(DataDir, VerificationIndex);

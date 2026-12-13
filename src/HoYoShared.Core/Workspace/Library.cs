@@ -7,13 +7,14 @@ public sealed record WorkspaceReference([property: JsonRequired] string GameId, 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record GameLibrary
 {
-    public string SelectedGame { get; init; } = "genshin";
-    public List<WorkspaceReference> Workspaces { get; init; } = [];
+    [JsonRequired] public string SelectedGame { get; init; } = "genshin";
+    [JsonRequired] public List<WorkspaceReference> Workspaces { get; init; } = [];
 }
 
 public static class Library
 {
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HoYoShared");
+    static string PreviousIndex => Path.Combine(DirectoryPath, "library.json");
     public static string FilePath => Path.Combine(DirectoryPath, "library-v4.json");
     public static GameLibrary Load() => Load(FilePath);
     internal static GameLibrary Load(string file)
@@ -85,10 +86,10 @@ public static class Library
         return new FileStream(Path.ChangeExtension(file, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    public static void ValidateOwnership(Workspace settings)
+    internal static void ValidateOwnership(Workspace settings)
     {
-        RejectPendingPreviousUpdate(settings, Path.Combine(DirectoryPath, "library.json"));
-        ValidateOwnership(settings, Load().Workspaces);
+        RejectPendingPreviousUpdate(settings, PreviousIndex);
+        ValidateOwnership(settings, Read(FilePath).Workspaces);
     }
 
     // Only inspect root references for pending writes. Never load, prune or register an old profile.
@@ -118,20 +119,20 @@ public static class Library
         {
             if (!File.Exists(WorkspaceLayout.PreviousSettings(root))) continue;
             var layout = new WorkspaceLayout(root, workspace.Game);
-            if (File.Exists(layout.TransactionFile) || File.Exists(Paths.Safe(layout.Patches, "journal.json")))
+            if (File.Exists(layout.TransactionFile) || File.Exists(layout.PatchJournal))
                 throw new IOException("发现未完成的旧版更新，请先使用原版本恢复，再配置新版工作区。");
         }
     }
 
     internal static void ValidateOwnership(Workspace settings, IEnumerable<WorkspaceReference> workspaces)
     {
-        var requested = settings.Clients.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]).ToArray();
+        var requested = settings.Clients.Select(x => x.Directory).Append(settings.Root).ToArray();
         foreach (var entry in workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)))
         {
             if (!File.Exists(WorkspaceLayout.SettingsFile(entry.Root)))
                 continue;
             var other = Workspace.Load(entry.Root);
-            var owned = other.Clients.Select(x => x.Directory).Concat([other.SharedDir, other.DataDir, other.CacheDir, other.BackupDir]).ToArray();
+            var owned = other.Clients.Select(x => x.Directory).Append(other.Root).ToArray();
             if (requested.Any(path => owned.Any(existing => Paths.Inside(path, existing) || Paths.Inside(existing, path))))
                 throw new IOException("目录已经由另一游戏工作区管理，请选择独立目录。");
         }
@@ -139,7 +140,7 @@ public static class Library
 
     internal static void Save(Workspace settings)
     {
-        RejectPendingPreviousUpdate(settings, Path.Combine(DirectoryPath, "library.json"));
+        RejectPendingPreviousUpdate(settings, PreviousIndex);
         Save(settings, FilePath);
     }
     internal static void Save(Workspace settings, string file)

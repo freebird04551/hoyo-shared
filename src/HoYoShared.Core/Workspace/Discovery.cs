@@ -3,7 +3,11 @@ using Microsoft.Win32;
 
 namespace HoYoShared.Core;
 
-public sealed record DiscoveryResult(string GameId, string WorkRoot, bool ExistingProfile, Dictionary<string, string> ClientDirectories, List<string> Notes);
+public sealed record DiscoveryResult(string GameId, string WorkRoot, [property: System.Text.Json.Serialization.JsonIgnore] Workspace? Workspace,
+    Dictionary<string, string> ClientDirectories, List<string> Notes)
+{
+    public bool ExistingProfile => Workspace != null;
+}
 
 public static class Discovery
 {
@@ -182,7 +186,7 @@ public static class Discovery
             ?? candidates.FirstOrDefault(c => c.Id == x.Id)?.Directory ?? "");
         if (candidates.Count == 0)
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");
-        return new(game.Id, work, config != null, paths, notes.Distinct().ToList());
+        return new(game.Id, work, config, paths, notes.Distinct().ToList());
     }
     public static Workspace Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
     {

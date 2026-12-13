@@ -158,11 +158,11 @@ try
     Test("Local verified chunk index", () => Assert(index[(md5, bytes.Length)].Single().Path == source));
     using (var engine = new Engine(settings, _ => { }))
     {
-        Test("Reconstruct from local chunks without network", () => { string dest = Path.Combine(root, "rebuilt.dat"); engine.Resources.Reconstruct(entry, dest, index, []).GetAwaiter().GetResult(); Assert(File.ReadAllBytes(dest).SequenceEqual(bytes)); });
+        Test("Reconstruct from local chunks without network", () => { string dest = Path.Combine(root, "rebuilt.dat"); engine.Reconstruct(entry, dest, index, []).GetAwaiter().GetResult(); Assert(File.ReadAllBytes(dest).SequenceEqual(bytes)); });
         Directory.CreateDirectory(Path.Combine(settings.CacheDir, "chunks"));
         File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
-        Test("Verified cached chunks without network", () => engine.Resources.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
-        Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Resources.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
+        Test("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
+        Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
         Test("Failed reconstruction removes temporary file", () => Assert(!File.Exists(Path.Combine(root, "bad.dat.hoyo-part"))));
         Test("Cache cleaner removes owned partial data and preserves unrelated files", () =>
         {
@@ -186,8 +186,8 @@ try
         Directory.Move(items[0].Stage, items[0].Root);
         Directory.Move(items[1].Root, items[1].Backup);
         Json.Write(Path.Combine(settings.DataDir, "transaction.json"), tx);
-        Test("Crash between directory renames rolls both clients back", () => { engine.Recover(); Assert(File.ReadAllText(Path.Combine(settings.ClientDirectory("global"), "old.txt")) == "global" && File.ReadAllText(Path.Combine(settings.ClientDirectory("cn"), "old.txt")) == "cn"); Assert(Directory.Exists(items[0].Stage) && Directory.Exists(items[1].Stage)); });
-        Test("Recovery refuses forged external backup path", () => { Json.Write(Path.Combine(settings.DataDir, "transaction.json"), tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] }); Throws(engine.Recover); });
+        Test("Crash between directory renames rolls both clients back", () => { engine.Transactions.Recover(); Assert(File.ReadAllText(Path.Combine(settings.ClientDirectory("global"), "old.txt")) == "global" && File.ReadAllText(Path.Combine(settings.ClientDirectory("cn"), "old.txt")) == "cn"); Assert(Directory.Exists(items[0].Stage) && Directory.Exists(items[1].Stage)); });
+        Test("Recovery refuses forged external backup path", () => { Json.Write(Path.Combine(settings.DataDir, "transaction.json"), tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] }); Throws(engine.Transactions.Recover); });
     }
     string scenario = Path.Combine(root, "Scenario");
     var setup = TestFixtures.Workspace(scenario, "genshin", "global", "cn");
@@ -203,7 +203,7 @@ try
     var cnFiles = TestFixtures.ClientManifest(genshin.Client("cn"), "2.0.0", "/StreamingAssets/a.blk", bytes, executable, "https://cn.mihoyo.com");
     var glFiles = TestFixtures.ClientManifest(genshin.Client("global"), "2.0.0", "/StreamingAssets/a.blk", bytes, executable, "https://global.hoyoverse.com");
     var fake = new FixtureOfficial(cnFiles, glFiles, new() { { md5, bytes }, { Hashes.Digest(executable), executable } });
-    using (var updater = new Engine(setup, _ => { }, source: fake) { IdleCheck = () => { } })
+    using (var updater = new Engine(setup, _ => { }, source: fake) { Context = { IdleCheck = () => { } } })
     {
         Test("Full two-client update commits verified staged directories", () => updater.Update().GetAwaiter().GetResult());
         Test("Both config versions updated", () => Assert(Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0"));
@@ -257,7 +257,7 @@ try
         Version = "3.0.0",
         Entries = [TestFixtures.FileEntry("GenshinImpact.exe", Encoding.UTF8.GetBytes("new invalid delivery"), "https://global.hoyoverse.com")]
     };
-    using (var updater = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, [])) { IdleCheck = () => { } })
+    using (var updater = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, [])) { Context = { IdleCheck = () => { } } })
     {
         Test("Corrupt download aborts update", () => Throws(() => updater.Update().GetAwaiter().GetResult()));
         Test("Failed update retains both old versions and runtime", () => Assert(Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0" && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt"))));
@@ -265,7 +265,7 @@ try
     string obsolete = Path.Combine(setup.Layout.Stage("global"), "obsolete.tmp");
     File.WriteAllText(obsolete, "obsolete content from an interrupted attempt");
     byte[] retryBytes = Encoding.UTF8.GetBytes("new invalid delivery");
-    using (var retry = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, new() { { Hashes.Digest(retryBytes), retryBytes } })) { IdleCheck = () => { } })
+    using (var retry = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, new() { { Hashes.Digest(retryBytes), retryBytes } })) { Context = { IdleCheck = () => { } } })
     {
         Test("Retry rebuilds staging without carrying obsolete files", () =>
         {
@@ -303,7 +303,7 @@ try
     Test("Bili directory cannot overlap another client", () => Throws(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));
     Test("Partial Bili install is identified by its own channel", () => Assert(Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("bili"), true) && !Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("cn"))));
     string sdkPath = Path.Combine(triple.ClientDirectory("bili"), "YuanShen_Data", "Plugins", "PCGameSDK.dll");
-    using (var updateThree = new Engine(triple, _ => { }, source: new FixtureOfficial(cnFiles, glFiles, tripleData, biliFiles)) { IdleCheck = () => { } })
+    using (var updateThree = new Engine(triple, _ => { }, source: new FixtureOfficial(cnFiles, glFiles, tripleData, biliFiles)) { Context = { IdleCheck = () => { } } })
     {
         Test("Three clients and verified Bili SDK commit together", () => updateThree.Update().GetAwaiter().GetResult());
         Test("Bili channel and SDK version remain independent", () => Assert(Paths.ConfigValue(triple.ClientDirectory("bili"), "channel") == "14" && Paths.ConfigValue(triple.ClientDirectory("bili"), "cps") == "bilibili" && Paths.ConfigValue(triple.ClientDirectory("bili"), "sdk_version") == "5.0.4" && Paths.ConfigValue(triple.ClientDirectory("cn"), "channel") == "1"));
@@ -337,7 +337,7 @@ try
         Directory.Move(tripleItems[0].Stage, tripleItems[0].Root);
         Directory.Move(tripleItems[1].Root, tripleItems[1].Backup);
         Json.Write(Path.Combine(triple.DataDir, "transaction.json"), new Transaction(tripleId, "switching", tripleItems));
-        Test("Interrupted three-client switch restores every old client", () => { updateThree.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
+        Test("Interrupted three-client switch restores every old client", () => { updateThree.Transactions.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
     }
     Test("Channel SDK resources never enter the static pool", () => Assert(!genshin.CanShare(entry with { Category = "channel-sdk" })));
     foreach (var invalid in new[] { SdkArchive("../outside.dll", login), SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login, false) })

@@ -20,7 +20,7 @@ internal static class ReconstructionTests
         var parallel = SettingsAt("Parallel");
         using (var source = new Source(game, 12, Mode.Parallel))
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-        using (var engine = new Engine(parallel, _ => { }, timeout.Token, source) { IdleCheck = () => { } })
+        using (var engine = new Engine(parallel, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } })
         {
             engine.Update().GetAwaiter().GetResult();
             Test("Reconstruction overlaps files within adaptive file and network bounds", () => source.PeakFiles is >= 2 and <= 4 && source.PeakRequests is > 1 and <= 16);
@@ -36,7 +36,7 @@ internal static class ReconstructionTests
             using var source = new Source(game, 4, mode);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             bool rejected = false;
-            using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { IdleCheck = () => { } })
+            using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } })
                 try { engine.Update().GetAwaiter().GetResult(); }
                 catch (InvalidDataException error) { rejected = mode == Mode.Failure ? error.Message == "fixture read failed" : error.Message.Contains("资源块校验失败"); }
             Test(mode + " preserves the first error while cancelling and draining sibling chunk reads", () => rejected && source.ActiveRequests == 0 && source.Cancelled > 0 && !timeout.IsCancellationRequested);
@@ -44,7 +44,7 @@ internal static class ReconstructionTests
                 && Native.Stat(runtime).Id == identity && File.ReadAllText(runtime) == "original runtime data"
                 && !Paths.Files(settings.Layout.Stage("cn")).Any(path => path.EndsWith(".hoyo-part")));
             source.CurrentMode = Mode.Normal;
-            using (var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
+            using (var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } }) engine.Update().GetAwaiter().GetResult();
             Test(mode + " can resume after cancellation without publishing corrupt resource data", () => !File.Exists(settings.Layout.TransactionFile)
                 && source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         }
@@ -55,7 +55,7 @@ internal static class ReconstructionTests
         using (var engine = new Engine(rolling, _ => { }, timeout.Token, source))
         {
             string target = Path.Combine(rolling.Root, "rolling.bin");
-            engine.Resources.Reconstruct(source.Manifest.Entries[0], target, [], []).GetAwaiter().GetResult();
+            engine.Reconstruct(source.Manifest.Entries[0], target, [], []).GetAwaiter().GetResult();
             Test("The rolling reader starts later chunks before a slow earlier batch finishes", () => source.RollingReadObserved && Hashes.Digest(target) == source.Manifest.Entries[0].Md5);
         }
 

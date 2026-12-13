@@ -145,12 +145,6 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
         }
         catch (BlockWriteFailure error) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException!).Throw(); throw; }
     }
-    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
-    {
-        try
-        { await Reconstruct(entry, target, index, providers, hashes, ct, 8); }
-        finally { localChunks.Clear(); }
-    }
     public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes, CancellationToken token, int parallelChunks)
     {
         ManifestParser.Validate(entry);

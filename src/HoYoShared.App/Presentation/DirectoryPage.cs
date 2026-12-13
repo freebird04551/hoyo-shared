@@ -18,12 +18,10 @@ internal sealed class ClientField(ClientInfo client, string directory)
 internal sealed record DirectoryPage(GameDefinition Game, Workspace? Config, string Root, ClientField[] Fields,
     string Versions, IReadOnlyList<string> Notes)
 {
-    public static DirectoryPage Load(GameDefinition game, DiscoveryResult found, bool suggest)
-    {
-        var saved = found.ExistingProfile ? Workspace.Load(found.WorkRoot) : null;
-        return Create(game, saved, found.WorkRoot, found.ClientDirectories, suggest, found.Notes);
-    }
+    public static DirectoryPage Load(DiscoveryResult found, bool suggest) =>
+        Create(GameCatalog.Get(found.GameId), found.Workspace, found.WorkRoot, found.ClientDirectories, suggest, found.Notes);
 
+    public static DirectoryPage Empty(GameDefinition game) => Create(game, null, "", [], false, []);
     public static DirectoryPage Saved(Workspace saved) => Create(saved.Game, saved, saved.Root, [], false, []);
 
     static DirectoryPage Create(GameDefinition game, Workspace? saved, string root, Dictionary<string, string> detected,

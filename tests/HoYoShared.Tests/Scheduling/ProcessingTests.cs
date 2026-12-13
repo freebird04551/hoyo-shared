@@ -78,13 +78,13 @@ internal static class ProcessingTests
         using var fixture = new Source(settings, small, Manifest);
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, fixture))
-            Test("Cancellation during final reconstruction validation keeps the destination unmodified", () => Cancelled(() => engine.Resources.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []).GetAwaiter().GetResult())
+            Test("Cancellation during final reconstruction validation keeps the destination unmodified", () => Cancelled(() => engine.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []).GetAwaiter().GetResult())
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { IdleCheck = () => { } })
+        using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { Context = { IdleCheck = () => { } } })
             Test("Completion state is not published before cancellable pool maintenance has finished", () => Cancelled(() => engine.Update().GetAwaiter().GetResult()) && !messages.Any(x => x.Contains("已就绪")));
-        using (var engine = new Engine(settings, messages.Add, source: fixture) { IdleCheck = () => { } })
+        using (var engine = new Engine(settings, messages.Add, source: fixture) { Context = { IdleCheck = () => { } } })
         {
             string oldState = Path.Combine(settings.DataDir, "state.json");
             File.WriteAllText(oldState, "untouched");

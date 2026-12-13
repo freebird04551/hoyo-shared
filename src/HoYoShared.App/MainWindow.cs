@@ -20,15 +20,16 @@ public sealed partial class MainWindow : Window
     GameDefinition game;
     PageLog History => logs[game.Id];
     ClientField[] clients = [];
-    bool busy, closeRequested, automaticSoftwareCheckStarted;
+    bool Busy => cancellation != null;
+    bool closeRequested, automaticSoftwareCheckStarted;
     bool heightFitQueued;
     readonly string? explicitRoot;
     Workspace? config;
     CancellationTokenSource? cancellation;
     CancellationTokenSource? softwareCancellation;
     internal Func<Workspace, ManagerAction, Action<string>, CancellationToken, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
-    internal Func<string?, string, CancellationToken, DiscoveryResult> DirectoryFinder { get; init; } = (root, game, token) => Discovery.Find(root, game, token);
-    internal Func<string, string, ClientPath[], CancellationToken, Workspace> SettingsSaver { get; init; } = (gameId, root, clients, token) => Discovery.Use(gameId, root, clients, token);
+    internal Func<string?, string?, CancellationToken, DiscoveryResult> DirectoryFinder { get; init; } = Discovery.Find;
+    internal Func<string, string, ClientPath[], CancellationToken, Workspace> SettingsSaver { get; init; } = Discovery.Use;
     internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
     internal Action<Window, string> ShowError { get; init; } = (window, message) =>
         MessageBox.Show(window, message, "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -42,7 +43,7 @@ public sealed partial class MainWindow : Window
         game = GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id);
         InitializeComponent();
         WindowAppearance.Initialize(this);
-        fields.ItemsSource = clients = game.Clients.Select(client => new ClientField(client, "")).ToArray();
+        ApplyPage(DirectoryPage.Empty(game));
         softwareUpdate.ToolTip = "当前版本 " + SoftwareUpdates.CurrentVersion;
         games.ItemsSource = GameCatalog.All.Select(item => new GameTab(item,
             new BitmapImage(new Uri($"pack://application:,,,/HoYoShared;component/GameIcons/{item.Id}.png")))).ToArray();
@@ -61,7 +62,7 @@ public sealed partial class MainWindow : Window
         };
         Loaded += async (_, _) =>
         {
-            await Handle(() => Detect());
+            await Handle(() => Detect(useLibrary: gameId == null && configuredGame == null));
             await CheckSoftwareUpdates(true);
         };
         Closing += (_, e) =>
@@ -100,17 +101,17 @@ public sealed partial class MainWindow : Window
         string directory = dialog.FolderName;
         editor.SetCurrentValue(TextBox.TextProperty, directory);
         if (work.Text.Length == 0 && editor != work)
-            await RunTask("正在选择资源目录…", (_, token) => Task.FromResult(WorkspaceLayout.SuggestRoot(game.Id, directory, token)),
+            await RunTask("正在选择资源目录…", (_, token) => Task.Run(() => WorkspaceLayout.SuggestRoot(game.Id, directory, token), token),
                 suggested => work.Text = suggested);
     });
 
-    async Task Detect(bool suggestNewClients = false, GameDefinition? selectedGame = null)
+    async Task Detect(bool suggestNewClients = false, GameDefinition? selectedGame = null, bool useLibrary = false)
     {
         var target = selectedGame ?? game;
         try
         {
-            await RunTask("正在查找游戏…", (_, token) => Task.FromResult(DirectoryPage.Load(target,
-                DirectoryFinder(explicitRoot, target.Id, token), suggestNewClients)), page =>
+            await RunTask("正在查找游戏…", (_, token) => Task.Run(() => DirectoryPage.Load(
+                DirectoryFinder(explicitRoot, useLibrary ? null : target.Id, token), suggestNewClients), token), page =>
             {
                 ApplyPage(page);
                 locations.IsExpanded = true;
@@ -129,7 +130,7 @@ public sealed partial class MainWindow : Window
     {
         string gameId = game.Id, root = work.Text;
         var paths = clients.Select(x => new ClientPath(x.Id, x.Directory)).ToArray();
-        return RunTask("正在保存…", (_, token) => Task.FromResult(DirectoryPage.Saved(SettingsSaver(gameId, root, paths, token))), page =>
+        return RunTask("正在保存…", (_, token) => Task.Run(() => DirectoryPage.Saved(SettingsSaver(gameId, root, paths, token)), token), page =>
         {
             ApplyPage(page);
             StatusText.Text = "已保存";
@@ -142,6 +143,7 @@ public sealed partial class MainWindow : Window
         if (page.Game.Id != game.Id)
         {
             game = page.Game;
+            games.SelectedValue = game;
             logs.TryAdd(game.Id, new());
             RenderLog();
             scroll.ScrollToTop();
@@ -191,7 +193,7 @@ public sealed partial class MainWindow : Window
         using var operation = new CancellationTokenSource();
         softwareCancellation = operation;
         softwareUpdate.IsEnabled = false;
-        if (!automatic && !busy) StatusText.Text = "正在检查软件更新…";
+        if (!automatic && !Busy) StatusText.Text = "正在检查软件更新…";
         try
         {
             var latest = await SoftwareUpdateChecker(operation.Token);
@@ -202,34 +204,34 @@ public sealed partial class MainWindow : Window
                 ? $"发现新版 {latest}（当前 {SoftwareUpdates.CurrentVersion}），请前往 GitHub 下载替换。"
                 : $"当前版本 {SoftwareUpdates.CurrentVersion}，暂无软件更新。";
             softwareUpdate.ToolTip = message;
-            if (!busy && (!automatic || available)) StatusText.Text = message;
+            if (!Busy && (!automatic || available)) StatusText.Text = message;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception error)
         {
             softwareUpdate.ToolTip = "软件更新检查失败：" + UserMessages.Error(error);
-            if (!automatic && !busy && !closeRequested) StatusText.Text = "软件更新检查失败";
+            if (!automatic && !Busy && !closeRequested) StatusText.Text = "软件更新检查失败";
         }
         finally
         {
             softwareCancellation = null;
-            if (!closeRequested) softwareUpdate.IsEnabled = !busy;
+            if (!closeRequested) softwareUpdate.IsEnabled = !Busy;
         }
     }
     async Task RunTask<T>(string initial, Func<Action<string>, CancellationToken, Task<T>> execute, Action<T> complete,
         string cancelledMessage = "已取消。", bool pageSwitch = false)
     {
-        if (busy) return;
+        if (Busy) return;
         var operation = cancellation = new CancellationTokenSource();
         SetValue(PageLoadingKey, pageSwitch);
-        SetBusy(true);
+        RefreshControls();
         StatusText.Text = initial;
         try
         {
             T result;
             using (var progress = new UiProgressSession(Dispatcher, initial, value => StatusText.Text = value,
                 () => ReferenceEquals(cancellation, operation) && !operation.IsCancellationRequested))
-                result = await Task.Run(() => execute(progress.Report, operation.Token), operation.Token);
+                result = await execute(progress.Report, operation.Token);
             complete(result);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { StatusText.Text = "已取消"; Append(cancelledMessage); }
@@ -238,7 +240,7 @@ public sealed partial class MainWindow : Window
         {
             cancellation = null;
             operation.Dispose();
-            SetBusy(false);
+            RefreshControls();
             SetValue(PageLoadingKey, false);
             if (heightFitQueued) FitHeightToContent();
             if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
@@ -261,39 +263,37 @@ public sealed partial class MainWindow : Window
         string message = UserMessages.Error(e);
         StatusText.Text = "操作失败";
         Append(message);
-        ShowError(this, UserMessages.WithLog(message, e, config?.DataDir));
+        ShowError(this, UserMessages.WithLog(message, e, config));
     }
     internal async Task Operate(ManagerAction action)
     {
-        if (busy)
+        if (Busy)
             return;
         if (config == null)
         {
             await Use();
             if (config == null || closeRequested) return;
         }
-        var selected = config ?? throw new IOException("请先设置游戏与资源目录。");
+        var selected = config;
         if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || clients.Any(field => field.Changed(selected)))
             throw new IOException("目录已更改，请先点击“保存目录”。");
         string task = ResultSummary.Title(action);
         Append(selected.Game.Name + " · " + task + "…");
-        await RunTask(task + "…", (report, token) => OperationExecutor(selected, action, report, token), result =>
+        await RunTask(task + "…", (report, token) => Task.Run(() => OperationExecutor(selected, action, report, token), token), result =>
         {
             StatusText.Text = task + "完成";
             foreach (string line in ResultSummary.Format(selected, result)) Append(line);
         }, "已取消，可稍后重试。");
     }
-    void SetBusy(bool busy)
+    void RefreshControls()
     {
-        this.busy = busy;
-        setup.IsEnabled = releasePage.IsEnabled = !busy;
+        setup.IsEnabled = releasePage.IsEnabled = !Busy;
         foreach (var button in actions.Children.OfType<Button>())
-            button.IsEnabled = !busy;
-        softwareUpdate.IsEnabled = !busy && softwareCancellation == null;
-        cancel.IsEnabled = cancellation != null;
+            button.IsEnabled = button == cancel ? Busy : !Busy;
+        softwareUpdate.IsEnabled = !Busy && softwareCancellation == null;
         update.Content = "检查并更新" + (config?.ScopeName ?? "已选区服");
         foreach (var item in games.Items)
             if (games.ItemContainerGenerator.ContainerFromItem(item) is TabItem tab)
-                tab.IsEnabled = !busy || tab.IsSelected;
+                tab.IsEnabled = !Busy || tab.IsSelected;
     }
 }
