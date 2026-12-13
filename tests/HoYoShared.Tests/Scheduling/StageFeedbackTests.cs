@@ -61,6 +61,8 @@ internal static class StageFeedbackTests
         foreach (string stage in new[] { "空间估算", "查找本地资源·官服", "整理共享资源" })
         {
             var cancelled = Setup("Cancel-" + stage.Replace('·', '-'));
+            if (stage == "查找本地资源·官服")
+                File.Delete(Paths.Safe(cancelled.ClientDirectory("global"), manifests["global"].Entries[0].Name));
             var captured = new List<string>();
             using var cancellation = new CancellationTokenSource();
             bool stopped = false;
@@ -78,6 +80,10 @@ internal static class StageFeedbackTests
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
             using var resumed = new Engine(cancelled, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } };
             var result = resumed.Update().GetAwaiter().GetResult();
+            if (stage == "查找本地资源·官服")
+                Test("Only the first staging index is needed to rebuild the final client",
+                    () => captured.Any(line => line.StartsWith("整理更新索引·官服 100.0%"))
+                        && !captured.Any(line => line.StartsWith("整理更新索引·国际服")));
             Test(stage + " cancellation can resume through a complete update", () => !File.Exists(cancelled.Layout.TransactionFile)
                 && result.Version == "2.0.0" && cancelled.Clients.All(x => Paths.Version(x.Directory) == result.Version));
         }

@@ -158,6 +158,10 @@ internal static class JournalAndResourceIndexTests
         hashed = 0;
         Test("Covered unchanged files skip content verification on the next invocation", (await Scan()).All(ok => ok) && hashed == 0);
         Test("An unchanged journal checkpoint does not rewrite its metadata database", Native.Stat(Path.Combine(scanData, "resources.db")).Fingerprint == snapshotFingerprint);
+        journal.Point = journal.Point with { Next = 15 };
+        journal.Changes = [new("unrelated", "elsewhere", "x", 1)];
+        Test("An unrelated change advances only the scan cursor without hashing",
+            (await Scan()).All(ok => ok) && hashed == 0 && resource.Snapshot<JournalPoint>(scanRoot + "|cursor")!.Next == 15);
         string changed = Paths.Safe(scanRoot, "sub/b");
         DateTime stamp = File.GetLastWriteTimeUtc(changed);
         string changedId = Native.Stat(changed).Id;

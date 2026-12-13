@@ -22,21 +22,26 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
                     for (int at = start; at < Math.Min(entries.Count, start + BatchSize); at++)
                     {
                         cancellation.Token.ThrowIfCancellationRequested();
-                        var entry = entries[at]; Paths.RelativeParts(entry.Name);
+                        var entry = entries[at];
                         progress.Begin(entry);
                         if (skipped.Contains(entry.Name)) { results[at] = true; progress.Complete(entry); continue; }
                         string path = Paths.Safe(root, entry.Name);
                         opened.Add((at, entry, path, hashes.OpenForVerification(path, entry, cancellation.Token)));
                         if (stopOnMismatch && opened[^1].File is not { SizeMatches: true }) return results;
                     }
-                    if (!full) hashes.PrepareKeys(opened.Select(x => x.File?.Key).OfType<string>());
+                    if (opened.Count == 0) continue;
+                    bool fresh = full || incremental?.RequireFresh == true;
+                    if (!fresh) hashes.PrepareKeys(opened.Select(x => x.File?.Key).OfType<string>());
                     var tasks = opened.Select(async item =>
                     {
                         try
                         {
-                            bool ok = item.File != null && await io.Run(item.Path,
-                                () => Task.Run(() => item.File.Check(full || incremental?.RequireFresh == true), cancellation.Token), cancellation.Token, item.Entry.Size);
-                            results[item.Index] = ok; if (ok) lock (results) incremental?.Verified(item.Entry, item.File!.Identity); progress.Complete(item.Entry);
+                            bool? cached = fresh ? null : item.File?.KnownMatch();
+                            bool ok = cached ?? (item.File != null && await io.Run(item.Path,
+                                () => Task.Run(() => item.File.Check(fresh), cancellation.Token), cancellation.Token, item.Entry.Size));
+                            results[item.Index] = ok;
+                            if (ok) lock (results) incremental?.Verified(item.Entry, item.File!.Identity);
+                            progress.Complete(item.Entry);
                         }
                         catch { cancellation.Cancel(); throw; }
                     }).ToArray();

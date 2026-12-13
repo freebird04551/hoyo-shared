@@ -30,7 +30,7 @@ public static class Paths
         path = Path.GetFullPath(path);
         if (!string.Equals(path, Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase))
             path = path.TrimEnd('\\');
-        if (Directory.Exists(path) || File.Exists(path))
+        if (Path.Exists(path))
             return Native.FinalPath(path);
         string? parent = Path.GetDirectoryName(path);
         return parent is null ? path : Path.Combine(Canonical(parent), Path.GetFileName(path));
@@ -53,7 +53,7 @@ public static class Paths
         foreach (string bit in bits)
         {
             current = Path.Combine(current, bit);
-            if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            if (Native.IsReparsePoint(current))
                 throw new IOException("资源目录含目录链接：" + relative);
         }
         return dest;

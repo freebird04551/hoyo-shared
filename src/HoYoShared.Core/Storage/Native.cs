@@ -57,6 +57,16 @@ public static partial class Native
         using var handle = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
         if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法切换游戏目录，请检查权限和文件占用：" + path);
     }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFileAttributesW(string path);
+    internal static bool IsReparsePoint(string path)
+    {
+        uint attributes = GetFileAttributesW(path);
+        if (attributes != uint.MaxValue) return (attributes & (uint)FileAttributes.ReparsePoint) != 0;
+        if (Marshal.GetLastWin32Error() is 2 or 3) return false;
+        // Let the runtime handle extended paths or surface an access error.
+        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    }
     public static string FinalPath(string p)
     {
         using var h = Open(p);

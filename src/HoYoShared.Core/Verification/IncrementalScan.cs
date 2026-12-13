@@ -9,7 +9,7 @@ internal sealed record ScanSnapshot(int Schema, string RootId, Dictionary<string
 internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJournal journal)
 {
     public bool RequireFresh { get; private set; }
-    JournalPoint? point;
+    JournalPoint? point, unchangedCursor;
     readonly Dictionary<string, ScanFile> files = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Prepare(IReadOnlyList<Entry> entries, bool full, CancellationToken token)
     {
@@ -30,34 +30,34 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             var changes = journal.Read(root, cursor, point, token);
             if (changes == null)
                 return skipped;
-            var dirty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var byId = previous.Files.GroupBy(x => x.Value.Id).ToDictionary(g => g.Key, g => g.Select(x => x.Key).ToArray());
-            var expected = entries.Select(x => RelativeName(x.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var expectedDirectories = entries.SelectMany(x => Parents(RelativeName(x.Name))).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            void Subtree(string prefix)
-            { foreach (string name in expected) if (prefix.Length == 0 || name.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase)) dirty.Add(name); }
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var change in changes)
             {
                 token.ThrowIfCancellationRequested();
-                if (byId.TryGetValue(change.Id, out var affected))
-                    dirty.UnionWith(affected);
+                ids.Add(change.Id);
                 if (previous.Directories.TryGetValue(change.Id, out string? directory))
-                { if (directory == null) return skipped; Subtree(directory); }
-                if (previous.Directories.TryGetValue(change.Parent, out string? parent) && parent != null)
                 {
-                    string path = parent.Length == 0 ? change.Name : parent + "/" + change.Name;
-                    if (expected.Contains(path))
-                        dirty.Add(path);
-                    if (expectedDirectories.Contains(path))
-                        Subtree(path);
+                    if (string.IsNullOrEmpty(directory)) return skipped; // root or its ancestors
+                    paths.Add(directory);
                 }
+                if (previous.Directories.TryGetValue(change.Parent, out string? parent) && parent != null)
+                    paths.Add(parent.Length == 0 ? change.Name : parent + "/" + change.Name);
             }
             foreach (var entry in entries)
             {
+                token.ThrowIfCancellationRequested();
                 string name = RelativeName(entry.Name);
-                if (!dirty.Contains(name) && previous.Files.TryGetValue(name, out var known) && known.Digest == entry.Md5 && known.Size == entry.Size)
-                { files[name] = known; skipped.Add(entry.Name); }
+                if (!previous.Files.TryGetValue(name, out var known) || known.Digest != entry.Md5 || known.Size != entry.Size
+                    || ids.Contains(known.Id) || paths.Count != 0 && (paths.Contains(name) || Parents(name).Any(paths.Contains)))
+                    continue;
+                files[name] = known;
+                skipped.Add(entry.Name);
             }
+            // The workspace lease excludes other writers. Only advance the starting
+            // cursor when the complete, validated body still describes every file.
+            if (files.Count == entries.Count && files.Count == previous.Files.Count)
+                unchangedCursor = cursor;
         }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { point = null; skipped.Clear(); files.Clear(); }
         return skipped;
@@ -71,6 +71,11 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
         {
             if (point == null)
             { index.ForgetSnapshots([root + "|files", root + "|cursor"]); return; }
+            if (unchangedCursor != null)
+            {
+                if (point != unchangedCursor) index.Snapshot(root + "|cursor", point);
+                return;
+            }
             var directories = new Dictionary<string, string?>();
             foreach (string relative in entries.SelectMany(x => Parents(RelativeName(x.Name))).Append("").Distinct(StringComparer.OrdinalIgnoreCase))
             {

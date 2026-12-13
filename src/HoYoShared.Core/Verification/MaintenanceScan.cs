@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using System.Security.Cryptography;
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace HoYoShared.Core;
@@ -25,8 +23,8 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
             point = journal.Capture(settings.Root);
             if (point == null)
                 return false;
-            signature = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                new { settings.GameId, settings.Clients, settings.SharedDir, settings.CacheDir, Manifests = manifests.OrderBy(x => x.Key).ToArray() })));
+            signature = CatalogSignatures.Digest(
+                new { settings.GameId, settings.Clients, settings.SharedDir, settings.CacheDir, Manifests = manifests.OrderBy(x => x.Key).ToArray() });
             var previous = index.Snapshot<MaintenanceSnapshot>(Key);
             if (previous is not { Schema: 1, Roots: not null, Directories: not null, Ancestors: not null, Files: not null, Point: not null }
                 || previous.Signature != signature || previous.Roots.Count != roots.Length

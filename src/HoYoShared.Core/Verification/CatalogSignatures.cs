@@ -51,6 +51,13 @@ internal sealed record CatalogSignatures(string Catalog, string[] Files)
         catalogHash.GetHashAndReset(digest);
         return new(Convert.ToHexStringLower(digest), signatures);
     }
+    internal static string Digest<T>(T value)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var stream = new HashStream(hash);
+        JsonSerializer.Serialize(stream, value);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
     sealed class HashStream(IncrementalHash hash) : Stream
     {
         public override void Write(ReadOnlySpan<byte> buffer) => hash.AppendData(buffer);
