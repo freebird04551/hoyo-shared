@@ -25,7 +25,7 @@ public sealed class Engine : IDisposable
     internal Action<long> SpaceEstimate { get => context.SpaceEstimate; init => context.SpaceEstimate = value; }
     public Task<UpdateResult> Update() => transactions.Run(UpdateCore);
     internal void Recover() => transactions.Recover();
-    public CheckResult Check(bool full = false) => maintenance.Check(full);
+    public Task<CheckResult> CheckAsync(bool full = false) => maintenance.CheckAsync(full);
     public UsageResult Usage() => maintenance.Usage();
     public ClearCacheResult ClearCache() => new(maintenance.ClearCache());
     public void Dispose() { transactions.Dispose(); Resources.Dispose(); context.Official.Dispose(); }

@@ -76,11 +76,12 @@ internal static class StageFeedbackTests
             string expectedVersion = stage == "整理共享资源" ? "2.0.0" : "1.0.0";
             Test(stage + " cancellation cannot report false completion or damage runtime data", () => stopped
                 && !captured.Any(message => message.StartsWith(stage + " 100.0%"))
-                && !File.Exists(cancelled.Layout.StateFile)
+                && !captured.Any(message => message.Contains("已就绪"))
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
-            using (var engine = new Engine(cancelled, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
+            using var resumed = new Engine(cancelled, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } };
+            var result = resumed.Update().GetAwaiter().GetResult();
             Test(stage + " cancellation can resume through a complete update", () => !File.Exists(cancelled.Layout.TransactionFile)
-                && Json.Read<System.Text.Json.JsonElement>(cancelled.Layout.StateFile).GetProperty("ready").GetBoolean());
+                && result.Version == "2.0.0" && cancelled.Clients.All(x => Paths.Version(x.Directory) == result.Version));
         }
 
         string indexRoot = Path.Combine(root, "Index");

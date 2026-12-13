@@ -230,8 +230,7 @@ try
     Test("Shared operation entry returns local check results", () =>
     {
         var result = ManagerActions.ExecuteAsync(setup, ManagerAction.Check, _ => { }).GetAwaiter().GetResult();
-        var json = System.Text.Json.JsonSerializer.SerializeToElement(result, Json.Options);
-        Assert(json.GetProperty("clients").GetArrayLength() == 2 && json.GetProperty("clients")[0].GetProperty("failed_files").GetArrayLength() == 0);
+        Assert(result is CheckResult { Clients.Count: 2 } check && check.Clients[0].FailedFiles.Count == 0);
     });
     Test("Shared operation entry rejects unknown actions", () => Throws(() => ManagerActions.ExecuteAsync(setup, (ManagerAction)999, _ => { }).GetAwaiter().GetResult()));
 
@@ -244,7 +243,7 @@ try
     {
         Test("Missing files do not flood verification progress", () =>
         {
-            var result = System.Text.Json.JsonSerializer.SerializeToElement(checker.Check(), Json.Options);
+            var result = System.Text.Json.JsonSerializer.SerializeToElement(checker.CheckAsync().GetAwaiter().GetResult(), Json.Options);
             Assert(progressMessages.Count <= 3 && progressMessages[0].Contains("0/250") && progressMessages[^1].Contains("250/250") && result.GetProperty("clients")[0].GetProperty("failed_files").GetArrayLength() == 250);
         });
     }
@@ -316,7 +315,7 @@ try
         Test("Bili executable and login components are not shared", () => Assert(File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll")) && Native.Stat(sdkPath).Links == 1 && Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id != Native.Stat(Path.Combine(triple.ClientDirectory("bili"), "YuanShen.exe")).Id));
         Test("Local check includes Bili SDK files", () =>
         {
-            var checkedAll = System.Text.Json.JsonSerializer.SerializeToElement(updateThree.Check(), Json.Options).GetProperty("clients");
+            var checkedAll = System.Text.Json.JsonSerializer.SerializeToElement(updateThree.CheckAsync().GetAwaiter().GetResult(), Json.Options).GetProperty("clients");
             var biliCheck = checkedAll.EnumerateArray().Single(x => x.GetProperty("region").GetString() == "bili");
             Assert(checkedAll.GetArrayLength() == 3 && biliCheck.GetProperty("verified_files").GetInt32() == 4 && biliCheck.GetProperty("failed_files").GetArrayLength() == 0);
         });
@@ -324,7 +323,7 @@ try
         File.WriteAllText(sdkPath, "corrupted login DLL fixture");
         Test("SDK corruption is detected independently", () =>
         {
-            var checkedAll = System.Text.Json.JsonSerializer.SerializeToElement(updateThree.Check(), Json.Options).GetProperty("clients");
+            var checkedAll = System.Text.Json.JsonSerializer.SerializeToElement(updateThree.CheckAsync().GetAwaiter().GetResult(), Json.Options).GetProperty("clients");
             Assert(checkedAll.EnumerateArray().Single(x => x.GetProperty("region").GetString() == "bili").GetProperty("failed_files").GetArrayLength() == 1);
         });
         Test("Next update repairs SDK without modifying official login", () => { updateThree.Update().GetAwaiter().GetResult(); Assert(File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll"))); });

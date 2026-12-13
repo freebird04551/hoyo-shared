@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HoYoShared.Core;
 
 internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePreparation resources, SharedPool pool)
@@ -24,7 +22,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     public void Complete(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, string version, SharedSummary summary)
     {
         int shared = summary.Files;
-        long bytes = summary.Bytes, savedBytes = summary.SavedBytes;
+        long bytes = summary.Bytes;
         var maintenance = new MaintenanceScan(c, resources.Index, context.Journal, ct);
         if (!maintenance.CanSkip(metadata))
         {
@@ -35,11 +33,10 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             hashes.Save();
             maintenance.Save();
         }
-        Json.Write(layout.StateFile, new { game_id = c.GameId, ready = true, version, shared_files = shared, shared_bytes = bytes, saved_bytes = savedBytes, clients = c.ClientsInOrder.Select(x => new { region = x.Info.Id, version = metadata[x.Info.Id].Version, sdk_version = metadata[x.Info.Id].Sdk?.Version }), checked_at = DateTimeOffset.Now });
         string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
         context.Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");
     }
-    public CheckResult Check(bool full = false)
+    public async Task<CheckResult> CheckAsync(bool full = false)
     {
         using var guard = WorkspaceLease.Acquire(c);
         c.EnsureCurrent();
@@ -51,19 +48,19 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             var meta = Json.Read<Manifest>(layout.Manifest(client.Info.Id));
             if (meta == null)
             {
-                results.Add(new(client.Info.Id, Paths.Version(client.Directory), "请先运行检查更新，建立文件检查记录"));
+                results.Add(new(client.Info.Id, Paths.Version(client.Directory), null, null, []));
                 continue;
             }
             var files = meta.Files.ToList();
-            var checkedFiles = new VerificationScan(hashes, resources.Scheduler, verification, resources.Index).Run(client.Directory, files,
-                (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct).GetAwaiter().GetResult();
+            var checkedFiles = await new VerificationScan(hashes, resources.Scheduler, verification, resources.Index).Run(client.Directory, files,
+                (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct);
             int ok = checkedFiles.Count(value => value);
             List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();
             results.Add(new(client.Info.Id, Paths.Version(client.Directory),
                 ManifestVersion: meta.Version, VerifiedFiles: ok, FailedFiles: failed));
         }
         hashes.Save();
-        return new(results, File.Exists(layout.TransactionFile), Json.Read<JsonElement?>(layout.StateFile));
+        return new(results, File.Exists(layout.TransactionFile));
     }
     public UsageResult Usage()
     {

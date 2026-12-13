@@ -12,8 +12,8 @@ public static class ManagerActions
         return action switch
         {
             ManagerAction.Update => await engine.Update(),
-            ManagerAction.Check => engine.Check(),
-            ManagerAction.Verify => engine.Check(true),
+            ManagerAction.Check => await engine.CheckAsync(),
+            ManagerAction.Verify => await engine.CheckAsync(true),
             ManagerAction.Usage => engine.Usage(),
             ManagerAction.ClearCache => engine.ClearCache(),
             _ => throw new ArgumentOutOfRangeException(nameof(action), action, "未知操作")

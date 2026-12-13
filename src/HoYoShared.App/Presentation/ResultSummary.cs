@@ -23,11 +23,12 @@ internal static class ResultSummary
                 foreach (var client in check.Clients)
                 {
                     string name = settings.Game.Client(client.Region).Name;
-                    if (client.VerifiedFiles is not int verified || client.FailedFiles is not { } files)
+                    if (client.VerifiedFiles is not int verified)
                     {
                         yield return name + "：暂无检查记录，请先运行“检查并更新”。";
                         continue;
                     }
+                    var files = client.FailedFiles;
                     int errors = files.Count;
                     failed += errors;
                     yield return $"{name}：正常 {verified} 个文件" + (errors == 0 ? "。" : $"，异常 {errors} 个文件。");

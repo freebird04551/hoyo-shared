@@ -83,12 +83,16 @@ internal static class ProcessingTests
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { IdleCheck = () => { } })
-            Test("Completion state is not published before cancellable pool maintenance has finished", () => Cancelled(() => engine.Update().GetAwaiter().GetResult()) && !File.Exists(settings.Layout.StateFile));
+            Test("Completion state is not published before cancellable pool maintenance has finished", () => Cancelled(() => engine.Update().GetAwaiter().GetResult()) && !messages.Any(x => x.Contains("已就绪")));
         using (var engine = new Engine(settings, messages.Add, source: fixture) { IdleCheck = () => { } })
         {
-            engine.Update().GetAwaiter().GetResult();
-            Test("An update cancelled after commit can resume through sharing and cleanup", () => File.Exists(settings.Layout.StateFile) && !File.Exists(settings.Layout.TransactionFile)
+            string oldState = Path.Combine(settings.DataDir, "state.json");
+            File.WriteAllText(oldState, "untouched");
+            var result = engine.Update().GetAwaiter().GetResult();
+            Test("An update cancelled after commit can resume through sharing and cleanup", () => result.SharedFiles > 0 && !File.Exists(settings.Layout.TransactionFile)
                 && messages.Any(x => x.StartsWith("共享资源检查完成")) && messages.Any(x => x.StartsWith("保存已安装资源清单")));
+            engine.CheckAsync().GetAwaiter().GetResult();
+            Test("No reads or writes depend on a historical state file", () => File.ReadAllText(oldState) == "untouched");
             messages.Clear(); engine.Usage();
             Test("Disk usage scans have explicit start and completion feedback", () => messages[0].StartsWith("正在统计游戏") && messages[^1].StartsWith("占用统计完成"));
             messages.Clear(); engine.ClearCache();

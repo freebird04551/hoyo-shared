@@ -178,7 +178,7 @@ public static class Program
                         ManagerAction.Update => new UpdateResult("1", 2, 1073741824L, 0),
                         ManagerAction.Usage => new UsageResult(1, 1, 0, 0, 1073741824L),
                         ManagerAction.ClearCache => new ClearCacheResult(0),
-                        _ => new CheckResult([new("cn", "1", ManifestVersion: "1", VerifiedFiles: 12, FailedFiles: [])], false, null)
+                        _ => new CheckResult([new("cn", "1", ManifestVersion: "1", VerifiedFiles: 12, FailedFiles: [])], false)
                     };
                 }
             };
@@ -448,26 +448,28 @@ public static class Program
         Assert("Unexpected errors do not reveal stack traces or implementation details", !UserMessages.Error(new InvalidOperationException("System.Internal.DangerousMethod")).Contains("System.Internal"));
         var settings = Workspace.Create(Path.Combine(Path.GetTempPath(), "MessageFixture"), "genshin", [new("cn", Path.Combine(Path.GetTempPath(), "MessageFixture", "CN"))]);
         var checkedFiles = new CheckResult([new("cn", "1", ManifestVersion: "1", VerifiedFiles: 12,
-            FailedFiles: ["a.blk", "b.blk", "c.blk", "d.blk"])], true,
-            System.Text.Json.JsonSerializer.SerializeToElement(new { internal_detail = "not for the UI" }));
-        var noRecord = new CheckResult([new("cn", "", "internal")], false, null);
-        static string Output(OperationResult result) => System.Text.Json.JsonSerializer.Serialize(CommandLine.Output(result), Json.Options);
-        static string Expected(object value) => System.Text.Json.JsonSerializer.Serialize(value, Json.Options);
-        Assert("CLI update keeps its success-only response", Output(new UpdateResult("1", 2, 3, 4)) == Expected(new { success = true }));
-        Assert("CLI preserves absent verification fields and null state", Output(noRecord) == Expected(new
+            FailedFiles: ["a.blk", "b.blk", "c.blk", "d.blk"])], true);
+        var noRecord = new CheckResult([new("cn", "", null, null, [])], false);
+        static string Output(object result) => System.Text.Json.JsonSerializer.Serialize(result, Json.Options);
+        Assert("CLI returns update statistics", Output(new UpdateResult("1", 2, 3, 4)) == Output(new
         {
-            clients = new[] { new { region = "cn", version = "", status = "internal" } }, pending_transaction = false, state = (object?)null
+            version = "1", shared_files = 2, shared_bytes = 3, saved_bytes = 4
         }));
-        Assert("CLI preserves failure details and pending state", Output(checkedFiles) == Expected(new
+        Assert("Missing manifests have null counts and no historical state", Output(noRecord) == Output(new
+        {
+            clients = new[] { new { region = "cn", version = "", manifest_version = (string?)null, verified_files = (int?)null, failed_files = Array.Empty<string>() } },
+            pending_transaction = false
+        }));
+        Assert("CLI returns failures and pending transaction only", Output(checkedFiles) == Output(new
         {
             clients = new[] { new { region = "cn", version = "1", manifest_version = "1", verified_files = 12, failed_files = new[] { "a.blk", "b.blk", "c.blk", "d.blk" } } },
-            pending_transaction = true, state = new { internal_detail = "not for the UI" }
+            pending_transaction = true
         }));
-        Assert("CLI preserves disk accounting", Output(new UsageResult(2, 1, 4, 2, 1073741824)) == Expected(new
+        Assert("CLI preserves disk accounting", Output(new UsageResult(2, 1, 4, 2, 1073741824)) == Output(new
         {
             files = 2, unique_files = 1, logical_bytes = 4, unique_bytes = 2, allocated_bytes = 1073741824, allocated_gib = 1
         }));
-        Assert("CLI preserves cleanup bytes", Output(new ClearCacheResult(42)) == Expected(new { removed_bytes = 42 }));
+        Assert("CLI preserves cleanup bytes", Output(new ClearCacheResult(42)) == Output(new { removed_bytes = 42 }));
         string summary = string.Join('\n', ResultSummary.Format(settings, checkedFiles));
         Assert("File summaries report failures and repair guidance without raw JSON", summary.Contains("异常 4") && summary.Contains("修复异常文件") && !summary.Contains("verified_files") && !summary.Contains("internal_detail"));
         Assert("Pending updates remain visible in user summaries", summary.Contains("未完成的更新"));

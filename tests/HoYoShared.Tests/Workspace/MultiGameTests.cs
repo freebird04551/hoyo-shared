@@ -99,11 +99,10 @@ internal static class MultiGameTests
             using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
             using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
             var result = engine.Update().GetAwaiter().GetResult();
-            var state = Json.Read<JsonElement>(settings.Layout.StateFile);
             Test(game.Id + " returns the committed version and sharing statistics", () =>
                 result.Version == (cnManifest.Version == glManifest.Version ? cnManifest.Version : "mixed") &&
-                result.Version == state.GetProperty("version").GetString() && result.SharedFiles == state.GetProperty("shared_files").GetInt32() &&
-                result.SharedBytes == state.GetProperty("shared_bytes").GetInt64() && result.SavedBytes == state.GetProperty("saved_bytes").GetInt64());
+                result.SharedFiles == 1 && result.SharedBytes == resource.Length && result.SavedBytes == resource.Length &&
+                !File.Exists(Path.Combine(settings.DataDir, "state.json")));
             var cnp = settings.ClientsInOrder.Single(x => x.Info.Id == "cn");
             var glp = settings.ClientsInOrder.Single(x => x.Info.Id == "global");
             var shared = Native.Stat(Paths.Safe(cnp.Directory, cnManifest.Entries[0].Name));
@@ -114,8 +113,8 @@ internal static class MultiGameTests
             Test(game.Id + " downloads common data through the domestic provider", () => source.Requests.All(x => x.Contains("mihoyo.com")));
             if (game.HasAudioPackages)
                 Test(game.Id + " writes the declared audio marker for a new client", () => File.ReadAllText(Paths.Safe(glp.Directory, global.DataDirectory + "/" + game.AudioScanPath)).Trim() == "Chinese");
-            var checkedClients = JsonSerializer.SerializeToElement(engine.Check(), Json.Options).GetProperty("clients");
-            Test(game.Id + " verifies both installed client manifests", () => checkedClients.GetArrayLength() == 2 && checkedClients.EnumerateArray().All(x => x.GetProperty("failed_files").GetArrayLength() == 0));
+            var checkedClients = engine.CheckAsync().GetAwaiter().GetResult().Clients;
+            Test(game.Id + " verifies both installed client manifests", () => checkedClients.Count == 2 && checkedClients.All(x => x.VerifiedFiles > 0 && x.FailedFiles.Count == 0));
             Test(game.Id + " rejects foreign-game static paths", () => !game.CanShare(cnManifest.Entries[0] with { Name = (game.Id == "genshin" ? "StarRail_Data" : "YuanShen_Data") + "/StreamingAssets/common.unity3d" }));
             Test(game.Id + " maintains isolated transaction ownership", () => !File.Exists(settings.Layout.TransactionFile) && Json.Read<PoolMarker>(Path.Combine(settings.SharedDir, WorkspaceLayout.PoolMarker))?.GameId == game.Id);
             if (game.Id == "starrail")
