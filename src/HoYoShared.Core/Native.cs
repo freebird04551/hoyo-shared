@@ -94,6 +94,16 @@ public static partial class Native
         if (handle.IsInvalid) { int code = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(code, path); }
         return handle;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicInfo { public long Creation, Access, Write, Change; public uint Attributes; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, uint size);
+    internal static long ChangeTime(SafeFileHandle file)
+    {
+        if (!GetFileInformationByHandleEx(file, 0, out BasicInfo info, (uint)Marshal.SizeOf<BasicInfo>()))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return info.Change;
+    }
+    internal static long ChangeTime(string path) { using var file = Open(path); return ChangeTime(file); }
     internal static FileInfo Stat(SafeFileHandle handle)
     {
         if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());

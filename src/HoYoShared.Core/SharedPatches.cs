@@ -14,7 +14,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
     string Journal => Paths.Safe(Root, "journal.json");
     internal sealed record Reference(string Client, string Name);
     internal sealed record Range(long Offset, long Size);
-    internal sealed record Plan(Entry Previous, Entry Latest, Reference[] References, string Identity, string Fingerprint, string? SourceKey, uint Links, Chunk[] Changes, Range[] Ranges)
+    internal sealed record Plan(Entry Previous, Entry Latest, Reference[] References, string Identity, string Fingerprint, long ChangeTime, string? SourceKey, uint Links, Chunk[] Changes, Range[] Ranges)
     {
         public long UndoBytes => Ranges.Sum(range => range.Size);
     }
@@ -164,7 +164,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             using var verified = hashes.VerifyForPublish(path, old, cancellation: token);
             if (verified == null || verified.Identity != info.Id || Native.Stat(path).Fingerprint != info.Fingerprint)
                 continue;
-            plans.Add(new(old, latest, files.Select(item => new Reference(item.Client, item.Entry.Name)).ToArray(), info.Id, info.Fingerprint,
+            plans.Add(new(old, latest, files.Select(item => new Reference(item.Client, item.Entry.Name)).ToArray(), info.Id, info.Fingerprint, Native.ChangeTime(path),
                 verified.Key?.StartsWith("usn:", StringComparison.Ordinal) == true ? verified.Key : null, info.Links, changes, ranges.ToArray()));
         }
         return plans;
@@ -198,7 +198,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             done += count;
         }
     }
-    public async Task Apply(IReadOnlyList<Plan> plans, string transaction, Hashes hashes,
+    public async Task Apply(IReadOnlyList<Plan> plans, string transaction, Hashes hashes, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer,
         Action beforeWrite, Action<string> boundary, StageProgress progress, CancellationToken token)
     {
@@ -216,74 +216,98 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             token.ThrowIfCancellationRequested();
             beforeWrite();
             string path = Pool(plan.Previous.Md5);
-            using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous | FileOptions.RandomAccess);
-            var info = Native.Stat(file.SafeFileHandle);
-            if (info.Fingerprint != plan.Fingerprint || info.Id != plan.Identity || info.Links != plan.Links
-                || plan.References.Any(reference => Native.TryStat(ClientPath(reference))?.Id != info.Id)
-                || Path.Exists(Pool(plan.Latest.Md5)))
-                throw new IOException("共享文件在准备局部更新后发生变化，请重新检查。");
-            progress.Bytes("校验局部更新来源 " + plan.Latest.Name, 0, plan.Previous.Size, true);
-            bool trusted = plan.SourceKey != null && tracker.Probe(file.SafeFileHandle, path).Key == plan.SourceKey;
-            string undoPath = Undo(transaction, state.Records.Count);
-            using (var backup = new FileStream(undoPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
+            bool fast = plan.UndoBytes <= PatchPayloads.MaximumBytes && Environment.ProcessorCount > 1;
+            FileStream? owned = new(path, FileMode.Open, FileAccess.ReadWrite, fast ? FileShare.Delete : FileShare.None, 1, FileOptions.Asynchronous | FileOptions.RandomAccess);
+            var file = owned;
+            try
             {
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                using var original = trusted ? null : IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-                byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockPipeline.PageSize);
-                long offset = 0;
-                int dirty = 0;
-                try
+                var info = Native.Stat(file.SafeFileHandle);
+                if (info.Fingerprint != plan.Fingerprint || info.Id != plan.Identity || info.Links != plan.Links
+                    || plan.References.Any(reference => Native.TryStat(ClientPath(reference))?.Id != info.Id)
+                    || Path.Exists(Pool(plan.Latest.Md5)))
+                    throw new IOException("共享文件在准备局部更新后发生变化，请重新检查。");
+                if (Native.ChangeTime(file.SafeFileHandle) != plan.ChangeTime)
                 {
-                    // When a full source check is necessary, capture undo during that
-                    // same pass instead of reading the dirty regions a second time.
-                    foreach (var range in trusted ? plan.Ranges : [new Range(0, plan.Previous.Size)])
-                    {
-                        long position = range.Offset, end = range.Offset + range.Size;
-                        while (position < end)
-                        {
-                            int wanted = (int)Math.Min(buffer.Length, end - position);
-                            int count = await RandomAccess.ReadAsync(file.SafeFileHandle, buffer.AsMemory(0, wanted), position, token);
-                            if (count == 0)
-                                throw new InvalidDataException("局部更新来源不完整。");
-                            original?.AppendData(buffer, 0, count);
-                            while (dirty < plan.Ranges.Length && plan.Ranges[dirty].Offset < position + count)
-                            {
-                                var changed = plan.Ranges[dirty];
-                                long from = Math.Max(position, changed.Offset), to = Math.Min(position + count, changed.Offset + changed.Size);
-                                var bytes = buffer.AsMemory((int)(from - position), (int)(to - from));
-                                await RandomAccess.WriteAsync(backup.SafeFileHandle, bytes, offset, token);
-                                hash.AppendData(bytes.Span);
-                                offset += bytes.Length;
-                                if (to == changed.Offset + changed.Size)
-                                    dirty++;
-                                else
-                                    break;
-                            }
-                            position += count;
-                            progress.Bytes(trusted ? "保存恢复数据 " + plan.Latest.Name : "校验并保存恢复数据 " + plan.Latest.Name,
-                                trusted ? offset : position, trusted ? plan.UndoBytes : plan.Previous.Size);
-                        }
-                    }
-                    if (original != null && Convert.ToHexStringLower(original.GetHashAndReset()) != plan.Previous.Md5)
-                    {
-                        file.Dispose();
-                        // Refresh a timestamp-only cache as well, so the next attempt
-                        // can choose normal repair instead of repeating this plan.
-                        hashes.Matches(path, plan.Previous, true, token);
-                        throw new IOException("共享文件原始内容不匹配，已停止局部更新。");
-                    }
-                    backup.Flush(true);
-                    string digest = Convert.ToHexStringLower(hash.GetHashAndReset());
-                    state.Records.Add(new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest));
+                    file.Dispose();
+                    hashes.Matches(path, plan.Previous, true, token);
+                    throw new IOException("共享文件在准备局部更新后发生变化，请重新检查。");
                 }
-                finally { ArrayPool<byte>.Shared.Return(buffer); }
-            }
-            Save(state);
-            boundary("patch-backed-up");
-            long written = 0;
-            foreach (var chunk in plan.Changes)
-            {
-                await transfer(plan.Latest, chunk, async (offset, bytes, ct) =>
+                using var payloads = fast ? await PatchPayloads.Read(plan, io, transfer, token) : null;
+                using var targetHash = fast ? IncrementalHash.CreateHash(HashAlgorithmName.MD5) : null;
+                string? targetDigest = null;
+                progress.Bytes("校验局部更新来源 " + plan.Latest.Name, 0, plan.Previous.Size, true);
+                bool trusted = plan.SourceKey != null && tracker.Probe(file.SafeFileHandle, path).Key == plan.SourceKey;
+                string undoPath = Undo(transaction, state.Records.Count);
+                using (var backup = new FileStream(undoPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
+                {
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    using var original = trusted ? null : IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(fast ? PatchPayloads.ScanBytes : BlockPipeline.PageSize);
+                    long offset = 0;
+                    int dirty = 0;
+                    try
+                    {
+                        // When a full source check is necessary, capture undo during that
+                        // same pass instead of reading the dirty regions a second time.
+                        foreach (var range in fast || !trusted ? [new Range(0, plan.Previous.Size)] : plan.Ranges)
+                        {
+                            long position = range.Offset, end = range.Offset + range.Size;
+                            while (position < end)
+                            {
+                                int wanted = (int)Math.Min(buffer.Length, end - position);
+                                int count = await RandomAccess.ReadAsync(file.SafeFileHandle, buffer.AsMemory(0, wanted), position, token);
+                                if (count == 0)
+                                    throw new InvalidDataException("局部更新来源不完整。");
+                                Task? oldHash = fast && original != null ? Task.Run(() => original.AppendData(buffer, 0, count)) : null;
+                                try
+                                {
+                                    if (oldHash == null)
+                                        original?.AppendData(buffer, 0, count);
+                                    payloads?.Append(targetHash!, buffer, count, position);
+                                    while (dirty < plan.Ranges.Length && plan.Ranges[dirty].Offset < position + count)
+                                    {
+                                        var changed = plan.Ranges[dirty];
+                                        long from = Math.Max(position, changed.Offset), to = Math.Min(position + count, changed.Offset + changed.Size);
+                                        var bytes = buffer.AsMemory((int)(from - position), (int)(to - from));
+                                        await RandomAccess.WriteAsync(backup.SafeFileHandle, bytes, offset, token);
+                                        hash.AppendData(bytes.Span);
+                                        offset += bytes.Length;
+                                        if (to == changed.Offset + changed.Size)
+                                            dirty++;
+                                        else
+                                            break;
+                                    }
+                                }
+                                finally { if (oldHash != null) await oldHash.ConfigureAwait(false); }
+                                position += count;
+                                progress.Bytes(trusted ? "保存恢复数据 " + plan.Latest.Name : "校验并保存恢复数据 " + plan.Latest.Name,
+                                    trusted ? offset : position, trusted ? plan.UndoBytes : plan.Previous.Size);
+                            }
+                        }
+                        if (original != null && Convert.ToHexStringLower(original.GetHashAndReset()) != plan.Previous.Md5)
+                        {
+                            file.Dispose();
+                            // Refresh a timestamp-only cache as well, so the next attempt
+                            // can choose normal repair instead of repeating this plan.
+                            hashes.Matches(path, plan.Previous, true, token);
+                            throw new IOException("共享文件原始内容不匹配，已停止局部更新。");
+                        }
+                        if (targetHash != null)
+                        {
+                            targetDigest = Convert.ToHexStringLower(targetHash.GetHashAndReset());
+                            if (targetDigest != plan.Latest.Md5)
+                                throw new InvalidDataException("局部更新文件校验失败。");
+                        }
+                        backup.Flush(true);
+                        string digest = Convert.ToHexStringLower(hash.GetHashAndReset());
+                        state.Records.Add(new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest));
+                    }
+                    finally { ArrayPool<byte>.Shared.Return(buffer); }
+                }
+                Save(state);
+                boundary("patch-backed-up");
+                long written = 0;
+                async Task Write(Chunk chunk, long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
                 {
                     ct.ThrowIfCancellationRequested();
                     beforeWrite();
@@ -294,19 +318,35 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                     written += bytes.Length;
                     progress.Bytes($"更新共享资源 {plan.Latest.Name}", written, plan.UndoBytes);
                     boundary("patch-written");
-                }, token);
+                }
+                if (payloads != null)
+                    await payloads.Write(Write, token);
+                else
+                    foreach (var chunk in plan.Changes)
+                        await transfer(plan.Latest, chunk, (offset, bytes, ct) => Write(chunk, offset, bytes, ct), token);
+                file.Flush(true);
+                boundary("patch-flushed");
+                progress.Report("校验更新结果：" + plan.Latest.Name, true);
+                Hashes.VerifiedFile? pin;
+                if (payloads != null)
+                {
+                    await payloads.Verify(file, (done, total) => progress.Bytes($"复核写入区域 {plan.Latest.Name}", done, total), token);
+                    pin = hashes.HoldPatched(file, path, plan.Latest, targetDigest!, token);
+                    owned = null;
+                }
+                else
+                {
+                    file.Dispose();
+                    pin = hashes.VerifyForPublish(path, plan.Latest, true, token);
+                }
+                if (pin == null)
+                    throw new InvalidDataException("局部更新文件校验失败。");
+                if (pin.Identity != plan.Identity)
+                { pin.Dispose(); throw new IOException("共享文件在校验期间被替换。"); }
+                verifiedFiles.Add(plan.Identity, pin);
+                boundary("patch-verified");
             }
-            file.Flush(true);
-            boundary("patch-flushed");
-            file.Dispose();
-            progress.Report("校验更新结果：" + plan.Latest.Name, true);
-            var pin = hashes.VerifyForPublish(path, plan.Latest, true, token);
-            if (pin == null)
-                throw new InvalidDataException("局部更新文件校验失败。");
-            if (pin.Identity != plan.Identity)
-            { pin.Dispose(); throw new IOException("共享文件在校验期间被替换。"); }
-            verifiedFiles.Add(plan.Identity, pin);
-            boundary("patch-verified");
+            finally { owned?.Dispose(); }
         }
     }
     public void Finish(string? transaction, bool committed, Action beforeWrite, Action<string>? boundary = null)

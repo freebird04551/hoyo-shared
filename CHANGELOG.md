@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1
+
+- Prefetch at most 32 MiB of changed payloads with bounded concurrency, then compute the complete original and proposed target MD5 digests during one source scan, alongside durable undo capture.
+- Read back every written byte after flushing; retain the original exclusive file object through publication so unchanged ranges and validated output cannot be rewritten between proof and commit.
+- Lend protected verification views without reopening the file, while keeping forced verification and independent borrowed-view lifetimes.
+- Check NTFS change time before payload capture, preserve the existing large-change path, and retain undo ordering, whole-image digest checks and interrupted-update recovery.
+
 ## 0.12.0
 
 - Patch eligible shared files in place when all managed references require the same target content, file size and chunk boundaries are unchanged, and undo plus target writes are smaller than reconstruction.

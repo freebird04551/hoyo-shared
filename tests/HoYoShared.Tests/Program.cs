@@ -32,6 +32,7 @@ var genshin = GameCatalog.Get("genshin");
 Directory.CreateDirectory(root);
 try
 {
+    count += PatchPayloadTests.Run(root);
     count += SharedPatchTests.Run(root);
     count += FlowOptimizationTests.Run(root);
     count += DeltaOptimizationTests.Run(root);

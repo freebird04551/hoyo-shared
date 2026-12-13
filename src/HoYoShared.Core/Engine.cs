@@ -728,7 +728,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             var patchWanted = patchPlans.SelectMany(plan => plan.Changes).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
             var patchProviders = Providers(metadata["cn"], patchWanted);
             var patchIndex = new Dictionary<(string, int), List<LocalChunk>>();
-            await patches.Apply(patchPlans, id, hashes, async (entry, chunk, write, token) =>
+            await patches.Apply(patchPlans, id, hashes, io, async (entry, chunk, write, token) =>
             {
                 var (provider, part) = patchProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
                 bool streaming = chunk.Size >= 4 * 1024 * 1024;
