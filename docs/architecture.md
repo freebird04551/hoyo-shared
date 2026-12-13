@@ -17,79 +17,22 @@
 
 ## 程序结构
 
-```text
-src/
-  HoYoShared.App/
-    MainWindow.cs             游戏选择、客户端目录、进度与任务取消
-    Theme.xaml                深色界面的配色与控件模板
-    WindowAppearance.cs       匹配界面颜色的原生窗口标题栏
-    SoftwareUpdates.cs        单次查询 GitHub 正式版本，不下载或安装
-    ProgressBuffer.cs         只保留最新进度，限制状态文字长度
-    UiProgressSession.cs      定时刷新状态、等待时长及操作结束隔离
-    AppOptions.cs             命令行参数校验
-    CommandLine.cs            JSON 输出和操作调用
-  HoYoShared.Core/
-    Games/
-      GameCatalog.cs          已知游戏、渠道、官方 ID 与安装规则
-      GameDefinition.cs       路径归一化、静态资源规则、语音记录
-      ResourceSelection.cs    基础包、删除分类与资源黑名单
-    Library.cs                游戏库索引、失效记录清理、工作区归属
-    Discovery.cs              官方安装记录、注册表和有限目录识别
-    WorkspaceLayout.cs        统一的状态、缓存、暂存和回滚路径
-    WorkspaceLease.cs         跨工作区的客户端与资源路径互斥
-    Official.cs               官方接口、Sophon 清单和下载
-    SophonCategories.cs       按官方分类选择资源与语音
-    SdkPackageCache.cs        渠道 SDK 验证、隔离缓存与解压
-    CacheMaintenance.cs       保留当前引用、回收已确认过期的缓存
-    Engine.cs                 操作入口、依赖组装与更新流程编排
-    WorkspaceContext.cs       操作输入、进度和写入前保护
-    UpdatePlan.cs             不可变的逐客户端计划、文件动作与空间需求
-    PreparationSources.cs     来源规则与实时验证，不隐式修改规划结果
-    ClientPreparation.cs      观察文件并生成计划、执行客户端暂存
-    ResourcePreparation.cs    资源重建、下载、读取计划与缓存生命周期
-    SharedPool.cs             对象池归属、发布、共享与回收
-    UpdateTransaction.cs      写入生命周期、补丁与目录提交的统一协调
-    WorkspaceMaintenance.cs   本地检查、占用统计、缓存清理及维护收尾
-    WorkspaceState.cs         保持磁盘格式不变的事务与归属记录
-    ChunkRequests.cs          合并正在读取的相同资源块与独立取消
-    ChunkCache.cs             复用已有原始／官方压缩块缓存与校验
-    RebuildStore.cs           有归属的部分文件、块级续做与可靠检查点
-    SharedPatches.cs          共享文件原地更新、覆盖区域备份和事务恢复
-    PatchPayloads.cs          有界变化块、完整目标摘要与写入区域复核
-    PatchPrefetch.cs          下一文件预取、配额回退和取消后等待清理
-    PatchJournal.cs           与事务头绑定的追加记录、校验链与断尾处理
-    BlockReuse.cs             有界块内存、已落盘范围及跨文件复用
-    IoBudget.cs               内存预算、独立网络／解码／物理盘队列
-    MemoryPolicy.cs           可用内存、文件并发和缓存配额
-    ConcurrencyFeedback.cs    总体吞吐量、慢请求及并发探测回退
-    MaintenanceScan.cs        收尾扫描的日志覆盖与目录身份检查点
-    NativeStorage.cs          磁盘特征、稀疏暂存及已分配范围
-    DownloadStream.cs         下载限额、读超时、校验及缓冲隔离
-    StreamingOfficial.cs      小块缓冲、大块流式解压
-    HashIndex.cs              SQLite 变化行提交及有界热索引
-    UsnTracker.cs             实际文件 USN 与卷日志身份核对
-    ChangeJournal.cs          有界读取 NTFS 变更日志及格式校验
-    IncrementalScan.cs        原子扫描快照、日志覆盖及失效回退
-    ResourceIndex.cs          按需查询的持久块目录及扫描快照
-    BlockPipeline.cs          来源流调度及共享范围读取
-    BlockFlow.cs              有界读取／解码校验／目标写入流水线
-    CatalogSignatures.cs      流式逐文件签名与目录组合签名
-    BlockBatch.cs             参数化块记录批量插入
-    DirectReader.cs           大文件缓冲／非缓冲读取比较与回退
-    TaskReadPlan.cs           跨目标文件的来源顺序及相邻窗口
-    LocalReadPlan.cs          相邻本地资源块的有界读取计划
-    LocalChunkReader.cs       有上限的来源文件句柄复用与偏移读取
-    StageProgress.cs          多阶段节流反馈、资源准备比例与文件／下载进度
-    ProgressText.cs           节流之前跳过进度文字格式化
-    Settings.cs               资源目录配置、创建与验证
-    Json.cs                   原子 JSON 写入及可重建缓存读取
-    Paths.cs                  路径与目录遍历保护
-    Hashes.cs                 内容验证、保护句柄与校验记录
-    Native.cs                 NTFS 文件身份、硬链接与文件操作
-tests/
-  HoYoShared.Tests/           离线资源、真实硬链接和事务测试
-  HoYoShared.UiTests/         窗口、参数、进度、取消与关闭测试
-```
+桌面窗口和命令行共用 `ManagerActions` 和 `Engine`。App 的 Presentation 负责进度、摘要、用户提示和窗口表现，CommandLine 负责参数与 JSON 输出。软件版本检查独立于游戏维护任务。
+
+Core 按职责分目录，保持同一命名空间。修改功能时从以下入口查找。
+
+| 模块 | 职责和边界 |
+| --- | --- |
+| Games、Workspace | 游戏和区服规则、目录识别、配置、路径归属与互斥，按工作区执行检查和清理 |
+| Network | 获取官方清单和渠道组件，限制下载并校验内容 |
+| Update | 根据当前文件生成不可变计划，准备客户端并协调事务的提交和恢复 |
+| Patching | 评估局部更新条件，保存覆盖区域，执行补丁和回滚 |
+| Resources | 查找本地来源，复用块，重建文件并管理共享对象池 |
+| Verification | 校验文件，维护校验索引、资源索引与增量扫描快照 |
+| Storage | 保护文件路径、读写 JSON、调用 NTFS 文件与日志接口 |
+| Scheduling | 控制内存、并发和进度报告频率 |
+
+核心测试按上述业务职责分组，UI 测试覆盖窗口交互、命令行参数和任务生命周期。运行方式见 [开发与构建](development.md)。
 
 目前适配器是随程序发布的数据和代码，不加载远程插件。新增游戏需要声明官方渠道、可执行文件、数据目录、共享规则及本地资源选择记录；采用不同下载协议时，需要新增下载实现并完成验证。
 
