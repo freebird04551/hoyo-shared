@@ -9,8 +9,8 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
         var results = new bool[entries.Count];
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var incremental = resources == null ? null : new IncrementalScan(root, resources, journal ?? new ChangeJournal());
-        var skipped = incremental?.Prepare(entries, full, cancellation.Token) ?? [];
-        if (OperationMetrics.Active.Value is { } metrics) metrics.Skipped += skipped.Count;
+        int skipped = incremental?.Prepare(entries, results, full, cancellation.Token) ?? 0;
+        if (OperationMetrics.Active.Value is { } metrics) metrics.Skipped += skipped;
         progress.Start(label, entries);
         try
         {
@@ -24,7 +24,7 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
                         cancellation.Token.ThrowIfCancellationRequested();
                         var entry = entries[at];
                         progress.Begin(entry);
-                        if (skipped.Contains(entry.Name)) { results[at] = true; progress.Complete(entry); continue; }
+                        if (results[at]) { progress.Complete(entry); continue; }
                         string path = Paths.Safe(root, entry.Name);
                         opened.Add((at, entry, path, hashes.OpenForVerification(path, entry, cancellation.Token)));
                         if (stopOnMismatch && opened[^1].File is not { SizeMatches: true }) return results;

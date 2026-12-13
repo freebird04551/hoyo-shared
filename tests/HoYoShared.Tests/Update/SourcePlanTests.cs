@@ -3,6 +3,9 @@ using HoYoShared.Core;
 
 internal static class SourcePlanTests
 {
+    static Entry[] RebuildTargets(this UpdatePlan plan) => plan.Clients.SelectMany(client => client.Files)
+        .Where(file => file.Preparation != FilePreparation.Reuse).Select(file => file.Entry).ToArray();
+
     public static int Run(string temporaryRoot)
     {
         int passed = 0;
@@ -37,6 +40,11 @@ internal static class SourcePlanTests
             && sources.Catalog.Sdk("bili", login.Name) == sdk);
         var plan = clients.CreatePlan(transaction, sources, new HashSet<string>());
         Test("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
+        var demand = new ChunkDemand(plan.Clients, default);
+        demand.Finish("cn");
+        Test("A shared block stays wanted until its last planned client", demand.Wanted.Contains((global.Md5, global.Chunks[0].Size)));
+        demand.Finish("global");
+        Test("No block remains after its final planned use", demand.Wanted.Count == 0);
         var download = sources.DownloadEntry(item, global);
         Test("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
         Test("Prepared downloads use the real official-server chunk layout", download.Chunks.Single().Id == "cn-chunk");

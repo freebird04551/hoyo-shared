@@ -21,8 +21,11 @@ internal sealed class ResourcePreparation : IDisposable
     public void ResetJobs() => fileJobs.Clear();
     public void ClearLocalReaders() => Resolver.Clear();
     public void ClearReaders() { Resolver.Clear(); reuse.ClearHandles(); }
-    public void PlanReads(Entry[] targets, IReadOnlySet<(string, int)> wanted, Dictionary<(string, int), List<LocalChunk>> index)
-    { reuse.Plan(targets); RefreshReads(wanted, index); }
+    public void PlanReads(ChunkDemand demand, Dictionary<(string, int), List<LocalChunk>> index)
+    {
+        reuse.Plan(demand.Frequency);
+        RefreshReads(demand.Wanted, index);
+    }
     public void RefreshReads(IReadOnlySet<(string, int)> wanted, Dictionary<(string, int), List<LocalChunk>> index)
         => Resolver.Windows = TaskReadPlan.Create(wanted, index, Scheduler.Policy.WindowBytes);
     Workspace c => context.Workspace;

@@ -125,14 +125,8 @@ public sealed class Engine : IDisposable
         plan = plan.WithVerifiedPatches(verified);
         OperationMetrics.Active.Value?.Next("sources");
         var index = new Dictionary<(string, int), List<LocalChunk>>();
-        var targets = plan.RebuildTargets();
-        var remaining = new Dictionary<(string, int), int>();
-        foreach (var chunk in targets.SelectMany(entry => entry.Chunks))
-        {
-            var key = (chunk.Md5, chunk.Size);
-            remaining[key] = remaining.GetValueOrDefault(key) + 1;
-        }
-        var wanted = remaining.Keys.ToHashSet();
+        var demand = new ChunkDemand(plan.Clients, ct);
+        var wanted = demand.Wanted;
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
         {
             if (wanted.Count == 0) break;
@@ -142,7 +136,7 @@ public sealed class Engine : IDisposable
             if (localManifest != null)
                 Resources.Index.Add(index, localManifest, client.Directory, wanted, ct, message => progress.Report(message, true), "查找本地资源·" + client.Info.Name, catalog.Signatures(localManifest, ct));
         }
-        Resources.PlanReads(targets, wanted, index);
+        Resources.PlanReads(demand, index);
         var providers = ResourcePreparation.Providers(catalog["cn"], wanted);
         OperationMetrics.Active.Value?.Next("build");
         foreach (var client in plan.Clients)
@@ -150,13 +144,7 @@ public sealed class Engine : IDisposable
             var item = client.Item;
             await Transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers));
             hashes.Save();
-            foreach (var file in client.Files)
-                if (file.Preparation != FilePreparation.Reuse)
-                    foreach (var chunk in file.Entry.Chunks)
-                    {
-                        var key = (chunk.Md5, chunk.Size);
-                        if (--remaining[key] == 0) wanted.Remove(key);
-                    }
+            demand.Finish(item.Region);
             if (wanted.Count == 0) continue;
             ResourcePreparation.AddIndex(index, catalog[item.Region], item.Stage, ct, message => progress.Report(message, true),
                 "整理更新索引·" + c.Game.Client(item.Region).Name, wanted);

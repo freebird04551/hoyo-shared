@@ -50,7 +50,7 @@ internal static class PolicyComparison
             return (Bytes: bytes, Key: new Chunk { Size = bytes.Length, Md5 = Hashes.Digest(bytes) });
         }).ToArray();
         var sequence = blocks.Concat(blocks.Take(8)).ToArray();
-        if (planned) reuse.Plan([new Entry { Chunks = sequence.Select(x => x.Key).ToList() }]);
+        if (planned) reuse.Plan(sequence.CountBy(x => (x.Key.Md5, x.Key.Size)).ToDictionary());
         int misses = 0;
         foreach (var (bytes, key) in sequence)
         {

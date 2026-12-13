@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.0
+
+- Reuse resolved manifest views and signatures within each update. Restrict staging indexes and read plans to blocks still needed by later clients.
+- Advance clean scan cursors without rewriting identical snapshots. Skip worker dispatch on verification cache hits and keep full verification independent of cached matches.
+- Separate chunk lookup from bounded reconstruction and publication. Wait for cancelled producers to finish before releasing their workspace and memory.
+- Share scheduler lanes and memory limits across resource operations. Add opt-in NTFS benchmarks and policy comparisons to the core test runner.
+- Continue using 0.13.0 workspaces, recovery records and CLI output unchanged.
+
 ## 0.13.0
 
 - **Breaking** — select existing clients again and start with an empty resource directory. Version 4 stores only the game, clients, languages and format version in root-level settings.json. The new library-v4.json is independent of the old index.

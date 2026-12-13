@@ -5,7 +5,7 @@ namespace HoYoShared.Core;
 // Task-scoped verified payloads and durable disk ranges, never a second disk copy.
 internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposable
 {
-    readonly Dictionary<(string, int), int> future = [];
+    Dictionary<(string, int), int> future = [];
     long Limit => Scheduler.Policy.HotBytes;
     readonly object gate = new();
     readonly Dictionary<(string, int), (ReadOnlyMemory<byte> Bytes, byte[]? Owner, int Charge, LinkedListNode<(string, int)> Node)> memory = [];
@@ -17,17 +17,9 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
     long bytes;
     internal IoScheduler Scheduler { get; } = new() { Policy = memoryPolicy ?? new() };
 
-    public void Plan(IEnumerable<Entry> targets)
+    public void Plan(Dictionary<(string, int), int> counts)
     {
-        lock (gate)
-        {
-            future.Clear();
-            foreach (var chunk in targets.SelectMany(x => x.Chunks))
-            {
-                var key = (chunk.Md5, chunk.Size);
-                future[key] = Math.Min(int.MaxValue - 1, future.GetValueOrDefault(key)) + 1;
-            }
-        }
+        lock (gate) future = counts;
     }
     public void Consumed(Chunk chunk)
     {

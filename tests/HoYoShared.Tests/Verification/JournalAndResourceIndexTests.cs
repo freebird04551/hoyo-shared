@@ -40,7 +40,7 @@ internal static class JournalAndResourceIndexTests
         using (var reuse = new BlockReuse(low))
         {
             var blocks = Enumerable.Range(0, 18).Select(i => { byte[] bytes = new byte[1 << 20]; bytes[0] = (byte)i; return (Bytes: bytes, Chunk: new Chunk { Size = bytes.Length, Md5 = Hashes.Digest(bytes) }); }).ToArray();
-            reuse.Plan(Enumerable.Repeat(new Entry { Chunks = [blocks[0].Chunk] }, 10));
+            reuse.Plan(new() { [(blocks[0].Chunk.Md5, blocks[0].Chunk.Size)] = 10 });
             foreach (var block in blocks.Take(17))
                 reuse.Remember(block.Chunk, block.Bytes);
             Test("Future reuse protects useful old blocks ahead of one-use buffers", reuse.Hot(blocks[0].Chunk) != null && reuse.Hot(blocks[1].Chunk) == null);

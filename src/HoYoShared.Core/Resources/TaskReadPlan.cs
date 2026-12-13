@@ -33,6 +33,6 @@ internal static class TaskReadPlan
         return result;
     }
     public static IEnumerable<Entry> Order(IEnumerable<Entry> entries, IReadOnlyDictionary<(string, int), List<LocalChunk>> index) =>
-        entries.Select((entry, ordinal) => (Entry: entry, Ordinal: ordinal, Source: entry.Chunks.Select(chunk => index.GetValueOrDefault((chunk.Md5, chunk.Size))?.FirstOrDefault()).FirstOrDefault(x => x != null)))
+        index.Count == 0 ? entries : entries.Select((entry, ordinal) => (Entry: entry, Ordinal: ordinal, Source: entry.Chunks.Select(chunk => index.GetValueOrDefault((chunk.Md5, chunk.Size))?.FirstOrDefault()).FirstOrDefault(x => x != null)))
             .OrderBy(x => x.Source == null ? 1 : 0).ThenBy(x => x.Source?.Path, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Source?.Offset ?? long.MaxValue).ThenBy(x => x.Ordinal).Select(x => x.Entry);
 }

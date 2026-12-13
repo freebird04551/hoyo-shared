@@ -36,6 +36,7 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
             var changes = journal.Read(settings.Root, previous.Point, point, token);
             if (changes == null)
                 return false;
+            if (changes.Count == 0) return true;
             var directories = previous.Directories.ToHashSet(StringComparer.Ordinal);
             var ancestors = previous.Ancestors.ToHashSet(StringComparer.Ordinal);
             var knownFiles = previous.Files.ToHashSet(StringComparer.Ordinal);

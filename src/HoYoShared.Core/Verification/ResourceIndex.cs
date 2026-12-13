@@ -51,14 +51,15 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         using var command = Open().CreateCommand();
         if (empty)
             return null;
-        command.CommandText = "SELECT payload,digest FROM scans WHERE root=$root";
+        // The index stores UTF-8 JSON. Hash and parse the same bytes, without a UTF-16 copy.
+        command.CommandText = "SELECT CAST(payload AS BLOB),digest FROM scans WHERE root=$root";
         command.Parameters.AddWithValue("$root", root.ToUpperInvariant());
         using var rows = command.ExecuteReader();
         if (!rows.Read())
             return null;
         present = true;
-        string json = rows.GetString(0);
-        if (json.Length > 16 * 1024 * 1024 || rows.GetString(1) != Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json))))
+        byte[] json = rows.GetFieldValue<byte[]>(0);
+        if (json.Length > 16 * 1024 * 1024 || rows.GetString(1) != Convert.ToHexStringLower(SHA256.HashData(json)))
             return null;
         try
         { return JsonSerializer.Deserialize<T>(json); }

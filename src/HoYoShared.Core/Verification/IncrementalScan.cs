@@ -11,9 +11,9 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
     public bool RequireFresh { get; private set; }
     JournalPoint? point, unchangedCursor;
     readonly Dictionary<string, ScanFile> files = new(StringComparer.OrdinalIgnoreCase);
-    public HashSet<string> Prepare(IReadOnlyList<Entry> entries, bool full, CancellationToken token)
+    public int Prepare(IReadOnlyList<Entry> entries, bool[] results, bool full, CancellationToken token)
     {
-        var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int skipped = 0;
         try
         {
             var previous = index.Snapshot<ScanSnapshot>(root + "|files", out bool hadFiles);
@@ -44,22 +44,30 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
                 if (previous.Directories.TryGetValue(change.Parent, out string? parent) && parent != null)
                     paths.Add(parent.Length == 0 ? change.Name : parent + "/" + change.Name);
             }
-            foreach (var entry in entries)
+            files.EnsureCapacity(entries.Count);
+            for (int at = 0; at < entries.Count; at++)
             {
                 token.ThrowIfCancellationRequested();
+                var entry = entries[at];
                 string name = RelativeName(entry.Name);
                 if (!previous.Files.TryGetValue(name, out var known) || known.Digest != entry.Md5 || known.Size != entry.Size
                     || ids.Contains(known.Id) || paths.Count != 0 && (paths.Contains(name) || Parents(name).Any(paths.Contains)))
                     continue;
                 files[name] = known;
-                skipped.Add(entry.Name);
+                results[at] = true;
+                skipped++;
             }
             // The workspace lease excludes other writers. Only advance the starting
             // cursor when the complete, validated body still describes every file.
             if (files.Count == entries.Count && files.Count == previous.Files.Count)
                 unchangedCursor = cursor;
         }
-        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { point = null; skipped.Clear(); files.Clear(); }
+        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) {
+            point = null;
+            Array.Clear(results);
+            files.Clear();
+            return 0;
+        }
         return skipped;
     }
     public void Verified(Entry entry, string id) => files[RelativeName(entry.Name)] = new(id, entry.Md5, entry.Size);
