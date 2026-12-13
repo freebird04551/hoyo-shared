@@ -13,7 +13,7 @@ public sealed class MainWindow : Window
     internal const int LogLineLimit = 80, LogCharacterLimit = 16000;
     readonly TextBox work = new(), log = new(); readonly TextBlock status = new() { Name = "StatusText" }, versions = new();
     readonly Queue<string> logLines = [];
-    readonly Dictionary<string, (string[] Lines, int Characters)> pageLogs = [];
+    readonly Dictionary<string, string[]> pageLogs = [];
     int logCharacters;
     readonly Dictionary<string, TextBox> clientPaths = [];
     readonly StackPanel fields = new();
@@ -172,11 +172,7 @@ public sealed class MainWindow : Window
             if (e.Source != games || games.SelectedItem is not TabItem { Tag: GameDefinition selected } || selected.Id == game.Id)
                 return;
             try { await Detect(selectedGame: selected); }
-            catch (Exception error)
-            {
-                games.SelectedItem = games.Items.OfType<TabItem>().Single(page => ((GameDefinition)page.Tag).Id == game.Id);
-                Error(error);
-            }
+            catch (Exception error) { Error(error); }
         };
         Loaded += async (_, _) =>
         {
@@ -261,48 +257,49 @@ public sealed class MainWindow : Window
         DiscoveryResult? found = null;
         Settings? saved = null;
         string versionText = "";
-        await RunTask("正在查找游戏…", async (_, token) =>
+        try
         {
-            await Task.Run(() =>
+            await RunTask("正在查找游戏…", async (_, token) =>
             {
-                found = DirectoryFinder(explicitRoot, target.Id, token);
-                saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
-                versionText = DescribeClients(target, saved?.Clients.ToDictionary(x => x.Id, x => x.Directory) ?? found.ClientDirectories);
-            }, token);
-        }, () =>
-        {
-            if (target.Id != game.Id)
-            {
-                pageLogs[game.Id] = (logLines.ToArray(), logCharacters);
-                game = target;
-                BuildClientFields();
-                logLines.Clear();
-                logCharacters = 0;
-                if (pageLogs.TryGetValue(game.Id, out var history))
+                await Task.Run(() =>
                 {
-                    foreach (string line in history.Lines) logLines.Enqueue(line);
-                    logCharacters = history.Characters;
+                    found = DirectoryFinder(explicitRoot, target.Id, token);
+                    saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
+                    versionText = DescribeClients(target, saved?.Clients.ToDictionary(x => x.Id, x => x.Directory) ?? found.ClientDirectories);
+                }, token);
+            }, () =>
+            {
+                if (target.Id != game.Id)
+                {
+                    pageLogs[game.Id] = logLines.ToArray();
+                    game = target;
+                    BuildClientFields();
+                    logLines.Clear();
+                    logCharacters = 0;
+                    AppendLines(pageLogs.GetValueOrDefault(game.Id) ?? []);
+                    scroll.ScrollToTop();
                 }
-                RenderLog();
-                scroll.ScrollToTop();
-            }
-            var detected = found!;
-            config = saved;
-            foreach (var pair in clientPaths)
-                pair.Value.Text = config != null && !suggestNewClients
-                    ? config.Clients.FirstOrDefault(x => x.Id == pair.Key)?.Directory ?? ""
-                    : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
-            work.Text = detected.WorkRoot;
-            locations.IsExpanded = true;
-            versions.Text = versionText;
-            if (detected.Notes.Count > 0)
-                Append(string.Join(Environment.NewLine, detected.Notes));
-            if (config == null) Append("请选择游戏目录并保存。");
-            status.Text = config != null ? "就绪" : "请设置目录";
-            QueueHeightFit();
-        });
-        if (!closeRequested && target.Id != game.Id)
-            games.SelectedItem = games.Items.OfType<TabItem>().Single(page => ((GameDefinition)page.Tag).Id == game.Id);
+                var detected = found!;
+                config = saved;
+                foreach (var pair in clientPaths)
+                    pair.Value.Text = config != null && !suggestNewClients
+                        ? config.Clients.FirstOrDefault(x => x.Id == pair.Key)?.Directory ?? ""
+                        : detected.ClientDirectories.GetValueOrDefault(pair.Key, "");
+                work.Text = detected.WorkRoot;
+                locations.IsExpanded = true;
+                versions.Text = versionText;
+                if (detected.Notes.Count > 0)
+                    Append(string.Join(Environment.NewLine, detected.Notes));
+                if (config == null) Append("请选择游戏目录并保存。");
+                status.Text = config != null ? "就绪" : "请设置目录";
+                QueueHeightFit();
+            });
+        }
+        finally
+        {
+            if (!closeRequested && target.Id != game.Id)
+                games.SelectedItem = games.Items.OfType<TabItem>().Single(page => ((GameDefinition)page.Tag).Id == game.Id);
+        }
     }
     void QueueHeightFit()
     {
