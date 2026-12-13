@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+
+- Patch eligible shared files in place when all managed references require the same target content, file size and chunk boundaries are unchanged, and undo plus target writes are smaller than reconstruction.
+- Persist checksummed undo ranges before modifying live bytes, retain exclusive write ownership, verify the complete output, and integrate commit or rollback with directory transactions.
+- Preserve shared file identities across official, global and Bili clients; prefer CN chunk sources, reuse verified small chunks, and fall back to reconstruction for unknown links, changed layouts, read-only files and differing targets.
+- Recover interrupted writes, directory switches and interrupted rollback; preserve recovery data on checksum, ownership or file-identity mismatch.
+
 ## 0.11.4
 
 - Overlap bounded input, synchronous decode/checksum and destination stages; network and buffer waits no longer hold CPU decode permits.

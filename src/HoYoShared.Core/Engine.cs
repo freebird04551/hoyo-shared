@@ -13,6 +13,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
 {
     readonly Settings c = settings; readonly CancellationToken ct = token; readonly Official official = source ?? new StreamingOfficial(settings.Game);
     readonly WorkspaceLayout layout = new(settings);
+    readonly SharedPatches patches = new(settings);
     readonly StageProgress progress = new(report);
     readonly ChunkRequests<ReadOnlyMemory<byte>> chunks = new();
     readonly ChunkRequests<StreamedBlock> streamed = new(block => block.Dispose());
@@ -426,10 +427,11 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
     {
         var t = Json.Read<Transaction>(layout.TransactionFile);
         if (t is null)
-            return;
+        { patches.Finish(null, false, () => IdleCheck()); return; }
         ValidateTransaction(t);
         if (t.Phase == "committed")
         {
+            patches.Finish(t.Id, true, () => IdleCheck(), TransactionBoundary);
             Cleanup(t);
             return;
         }
@@ -464,6 +466,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         }
         else if (t.Phase != "building")
             throw new IOException("无法识别上次更新的进度。请保留现有文件并提供错误日志。");
+        patches.Finish(t.Id, false, () => IdleCheck(), TransactionBoundary);
     }
     void Cleanup(Transaction t)
     {
@@ -583,7 +586,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
         c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
     }
-    long RequiredSpace(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata, PreparationSources sources)
+    long RequiredSpace(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata, PreparationSources sources, IReadOnlySet<string>? patchPaths = null)
     {
         var previous = c.Clients.ToDictionary(client => client.Id, client => Json.Read<Manifest>(layout.Manifest(client.Id)));
         int runtimeCount = 0;
@@ -604,6 +607,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         var materialized = new HashSet<(string, long)>();
         void Estimate(SwitchItem item, Entry entry)
         {
+            if (patchPaths?.Contains(Paths.Safe(item.Root, entry.Name)) == true)
+                return;
             var source = sources.Find(item, entry);
             bool staged = source.Path != null && Paths.Equal(source.Path, Paths.Safe(item.Stage, entry.Name));
             if (staged || source.Path != null && sources.CanLinkToStage(item, entry, source.Path)
@@ -649,6 +654,19 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             Recover();
             Preflight.Check(c, ct, message => progress.Report(message));
             await UpdateCore();
+        }
+        catch (Exception error)
+        {
+            try
+            {
+                localChunks.Clear();
+                reuse.ClearHandles();
+                var transaction = Json.Read<Transaction>(layout.TransactionFile);
+                patches.Finish(transaction?.Id, transaction?.Phase == "committed", () => IdleCheck(), TransactionBoundary);
+            }
+            catch (Exception recovery)
+            { throw new IOException("共享资源更新尚未恢复，请保留恢复文件并重新打开管理器完成更新。", new AggregateException(error, recovery)); }
+            throw;
         }
         finally { updating = false; }
     }
@@ -698,11 +716,43 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var item in items)
                 ValidateStage(item, tx);
             var sources = new PreparationSources(c, tx, metadata, hashes, ObjectPath, sdkCache.FilePath);
+            progress.Report("规划共享资源局部更新…", true);
+            var patchPlans = patches.PlanUpdate(metadata, hashes, tx, ct);
+            var patchPaths = patchPlans.SelectMany(plan => plan.References.Select(reference => Paths.Safe(c.ClientDirectory(reference.Client), reference.Name)))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             progress.Report("检查更新所需空间…", true);
-            long need = RequiredSpace(tx, metadata, sources);
+            long need = checked(RequiredSpace(tx, metadata, sources, patchPaths) + patchPlans.Sum(plan => plan.UndoBytes));
             SpaceEstimate(need);
             if (AvailableSpace() < checked(need + Preflight.Reserve))
                 throw new IOException($"暂存空间不足，建议至少留出 {need / 1073741824.0 + 2:F1} GiB。");
+            var patchWanted = patchPlans.SelectMany(plan => plan.Changes).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
+            var patchProviders = Providers(metadata["cn"], patchWanted);
+            var patchIndex = new Dictionary<(string, int), List<LocalChunk>>();
+            await patches.Apply(patchPlans, id, hashes, async (entry, chunk, write, token) =>
+            {
+                var (provider, part) = patchProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
+                bool streaming = chunk.Size >= 4 * 1024 * 1024;
+                using var lease = await io.Reserve(streaming && official is StreamingOfficial ? BlockFlow.ReservedBytes : checked(chunk.Size * 2), token);
+                if (!streaming)
+                {
+                    var bytes = await ReadChunk(entry, chunk, patchIndex, patchProviders, token, null);
+                    reuse.Remember(chunk, bytes);
+                    await write(0, bytes, token);
+                }
+                else if (!await chunkCache.Stream(chunk, write, io, token))
+                    await io.Network(async () => { await official.StreamChunk(provider, part, write, io, token); return true; }, token, part.CompressedSize);
+            }, () => BeforeWrite(true), TransactionBoundary, progress, ct);
+            foreach (var plan in patchPlans)
+                foreach (var reference in plan.References)
+                {
+                    var item = items.SingleOrDefault(item => item.Region == reference.Client);
+                    if (item != null)
+                    {
+                        var entry = metadata[reference.Client].Files.Single(entry => entry.Name == reference.Name);
+                        if (sources.Find(item, entry).Path == null)
+                            throw new IOException("局部更新结果无法用于准备客户端。");
+                    }
+                }
             var index = new Dictionary<(string, int), List<LocalChunk>>();
             var targets = items.SelectMany(item => metadata[item.Region].Files.Where(entry => sources.NeedsRebuild(item, entry))).ToArray();
             var wanted = targets.SelectMany(entry => entry.Chunks).Select(chunk => (chunk.Md5, chunk.Size)).Distinct().ToArray();
@@ -800,7 +850,10 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
         if (tx != null)
+        {
+            patches.Finish(tx.Id, true, () => BeforeWrite(true), TransactionBoundary);
             Cleanup(tx);
+        }
         var maintenance = new MaintenanceScan(c, Index, Journal, ct);
         if (!maintenance.CanSkip(metadata))
         {
@@ -972,5 +1025,5 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             foreach (var file in sdk!.Files)
                 yield return sdkCache.FilePath(sdk, file);
     }
-    public void Dispose() { localChunks.Dispose(); reuse.Dispose(); resourceIndex?.Dispose(); official.Dispose(); }
+    public void Dispose() { patches.Dispose(); localChunks.Dispose(); reuse.Dispose(); resourceIndex?.Dispose(); official.Dispose(); }
 }

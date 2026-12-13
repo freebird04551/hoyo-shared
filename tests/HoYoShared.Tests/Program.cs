@@ -7,6 +7,7 @@ using ZstdSharp;
 if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
 if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
 if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return NtfsOptimizationTests.Child(rebuildRoot, bool.Parse(removeRecord));
+if (args is ["--patch-child", var patchRoot, var patchPhase]) return SharedPatchTests.Child(patchRoot, patchPhase);
 
 int count = 0;
 void Test(string name, Action action) { action(); count++; Console.WriteLine("PASS " + name); }
@@ -31,6 +32,7 @@ var genshin = GameCatalog.Get("genshin");
 Directory.CreateDirectory(root);
 try
 {
+    count += SharedPatchTests.Run(root);
     count += FlowOptimizationTests.Run(root);
     count += DeltaOptimizationTests.Run(root);
     count += PagePipelineTests.Run(root);
