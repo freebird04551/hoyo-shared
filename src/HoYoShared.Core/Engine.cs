@@ -32,7 +32,6 @@ public sealed class Engine : IDisposable
     async Task<UpdateResult> UpdateCore()
     {
         Resources.ResetJobs();
-        official.Progress = value => { if (value.Retry) io.Retry(); progress.Transfer(value); };
         Context.Log($"获取{c.ScopeName}资源清单…");
         OperationMetrics.Active.Value?.Next("manifest");
         var metadata = await ReadManifests();

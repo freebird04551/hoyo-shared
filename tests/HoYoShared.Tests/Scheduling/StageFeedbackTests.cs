@@ -78,7 +78,7 @@ internal static class StageFeedbackTests
                 && !captured.Any(message => message.StartsWith(stage + " 100.0%"))
                 && !captured.Any(message => message.Contains("已就绪"))
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
-            using var resumed = new Engine(cancelled, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } };
+            using var resumed = new Engine(cancelled, captured.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } };
             var result = resumed.Update().GetAwaiter().GetResult();
             if (stage == "查找本地资源·官服")
                 Test("Only the first staging index is needed to rebuild the final client",

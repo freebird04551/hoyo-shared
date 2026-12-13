@@ -52,7 +52,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         var providers = ResourcePreparation.Providers(official, wanted);
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         return patches.Apply(plans, transaction.Id, hashes, resources.Scheduler,
-            (entry, chunk, write, token) => resources.TransferPatch(entry, chunk, write, index, providers, token),
+            (entry, chunk, write, token) => resources.Resolver.TransferPatch(entry, chunk, write, index, providers, token),
             () => context.BeforeWrite(true), context.TransactionBoundary, progress, ct);
     }
     void Validate(Transaction t)

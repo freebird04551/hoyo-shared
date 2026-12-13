@@ -35,7 +35,7 @@ internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] part
             return null;
         // Reserve retained bytes, scanning scratch and both largest concurrent
         // providers together. Providers must not acquire this budget recursively.
-        int providers = plan.Changes.OrderByDescending(chunk => chunk.Size).Take(2).Sum(chunk => checked(chunk.Size * 2));
+        int providers = plan.Changes.OrderByDescending(chunk => chunk.Size).Take(2).Sum(chunk => ChunkResolver.BufferedBytes(chunk));
         var lease = io.TryReserve(checked((int)bytes + ScanBytes + providers));
         return lease == null ? null : Capture(plan, lease, transfer, token);
     }

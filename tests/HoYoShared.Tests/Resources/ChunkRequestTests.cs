@@ -63,7 +63,39 @@ internal static class ChunkRequestTests
         Test("Request sharing retains whole-file verification without a duplicate chunk-cache write", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5)
             && !File.Exists(Paths.Safe(settings.CacheDir, "chunks/" + source.Chunk.Md5 + ".chunk"))
             && !Paths.Files(settings.CacheDir).Any(path => path.EndsWith(".part")));
+        using var blocked = new StalledSource(settings.Game);
+        using var stop = new CancellationTokenSource();
+        using var pendingEngine = new Engine(settings, _ => { }, stop.Token, blocked);
+        using var hashes = new Hashes(settings.DataDir);
+        var entry = TestFixtures.FileEntry(settings.Game.Client("cn").DataDirectory + "/StreamingAssets/drain.blk",
+            [8, 9, 10], "https://fixture.mihoyo.com");
+        var pending = pendingEngine.Reconstruct(entry, Path.Combine(root, "cancel.bin"), [], [], hashes);
+        await blocked.Started.Task.WaitAsync(timeout.Token);
+        stop.Cancel();
+        try
+        {
+            await blocked.Stopping.Task.WaitAsync(timeout.Token);
+            Test("The shared file producer keeps its lease and waits for a cancelled transfer",
+                !pending.IsCompleted && pendingEngine.Resources.Scheduler.ReservedBytes > 0);
+        }
+        finally { blocked.Release.TrySetResult(); }
+        try { await pending.WaitAsync(timeout.Token); } catch (OperationCanceledException) { }
+        Test("Cancelled file publication drains all payloads before returning",
+            pending.IsCanceled && pendingEngine.Resources.Scheduler.ReservedBytes == 0 && !File.Exists(Path.Combine(root, "cancel.bin")));
         return passed;
+    }
+
+    sealed class StalledSource(GameDefinition game) : Official(game)
+    {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Stopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async Task<byte[]> Get(string url, int limit, CancellationToken token)
+        {
+            Started.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, token); return []; }
+            finally { Stopping.TrySetResult(); await Release.Task; }
+        }
     }
 
     sealed class RepeatedSource : Official

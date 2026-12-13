@@ -83,18 +83,18 @@ internal static class ChunkCacheAndReadWindowTests
         var parts = Enumerable.Range(0, 256).Select(i => new Chunk { Id = "part" + i, Offset = i * 4096, Size = 4096, Md5 = Hashes.Digest(localBytes.AsSpan(i * 4096, 4096).ToArray()) }).ToList();
         var entry = new Entry { Chunks = parts };
         var index = parts.ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(localPath, x.Offset) });
-        var plans = LocalReadPlan.Create(entry, index);
+        var plans = TaskReadPlan.Create([entry], index, LocalReadPlan.MaxBytes);
         int calls = 0;
         using (var reader = new LocalChunkReader { ReadIssued = (_, _) => calls++ })
         {
             foreach (var part in parts)
-                if (Hashes.DigestMemory(await reader.Read(localPath, part.Offset, part.Size, default, plans[part])) != part.Md5) throw new Exception("Wrong coalesced bytes");
+                if (Hashes.DigestMemory(await reader.Read(localPath, part.Offset, part.Size, default, plans[(part.Md5, part.Size)])) != part.Md5) throw new Exception("Wrong coalesced bytes");
             Test("Adjacent planned blocks share bounded reads while every block keeps its own checksum", calls == (localBytes.Length + LocalReadPlan.MaxBytes - 1) / LocalReadPlan.MaxBytes && plans.Count == parts.Count && plans.Values.All(x => x.Size <= LocalReadPlan.MaxBytes));
             reader.Clear();
             Test("Releasing local read windows allows the source to be reopened exclusively", CanOpenExclusively(localPath));
         }
         var gaps = parts.Take(3).ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(localPath, x.Offset * 2) });
-        Test("Non-adjacent source ranges are not merged or read ahead", LocalReadPlan.Create(new() { Chunks = parts.Take(3).ToList() }, gaps).Count == 0);
+        Test("Non-adjacent source ranges are not merged or read ahead", TaskReadPlan.Create([new Entry { Chunks = parts.Take(3).ToList() }], gaps, LocalReadPlan.MaxBytes).Count == 0);
         using (var firstCancelled = new CancellationTokenSource())
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
         using (var release = new ManualResetEventSlim())

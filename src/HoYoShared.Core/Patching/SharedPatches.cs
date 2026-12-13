@@ -289,7 +289,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 else
                     foreach (var chunk in plan.Changes)
                     {
-                        using var lease = await io.Reserve(checked(chunk.Size * 2), token);
+                        using var lease = await io.Reserve(ChunkResolver.BufferedBytes(chunk), token);
                         await transfer(plan.Latest, chunk, (offset, bytes, ct) => Write(chunk, offset, bytes, ct), token);
                     }
                 file.Flush(true);
