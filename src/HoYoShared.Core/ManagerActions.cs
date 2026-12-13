@@ -15,7 +15,7 @@ public static class ManagerActions
             ManagerAction.Check => engine.Check(),
             ManagerAction.Verify => engine.Check(true),
             ManagerAction.Usage => engine.Usage(),
-            ManagerAction.ClearCache => new ClearCacheResult(engine.ClearCache()),
+            ManagerAction.ClearCache => engine.ClearCache(),
             _ => throw new ArgumentOutOfRangeException(nameof(action), action, "未知操作")
         };
     }

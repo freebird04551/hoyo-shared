@@ -10,7 +10,6 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
-    void BeforeWrite(bool force = false) => context.BeforeWrite(force);
     void WriteConfig(string source, string stage, string region, string version, string? sdkVersion)
     {
         var text = File.Exists(Path.Combine(source, "config.ini")) ? File.ReadAllLines(Path.Combine(source, "config.ini")).ToList() : new List<string>();
@@ -65,9 +64,9 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     }
     void Copy(string source, string target, string phase)
     {
-        BeforeWrite();
+        context.BeforeWrite();
         progress.Report(phase + "：" + Path.GetFileName(source), true);
-        Native.Copy(source, target, ct, (done, total) => { BeforeWrite(); progress.Bytes($"{phase} {Path.GetFileName(source)}", done, total); });
+        Native.Copy(source, target, ct, (done, total) => { context.BeforeWrite(); progress.Bytes($"{phase} {Path.GetFileName(source)}", done, total); });
     }
     public async Task Build(PlannedClient client, PreparationSources sources, Hashes hashes,
         Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
@@ -79,7 +78,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             .Append("config.ini").Append(WorkspaceLayout.StageMarker).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string path in Paths.Files(item.Stage, ct).ToList())
         {
-            BeforeWrite();
+            context.BeforeWrite();
             if (!kept.Contains(Path.GetRelativePath(item.Stage, path).Replace('\\', '/')))
                 Native.DeleteName(path);
         }
@@ -94,7 +93,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         }
         void Complete(Entry entry, string destination, bool common)
         {
-            BeforeWrite();
+            context.BeforeWrite();
             if (!hashes.Matches(destination, entry))
                 throw new IOException("暂存文件校验失败：" + entry.Name);
             if (common)
@@ -114,7 +113,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             {
                 while (pending.Any(task => task.IsCompleted))
                     await CompleteNext();
-                BeforeWrite();
+                context.BeforeWrite();
                 progress.Report($"正在准备：{e.Name}");
                 string dest = Paths.Safe(item.Stage, e.Name);
                 var (source, common) = sources.Find(item, e);
@@ -200,7 +199,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 var files = ImmutableArray.CreateBuilder<PlannedFile>(plan.Files.Length);
                 foreach (var entry in plan.Files)
                 {
-                    BeforeWrite();
+                    context.BeforeWrite();
                     progress.Report($"核对更新文件：{entry.Name}");
                     files.Add(Observe(plan.Item, entry));
                     progress.Advance($"已核对：{entry.Name}");
@@ -208,7 +207,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 long runtimeBytes = 0;
                 foreach (var file in plan.Runtime)
                 {
-                    BeforeWrite();
+                    context.BeforeWrite();
                     runtimeBytes = checked(runtimeBytes + new FileInfo(file.Path).Length);
                     progress.Advance($"已核对运行文件：{file.Name}");
                 }

@@ -27,7 +27,6 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
     Settings c => context.Settings;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    void BeforeWrite(bool force = false) => context.BeforeWrite(force);
     public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn, IReadOnlySet<(string, int)>? wanted = null)
     {
         var providers = new Dictionary<(string, int), (Entry, Chunk)>();
@@ -107,7 +106,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
         long writtenThrough = 0;
         async Task Write(long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
         {
-            BeforeWrite();
+            context.BeforeWrite();
             int previous = (int)Math.Clamp(writtenThrough - offset, 0, bytes.Length);
             await io.Run(session.DataPath, () => session.WriteRange(at, offset, bytes, ct, previous), ct, bytes.Length, count => count);
             writtenThrough = Math.Max(writtenThrough, offset + bytes.Length);
@@ -168,7 +167,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
             string ready = await job.Value.WaitAsync(token);
             if (!Paths.Equal(ready, target))
             {
-                BeforeWrite();
+                context.BeforeWrite();
                 hashes.PublishVerified(ready, target, entry, true);
                 reuse.Register(target, entry.Chunks);
             }
@@ -239,7 +238,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
                         var part = await completed.Value;
                         using (part.Lease)
                         {
-                            BeforeWrite();
+                            context.BeforeWrite();
                             if (!part.Stored)
                                 await io.Run(temp, async () => { await session.Write(at, part.Bytes, token); return true; }, token, part.Bytes.Length);
                             written += session.Chunks[at].Size;
@@ -269,7 +268,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
             using var verified = await io.Run(temp, () => Task.FromResult((hashes ?? ownedHashes!).VerifyForPublish(temp, entry, true, token)), token)
                 ?? throw new InvalidDataException("重建文件校验失败：" + entry.Name);
             token.ThrowIfCancellationRequested();
-            BeforeWrite();
+            context.BeforeWrite();
             localChunks.Clear();
             verified.Publish(target, false);
             session.Published(target);

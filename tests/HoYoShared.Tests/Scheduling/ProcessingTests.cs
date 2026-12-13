@@ -71,14 +71,14 @@ internal static class ProcessingTests
             Test("Cancelling a pending response body exits without retrying", () => Cancelled(() => pending.GetAwaiter().GetResult()) && handler.Calls == 1);
         }
 
-        var settings = Settings.Create(Path.Combine(root, "Workspace"), "genshin", [new("cn", Path.Combine(root, "Workspace", "CN")), new("global", Path.Combine(root, "Workspace", "Global"))]);
+        var settings = TestFixtures.Workspace(Path.Combine(root, "Workspace"), "genshin", "cn", "global");
         byte[] small = [1, 2, 3, 4];
         Entry Entry(string name) => new() { Name = name, Size = small.Length, Md5 = Hashes.Digest(small), Chunks = [new() { Id = "chunk", Md5 = Hashes.Digest(small), Size = small.Length, CompressedSize = small.Length }], Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
         Manifest Manifest(ClientInfo client) => new() { Version = "1.0.0", Entries = [Entry(client.Executable), Entry(client.DataDirectory + "/StreamingAssets/AssetBundles/resource.blk")] };
         using var fixture = new Source(settings, small, Manifest);
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, fixture))
-            Test("Cancellation during final reconstruction validation keeps the destination unmodified", () => Cancelled(() => engine.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []).GetAwaiter().GetResult())
+            Test("Cancellation during final reconstruction validation keeps the destination unmodified", () => Cancelled(() => engine.Resources.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []).GetAwaiter().GetResult())
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
@@ -97,7 +97,7 @@ internal static class ProcessingTests
         using (var cancellation = new CancellationTokenSource())
         {
             var index = new Dictionary<(string, int), List<LocalChunk>>();
-            Test("Resource indexing observes cancellation while walking manifest entries", () => Cancelled(() => Engine.AddIndex(index, Manifest(settings.Game.Client("cn")), settings.Clients[0].Directory, cancellation.Token, _ => cancellation.Cancel())));
+            Test("Resource indexing observes cancellation while walking manifest entries", () => Cancelled(() => ResourcePreparation.AddIndex(index, Manifest(settings.Game.Client("cn")), settings.Clients[0].Directory, cancellation.Token, _ => cancellation.Cancel())));
         }
         return passed;
     }

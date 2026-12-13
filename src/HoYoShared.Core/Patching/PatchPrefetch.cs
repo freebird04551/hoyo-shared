@@ -2,7 +2,7 @@ namespace HoYoShared.Core;
 
 // Only the next file is speculative. A failed/cancelled update drains its
 // providers before releasing retained payloads or starting recovery.
-internal sealed class PatchPrefetch(IReadOnlyList<SharedPatches.Plan> plans, IoScheduler io,
+internal sealed class PatchPrefetch(IReadOnlyList<PatchPlan> plans, IoScheduler io,
     Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer,
     CancellationToken token) : IAsyncDisposable
 {

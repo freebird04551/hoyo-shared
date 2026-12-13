@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -9,87 +7,6 @@ public sealed record DiscoveryResult(string GameId, string WorkRoot, bool Existi
 
 public static class Discovery
 {
-    static ReadOnlySpan<byte> Blob(ReadOnlySpan<byte> bytes, ref int pos)
-    {
-        int n = checked((int)BinaryData.Varint(bytes, ref pos));
-        if (n > bytes.Length - pos)
-            throw new InvalidDataException("记录长度无效。");
-        var b = bytes.Slice(pos, n);
-        pos += n;
-        return b;
-    }
-    // HYP's local MMKV map: four-byte payload length, placeholder varint,
-    // key/value pairs. Last write wins; empty values are tombstones.
-    public static JsonDocument? ReadLauncher(byte[] bytes, string biz)
-    {
-        if (bytes.Length < 5)
-            throw new InvalidDataException("启动器记录过短。");
-        int end = checked(4 + (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes));
-        if (end > bytes.Length)
-            throw new InvalidDataException("启动器记录截断。");
-        var data = bytes.AsSpan(0, end);
-        int pos = 4;
-        BinaryData.Varint(data, ref pos);
-        byte[]? found = null;
-        while (pos < end)
-        {
-            string key = Encoding.UTF8.GetString(Blob(data, ref pos));
-            var value = Blob(data, ref pos);
-            if (key == biz)
-                found = value.Length == 0 ? null : value.ToArray();
-        }
-        if (found is null)
-            return null;
-        pos = 0;
-        var json = Blob(found, ref pos);
-        if (pos != found.Length)
-            throw new InvalidDataException("启动器记录格式变化。");
-        var record = JsonDocument.Parse(json.ToArray());
-        if (record.RootElement.ValueKind != JsonValueKind.Object)
-        {
-            record.Dispose();
-            throw new InvalidDataException("启动器记录格式无效。");
-        }
-        return record;
-    }
-    internal static JsonDocument? ReadLauncherFile(string file, string biz, CancellationToken token = default) => ReadLauncherSnapshots(() =>
-    {
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        Span<byte> header = stackalloc byte[4];
-        stream.ReadExactly(header);
-        uint length = BinaryPrimitives.ReadUInt32LittleEndian(header);
-        if (length == 0 || length > 16 * 1024 * 1024 || length > stream.Length - 4)
-            throw new InvalidDataException("启动器记录长度无效。");
-        byte[] bytes = new byte[4 + (int)length];
-        header.CopyTo(bytes);
-        stream.ReadExactly(bytes.AsSpan(4));
-        return bytes;
-    }, biz, token);
-
-    internal static JsonDocument? ReadLauncherSnapshots(Func<byte[]> read, string biz, CancellationToken token)
-    {
-        // The launcher may write or replace its MMKV file while discovery runs.
-        // Accept a matching pair of bounded snapshots, without locking writers.
-        for (int attempt = 0; ; attempt++)
-        {
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                var before = read();
-                token.ThrowIfCancellationRequested();
-                var after = read();
-                token.ThrowIfCancellationRequested();
-                if (!before.AsSpan().SequenceEqual(after))
-                    throw new IOException("启动器安装记录正在更新。");
-                return ReadLauncher(after, biz);
-            }
-            catch (Exception error) when (attempt < 3 && error is IOException or InvalidDataException or JsonException or OverflowException)
-            {
-                if (token.WaitHandle.WaitOne(50 * (attempt + 1)))
-                    token.ThrowIfCancellationRequested();
-            }
-        }
-    }
     public static bool IsChannel(string path, ClientInfo client, bool partial = false)
     {
         if (!Directory.Exists(path))
@@ -123,13 +40,12 @@ public static class Discovery
         try { library = Library.Load(); }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         { library = new(); notes.Add("暂时无法读取保存的目录，将重新查找游戏。"); }
-        if (gameId == null && explicitRoot != null && File.Exists(WorkspaceLayout.SettingsFile(explicitRoot)))
-            gameId = Json.Read<Settings>(WorkspaceLayout.SettingsFile(explicitRoot))?.GameId;
-        var game = GameCatalog.Get(gameId ?? library.SelectedGame);
+        string? configuredGame = explicitRoot == null ? null : Json.Read<Settings>(WorkspaceLayout.SettingsFile(explicitRoot))?.GameId;
+        var game = GameCatalog.Get(gameId ?? configuredGame ?? library.SelectedGame);
         var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // An explicitly opened workspace must not be replaced with a fresh
         // discovery suggestion when its saved configuration is unreadable.
-        if (explicitRoot != null && Json.Read<Settings>(WorkspaceLayout.SettingsFile(explicitRoot))?.GameId == game.Id)
+        if (explicitRoot != null && configuredGame == game.Id)
             _ = Settings.Load(explicitRoot);
         void Root(string? path)
         {
@@ -186,7 +102,7 @@ public static class Discovery
                 continue;
             try
             {
-                using var record = ReadLauncherFile(file, client.RecordBiz, token);
+                using var record = LauncherRecords.ReadFile(file, client.RecordBiz, token);
                 if (record is null)
                     continue;
                 foreach (string key in new[] { "installPath", "persistentInstallPath" })
@@ -320,7 +236,7 @@ public static class Discovery
             foreach (string directory in management)
                 if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
                     throw new IOException("所选资源目录已包含其他文件，请选择空文件夹或此前使用的资源目录。");
-        using var guard = Engine.Lock(settings);
+        using var guard = WorkspaceLease.Acquire(settings);
         if (original == null ? File.Exists(file) : !File.Exists(file))
             throw new IOException("目录配置已变化，请重新识别后重试。");
         if (original != null) Settings.EnsureCurrent(original);

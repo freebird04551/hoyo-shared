@@ -12,7 +12,7 @@ internal static class RecoveryTests
         foreach (string gameId in new[] { "genshin", "starrail", "zzz", "honkai3" })
         {
             string root = Path.Combine(temporaryRoot, "Recovery", gameId);
-            var settings = Settings.Create(root, gameId, [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
+            var settings = TestFixtures.Workspace(root, gameId, "cn", "global");
             var layout = new WorkspaceLayout(settings);
             string id = Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(settings.DataDir);

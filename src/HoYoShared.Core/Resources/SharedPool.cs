@@ -7,8 +7,6 @@ internal sealed class SharedPool(WorkspaceContext context)
     Settings c => context.Settings;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    void BeforeWrite(bool force = false) => context.BeforeWrite(force);
-    void Log(string message) => context.Log(message);
     public void Ensure()
     {
         string marker = Paths.Safe(c.SharedDir, WorkspaceLayout.PoolMarker);
@@ -27,7 +25,7 @@ internal sealed class SharedPool(WorkspaceContext context)
     public string ObjectPath(Entry e) => context.Layout.ObjectPath(e.Md5);
     public string Publish(string source, Entry e, Hashes hashes)
     {
-        BeforeWrite();
+        context.BeforeWrite();
         string obj = ObjectPath(e);
         if (!hashes.Matches(obj, e))
         {
@@ -37,8 +35,8 @@ internal sealed class SharedPool(WorkspaceContext context)
     }
     public SharedSummary Share(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes)
     {
-        BeforeWrite(true);
-        Log($"整理{c.ScopeName}共享资源关系…");
+        context.BeforeWrite(true);
+        context.Log($"整理{c.ScopeName}共享资源关系…");
         var groups = c.ClientsInOrder.SelectMany(client => metadata[client.Info.Id].Files.Where(c.Game.CanShare).Select(entry => (Client: client, Entry: entry)))
             .GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Select(x => x.Client.Info.Id).Distinct().Count() > 1).ToArray();
         int shared = 0;
@@ -52,7 +50,7 @@ internal sealed class SharedPool(WorkspaceContext context)
                 var entries = group.ToList();
                 var first = entries[0];
                 progress.Report($"已共享 {bytes / 1073741824.0:F2} GiB · {first.Entry.Name}");
-                BeforeWrite();
+                context.BeforeWrite();
                 var paths = entries.Select(entry => Paths.Safe(entry.Client.Directory, entry.Entry.Name)).ToArray();
                 if (!hashes.AlreadyShared(ObjectPath(first.Entry), paths, first.Entry))
                 {
@@ -62,7 +60,7 @@ internal sealed class SharedPool(WorkspaceContext context)
                     string obj = Publish(paths[0], first.Entry, hashes);
                     for (int at = 0; at < entries.Count; at++)
                     {
-                        BeforeWrite();
+                        context.BeforeWrite();
                         hashes.PublishVerified(obj, paths[at], entries[at].Entry, true);
                     }
                 }
@@ -84,7 +82,7 @@ internal sealed class SharedPool(WorkspaceContext context)
         int processed = 0, removed = 0;
         foreach (var file in Paths.Files(root, ct, path => progress.Report($"检查共享资源：{path}")))
         {
-            BeforeWrite();
+            context.BeforeWrite();
             string md5 = Path.GetFileNameWithoutExtension(file);
             if (Path.GetExtension(file) == ".asset" && Hashes.IsDigest(md5) && Path.GetFileName(Path.GetDirectoryName(file)) == md5[..2] && Native.Stat(file).Links == 1)
             {

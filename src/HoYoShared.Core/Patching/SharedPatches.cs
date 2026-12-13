@@ -14,24 +14,16 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
     string Root => Paths.Safe(settings.DataDir, "patches");
     string Journal => Paths.Safe(Root, "journal.json");
     string Records => Paths.Safe(Root, "journal.records");
-    internal sealed record Reference(string Client, string Name);
-    internal sealed record Range(long Offset, long Size);
-    internal sealed record Plan(Entry Previous, Entry Latest, Reference[] References, string Identity, string Fingerprint, long ChangeTime, string? SourceKey, uint Links, Chunk[] Changes, Range[] Ranges)
-    {
-        public long UndoBytes => Ranges.Sum(range => range.Size);
-    }
-    sealed record Record(string Previous, string Latest, long Size, string Identity, Reference[] References, Range[] Ranges, string UndoDigest);
+    sealed record Record(string Previous, string Latest, long Size, string Identity, PatchReference[] References, PatchRange[] Ranges, string UndoDigest);
     sealed record State(string Tool, int Schema, string Game, string Transaction, List<Record> Records);
     sealed record Envelope(string Payload, string Digest);
-    string Pool(string digest) => layout.ObjectPath(digest);
     string Undo(string transaction, int index) => Paths.Safe(Root, transaction + "-" + index + ".undo");
-    string ClientPath(Reference reference) => Paths.Safe(settings.ClientDirectory(reference.Client), reference.Name);
+    string ClientPath(PatchReference reference) => Paths.Safe(settings.ClientDirectory(reference.Client), reference.Name);
     void KnownLinks(Record record, Native.FileInfo info, string transaction)
     {
-        var layout = new WorkspaceLayout(settings);
         var paths = record.References.SelectMany(reference => new[] { ClientPath(reference),
             Paths.Safe(layout.Stage(reference.Client), reference.Name), Paths.Safe(layout.Backup(transaction, reference.Client), reference.Name) })
-            .Concat([Pool(record.Previous), Pool(record.Latest)]).Distinct(StringComparer.OrdinalIgnoreCase);
+            .Concat([layout.ObjectPath(record.Previous), layout.ObjectPath(record.Latest)]).Distinct(StringComparer.OrdinalIgnoreCase);
         if (paths.Count(path => Native.TryStat(path)?.Id == info.Id) != info.Links)
             throw new IOException("共享文件包含未识别的引用，请保留恢复数据。");
     }
@@ -122,65 +114,6 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
         }
         return state;
     }
-    public IReadOnlyList<Plan> PlanUpdate(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Transaction transaction, CancellationToken token)
-    {
-        var layout = new WorkspaceLayout(settings);
-        var previous = settings.Clients.ToDictionary(client => client.Id, client =>
-            Json.ReadCache<Manifest>(layout.Manifest(client.Id))?.Files.ToDictionary(entry => settings.Game.Normalize(entry.Name), StringComparer.OrdinalIgnoreCase));
-        var plans = new List<Plan>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var groups = settings.Clients.SelectMany(client => metadata[client.Id].Files.Where(settings.Game.CanShare)
-            .Select(entry => (Client: client.Id, Entry: entry))).GroupBy(item => settings.Game.Normalize(item.Entry.Name), StringComparer.OrdinalIgnoreCase);
-        foreach (var group in groups)
-        {
-            token.ThrowIfCancellationRequested();
-            var files = group.OrderBy(item => item.Client == "cn" ? 0 : 1).ToArray();
-            if (files.Length < 2 || files.Select(item => item.Client).Distinct().Count() != files.Length)
-                continue;
-            var latest = files[0].Entry;
-            var old = previous[files[0].Client]?.GetValueOrDefault(group.Key);
-            if (old == null || latest.Md5 == old.Md5 || latest.Size != old.Size || latest.Size <= 0
-                || files.Any(item => item.Entry.Md5 != latest.Md5 || item.Entry.Size != latest.Size
-                    || previous[item.Client]?.GetValueOrDefault(group.Key) is not { } prior || prior.Md5 != old.Md5 || prior.Size != old.Size))
-                continue;
-            ManifestParser.Validate(old);
-            ManifestParser.Validate(latest);
-            var before = old.Chunks.OrderBy(chunk => chunk.Offset).ToArray();
-            var after = latest.Chunks.OrderBy(chunk => chunk.Offset).ToArray();
-            if (before.Length != after.Length || before.Any(chunk => chunk.Size <= 0)
-                || before.Where((chunk, i) => chunk.Offset != after[i].Offset || chunk.Size != after[i].Size).Any())
-                continue;
-            var ranges = new List<Range>();
-            var changes = after.Where((chunk, i) => chunk.Size > 0 && chunk.Md5 != before[i].Md5).ToArray();
-            foreach (var chunk in changes)
-            {
-                if (ranges.Count > 0 && ranges[^1].Offset + ranges[^1].Size == chunk.Offset)
-                    ranges[^1] = ranges[^1] with { Size = ranges[^1].Size + chunk.Size };
-                else
-                    ranges.Add(new(chunk.Offset, chunk.Size));
-            }
-            long undo = ranges.Sum(range => range.Size);
-            if (undo == 0 || undo >= latest.Size - undo || Path.Exists(Pool(latest.Md5)))
-                continue;
-            string path = Pool(old.Md5);
-            var info = Native.TryStat(path);
-            int staged = files.Count(item => Json.Read<StageMarker>(Paths.Safe(layout.Stage(item.Client), WorkspaceLayout.StageMarker))
-                is { Tool: WorkspaceLayout.MarkerTool } marker && marker.GameId == settings.GameId && marker.Transaction == transaction.Id && marker.Region == item.Client
-                && Native.TryStat(Paths.Safe(layout.Stage(item.Client), item.Entry.Name))?.Id == info?.Id);
-            if (info == null || info.Length != old.Size || info.Links != files.Length + staged + 1
-                || (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.Compressed | FileAttributes.Encrypted | FileAttributes.SparseFile)) != 0
-                || files.Any(item => Native.TryStat(Paths.Safe(settings.ClientDirectory(item.Client), item.Entry.Name))?.Id != info.Id)
-                || !seen.Add(info.Id))
-                continue;
-            using var verified = hashes.OpenForVerification(path, old, token);
-            bool? known = verified?.KnownMatch();
-            if (verified == null || known == false || verified.Identity != info.Id || Native.Stat(path).Fingerprint != info.Fingerprint)
-                continue;
-            plans.Add(new(old, latest, files.Select(item => new Reference(item.Client, item.Entry.Name)).ToArray(), info.Id, info.Fingerprint, Native.ChangeTime(path),
-                known == true && verified.Key?.StartsWith("usn:", StringComparison.Ordinal) == true ? verified.Key : null, info.Links, changes, ranges.ToArray()));
-        }
-        return plans;
-    }
     static async Task<string> Digest(FileStream file)
     {
         file.Position = 0;
@@ -208,13 +141,13 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             done += count;
         }
     }
-    public async Task<IReadOnlyList<Plan>> Apply(IReadOnlyList<Plan> plans, string transaction, Hashes hashes, IoScheduler io,
+    public async Task<IReadOnlyList<PatchPlan>> Apply(IReadOnlyList<PatchPlan> plans, string transaction, Hashes hashes, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer,
         Action beforeWrite, Action<string> boundary, StageProgress progress, CancellationToken token)
     {
         if (plans.Count == 0)
             return [];
-        var applied = new List<Plan>();
+        var applied = new List<PatchPlan>();
         Owned(true);
         if (File.Exists(Journal))
             throw new IOException("请先恢复上次局部更新。");
@@ -228,7 +161,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
         {
             token.ThrowIfCancellationRequested();
             beforeWrite();
-            string path = Pool(plan.Previous.Md5);
+            string path = layout.ObjectPath(plan.Previous.Md5);
             long undoBytes = plan.UndoBytes;
             FileStream? owned = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.RandomAccess);
             var file = owned;
@@ -237,7 +170,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                 var info = Native.Stat(file.SafeFileHandle);
                 if (info.Fingerprint != plan.Fingerprint || info.Id != plan.Identity || info.Links != plan.Links
                     || plan.References.Any(reference => Native.TryStat(ClientPath(reference))?.Id != info.Id)
-                    || Path.Exists(Pool(plan.Latest.Md5)))
+                    || Path.Exists(layout.ObjectPath(plan.Latest.Md5)))
                     throw new IOException("共享文件在准备局部更新后发生变化，请重新检查。");
                 if (Native.ChangeTime(file.SafeFileHandle) != plan.ChangeTime)
                 {
@@ -264,7 +197,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                     {
                         // When a full source check is necessary, capture undo during that
                         // same pass instead of reading the dirty regions a second time.
-                        foreach (var range in fast || !trusted ? [new Range(0, plan.Previous.Size)] : plan.Ranges)
+                        foreach (var range in fast || !trusted ? [new PatchRange(0, plan.Previous.Size)] : plan.Ranges)
                         {
                             long position = range.Offset, end = range.Offset + range.Size;
                             while (position < end)
@@ -400,7 +333,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             // Verify every undo payload and file identity before restoring any bytes.
             foreach (var (record, index) in state.Records.Select((record, index) => (record, index)))
             {
-                string path = Pool(record.Previous), next = Pool(record.Latest);
+                string path = layout.ObjectPath(record.Previous), next = layout.ObjectPath(record.Latest);
                 var info = Native.TryStat(path);
                 if (info == null && !committed || info != null && (info.Id != record.Identity || info.Length != record.Size))
                     throw new IOException("待恢复的共享文件身份发生变化，请保留恢复数据。");
@@ -441,7 +374,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             foreach (var (record, index) in state.Records.Select((record, index) => (record, index)).Reverse())
             {
                 beforeWrite();
-                string path = Pool(record.Previous), next = Pool(record.Latest);
+                string path = layout.ObjectPath(record.Previous), next = layout.ObjectPath(record.Latest);
                 if (!committed)
                 {
                     var backup = protectedFiles[index];

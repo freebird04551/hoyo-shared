@@ -347,9 +347,8 @@ internal static class SharedPatchTests
         var cold = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ColdPlan"));
         using (var source = new Source(true))
         using (var hashes = new Hashes(Path.Combine(cold.Root, "EmptyHashes"), progress: (_, _) => throw new Exception("Planning read file contents")))
-        using (var patches = new SharedPatches(cold))
         {
-            var plans = patches.PlanUpdate(cold.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes,
+            var plans = PatchPlanner.Create(cold, cold.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes,
                 new Transaction(Guid.NewGuid().ToString("N"), "building", []), default);
             Test("Cold-cache patch planning performs metadata checks without reading file contents", plans.Count == 1 && plans[0].SourceKey == null);
         }
@@ -363,7 +362,7 @@ internal static class SharedPatchTests
             var io = new IoScheduler();
             using var occupied = io.TryReserve(io.Policy.PayloadBytes - 32 * 1024);
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
-            var plans = patches.PlanUpdate(limited.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes, transaction, default);
+            var plans = PatchPlanner.Create(limited, limited.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes, transaction, default);
             patches.Apply(plans, transaction.Id, hashes, io, (_, chunk, write, token) =>
                 write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult();
             Test("A constrained aggregate budget retains the full-read patch fallback", Hashes.Digest(Resource(limited, "cn")) == Hashes.Digest(Source.Bytes(true)));
@@ -379,7 +378,7 @@ internal static class SharedPatchTests
         using (var patches = new SharedPatches(coldBad))
         {
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
-            var plans = patches.PlanUpdate(coldBad.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes, transaction, default);
+            var plans = PatchPlanner.Create(coldBad, coldBad.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes, transaction, default);
             var applied = patches.Apply(plans, transaction.Id, hashes, new IoScheduler(), (_, chunk, write, token) =>
                 write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult();
             patches.Finish(transaction.Id, false, () => { });
@@ -512,7 +511,7 @@ internal static class SharedPatchTests
         {
             var metadata = changedSource.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id));
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
-            var plans = patches.PlanUpdate(metadata, hashes, transaction, default);
+            var plans = PatchPlanner.Create(changedSource, metadata, hashes, transaction, default);
             string path = Resource(changedSource, "cn");
             DateTime stamp = File.GetLastWriteTimeUtc(path);
             byte[] damaged = Source.Bytes(false);

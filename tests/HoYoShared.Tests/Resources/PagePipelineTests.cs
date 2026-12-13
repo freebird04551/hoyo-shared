@@ -67,7 +67,7 @@ internal static class PagePipelineTests
             Test("Coalescing retains the complete raw-block digest check", rejected);
         }
         string root = Path.Combine(temporaryRoot, "PagePipeline");
-        var settings = Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN"))]);
+        var settings = TestFixtures.Workspace(root, "genshin", "cn");
         byte[] saved = new byte[4 * 4096];
         new Random(963).NextBytes(saved);
         var chunks = Enumerable.Range(0, 4).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.Digest(saved.AsSpan(i * 4096, 4096).ToArray()) }).ToList();

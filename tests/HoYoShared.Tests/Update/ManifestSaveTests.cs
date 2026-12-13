@@ -78,7 +78,7 @@ internal static class ManifestSaveTests
         try { Native.FinalPath(Path.Combine(root, "absent")); } catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { missing = true; }
         Test("Native path query failures retain their original error codes", missing);
 
-        var settings = Settings.Create(Path.Combine(root, "Integration"), "genshin", [new("cn", Path.Combine(root, "Integration", "CN"))]);
+        var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");
         Directory.CreateDirectory(settings.ClientDirectory("cn"));
         File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
         using var source = new Source(settings.Game, manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" }] });

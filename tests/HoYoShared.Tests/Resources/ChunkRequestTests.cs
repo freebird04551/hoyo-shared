@@ -54,7 +54,7 @@ internal static class ChunkRequestTests
         Test("Failed requests are removed so a later attempt can succeed", ReferenceEquals(await requests.Get(key, Read, timeout.Token), bytes));
 
         string root = Path.Combine(temporaryRoot, "SharedChunkIntegration");
-        var settings = Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN"))]);
+        var settings = TestFixtures.Workspace(root, "genshin", "cn");
         Directory.CreateDirectory(settings.ClientDirectory("cn"));
         File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
         using var source = new RepeatedSource(settings.Game);

@@ -49,12 +49,12 @@ internal static class MaintenanceTests
                 && upgrade.Clients.All(x => Paths.Version(x.Directory) == "1.0.0") && File.Exists(new WorkspaceLayout(upgrade).TransactionFile)));
 
         var alternate = SettingsAt("OtherWorkspace") with { Clients = settings.Clients };
-        using (Engine.Lock(settings))
+        using (WorkspaceLease.Acquire(settings))
         {
-            Test("Different resource directories cannot process the same client concurrently", () => Assert(Rejected(() => { using var lease = Engine.Lock(alternate); })));
-            Test("Independent client directories can be processed concurrently", () => { using var lease = Engine.Lock(upgrade); });
+            Test("Different resource directories cannot process the same client concurrently", () => Assert(Rejected(() => { using var lease = WorkspaceLease.Acquire(alternate); })));
+            Test("Independent client directories can be processed concurrently", () => { using var lease = WorkspaceLease.Acquire(upgrade); });
         }
-        Test("Directory leases are released after a failed overlapping acquisition", () => { using var lease = Engine.Lock(alternate); });
+        Test("Directory leases are released after a failed overlapping acquisition", () => { using var lease = WorkspaceLease.Acquire(alternate); });
 
         string index = Path.Combine(root, "Index", "library.json");
         Json.Write(index, new GameLibrary());

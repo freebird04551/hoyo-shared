@@ -78,17 +78,12 @@ internal static class MultiGameTests
 
         byte[] resource = Encoding.UTF8.GetBytes("identical immutable fixture content across channels and games");
         byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
-        Entry FileEntry(string name, byte[] data, bool china) => new()
-        {
-            Name = name, Md5 = Hashes.Digest(data), Size = data.Length,
-            Chunks = [new() { Id = Hashes.Digest(data), Md5 = Hashes.Digest(data), Size = data.Length, CompressedSize = data.Length }],
-            Download = new() { UrlPrefix = china ? "https://fixture.mihoyo.com" : "https://fixture.hoyoverse.com" }
-        };
+        const string domestic = "https://fixture.mihoyo.com", overseas = "https://fixture.hoyoverse.com";
         var resourceIds = new HashSet<string>();
         foreach (var game in GameCatalog.All)
         {
             string root = Path.Combine(temporaryRoot, "Games", game.Id);
-            var settings = Settings.Create(root, game.Id, [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
+            var settings = TestFixtures.Workspace(root, game.Id, "cn", "global");
             Directory.CreateDirectory(settings.DataDir);
             foreach (var client in settings.ClientsInOrder)
             {
@@ -98,11 +93,17 @@ internal static class MultiGameTests
             Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
             var cn = game.Client("cn"); var global = game.Client("global");
             string bundleName = "/StreamingAssets/Asb/common" + (game.Id == "starrail" ? ".block" : game.Id == "genshin" ? ".blk" : ".unity3d");
-            var cnManifest = new Manifest { Version = "2.0.0", Entries = [FileEntry(cn.DataDirectory + bundleName, resource, true), FileEntry(cn.Executable, executable, true)] };
-            var glManifest = new Manifest { Version = game.Id is "genshin" or "honkai3" ? "1.0.0" : "2.0.0", Entries = [FileEntry(global.DataDirectory + bundleName, resource, false), FileEntry(global.Executable, executable, false)] };
+            var cnManifest = TestFixtures.ClientManifest(cn, "2.0.0", bundleName, resource, executable, domestic);
+            var glManifest = TestFixtures.ClientManifest(global, game.Id is "genshin" or "honkai3" ? "1.0.0" : "2.0.0",
+                bundleName, resource, executable, overseas);
             using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
             using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
-            engine.Update().GetAwaiter().GetResult();
+            var result = engine.Update().GetAwaiter().GetResult();
+            var state = Json.Read<JsonElement>(new WorkspaceLayout(settings).StateFile);
+            Test(game.Id + " returns the committed version and sharing statistics", () =>
+                result.Version == (cnManifest.Version == glManifest.Version ? cnManifest.Version : "mixed") &&
+                result.Version == state.GetProperty("version").GetString() && result.SharedFiles == state.GetProperty("shared_files").GetInt32() &&
+                result.SharedBytes == state.GetProperty("shared_bytes").GetInt64() && result.SavedBytes == state.GetProperty("saved_bytes").GetInt64());
             var cnp = settings.ClientsInOrder.Single(x => x.Info.Id == "cn");
             var glp = settings.ClientsInOrder.Single(x => x.Info.Id == "global");
             var shared = Native.Stat(Paths.Safe(cnp.Directory, cnManifest.Entries[0].Name));
@@ -142,10 +143,10 @@ internal static class MultiGameTests
 
         var rail = GameCatalog.Get("starrail");
         string singleRoot = Path.Combine(temporaryRoot, "SingleClient");
-        var single = Settings.Create(singleRoot, rail.Id, [new("global", Path.Combine(singleRoot, "Global"))]);
+        var single = TestFixtures.Workspace(singleRoot, rail.Id, "global");
         Directory.CreateDirectory(single.Clients[0].Directory);
-        var railFile = FileEntry("StarRail_Data/StreamingAssets/single.unity3d", resource, true);
-        var singleCn = new Manifest { Version = "2.0.0", Entries = [railFile, FileEntry("StarRail.exe", executable, true)] };
+        var railFile = TestFixtures.FileEntry("StarRail_Data/StreamingAssets/single.unity3d", resource, domestic);
+        var singleCn = new Manifest { Version = "2.0.0", Entries = [railFile, TestFixtures.FileEntry("StarRail.exe", executable, domestic)] };
         using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable }))
         using (var engine = new Engine(single, _ => { }, source: source) { IdleCheck = () => { } })
         {

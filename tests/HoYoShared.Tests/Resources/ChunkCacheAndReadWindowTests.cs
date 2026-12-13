@@ -2,7 +2,7 @@ using System.Buffers;
 using HoYoShared.Core;
 using ZstdSharp;
 
-internal static class RemainingOptimizationTests
+internal static class ChunkCacheAndReadWindowTests
 {
     public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
     static async Task<int> RunAsync(string temporaryRoot)
@@ -11,7 +11,7 @@ internal static class RemainingOptimizationTests
         void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
         void Seed(string directory, string md5, byte[] content, bool compressed = false)
         { string path = Paths.Safe(directory, "chunks/" + md5 + (compressed ? ".zchunk" : ".chunk")); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
-        string root = Path.Combine(temporaryRoot, "RemainingOptimizations"); Directory.CreateDirectory(root);
+        string root = Path.Combine(temporaryRoot, "ChunkCacheAndReadWindow"); Directory.CreateDirectory(root);
         var messages = new List<string>();
         var progress = new StageProgress(messages.Add);
         var probe = new FormattingProbe();
@@ -68,7 +68,7 @@ internal static class RemainingOptimizationTests
             Test("Cancelling cached block reads leaves resumable cache files intact", stopped && File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
         }
 
-        var settings = Settings.Create(Path.Combine(root, "Maintenance"), "genshin", [new("cn", Path.Combine(root, "Maintenance", "CN"))]);
+        var settings = TestFixtures.Workspace(Path.Combine(root, "Maintenance"), "genshin", "cn");
         Seed(settings.CacheDir, chunk.Md5, encoded, true);
         Seed(settings.CacheDir, tiny.Md5, [1, 2, 3]);
         string current = Paths.Safe(settings.CacheDir, "chunks/" + chunk.Md5 + ".zchunk");
@@ -126,7 +126,7 @@ internal static class RemainingOptimizationTests
             Test("A truncated batch still provides valid prefix blocks and rejects missing ranges", first.Span.SequenceEqual(localBytes[..4096]) && rejected);
         }
 
-        var resume = Settings.Create(Path.Combine(root, "Resume"), "genshin", [new("cn", Path.Combine(root, "Resume", "CN"))]);
+        var resume = TestFixtures.Workspace(Path.Combine(root, "Resume"), "genshin", "cn");
         var resource = new Entry { Name = "resumed.bin", Size = bytes.Length, Md5 = chunk.Md5, Chunks = [chunk], Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
         string output = Path.Combine(resume.Root, "output.bin"); Directory.CreateDirectory(resume.Root); File.WriteAllText(output, "original");
         using (var cancel = new CancellationTokenSource())
@@ -134,7 +134,7 @@ internal static class RemainingOptimizationTests
         using (var engine = new Engine(resume, message => { if (message.Contains("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
         {
             bool stopped = false;
-            try { await engine.Reconstruct(resource, output, [], []); } catch (OperationCanceledException) { stopped = true; }
+            try { await engine.Resources.Reconstruct(resource, output, [], []); } catch (OperationCanceledException) { stopped = true; }
             Test("Cancellation keeps the original target and verified partial without a second block-cache write", stopped && File.ReadAllText(output) == "original"
                 && Paths.Files(Path.Combine(resume.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))
                 && !File.Exists(Paths.Safe(resume.CacheDir, "chunks/" + chunk.Md5 + ".zchunk")) && !File.Exists(output + ".hoyo-part"));
@@ -142,7 +142,7 @@ internal static class RemainingOptimizationTests
         using (var source = new CompressedSource(resume.Game, encoded))
         using (var engine = new Engine(resume, _ => { }, source: source))
         {
-            await engine.Reconstruct(resource, output, [], []);
+            await engine.Resources.Reconstruct(resource, output, [], []);
             Test("Cancelled reconstruction resumes from its verified partial without another download", source.Requests == 0 && Hashes.Digest(output) == resource.Md5);
         }
         string damaged = Path.Combine(root, "damaged-source.bin");
@@ -153,7 +153,7 @@ internal static class RemainingOptimizationTests
         using (var engine = new Engine(resume, _ => { }, source: source))
         {
             string target = Path.Combine(root, "fallback.bin");
-            await engine.Reconstruct(rebuilt, target, fallback, []);
+            await engine.Resources.Reconstruct(rebuilt, target, fallback, []);
             Test("A corrupt member of a batched read falls back independently without discarding valid members", source.Requests == 0 && Hashes.Digest(target) == rebuilt.Md5);
         }
         return passed;

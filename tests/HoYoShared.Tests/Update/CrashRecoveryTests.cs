@@ -90,7 +90,7 @@ internal static class CrashRecoveryTests
     static string Resource(Settings settings, string client) => Path.Combine(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory, "StreamingAssets", "test.blk");
     static Settings Prepare(string root, string gameId)
     {
-        var settings = Settings.Create(root, gameId, [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
+        var settings = TestFixtures.Workspace(root, gameId, "cn", "global");
         foreach (var client in settings.ClientsInOrder)
         {
             Directory.CreateDirectory(client.Directory);

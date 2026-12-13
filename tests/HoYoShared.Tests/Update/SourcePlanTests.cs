@@ -9,7 +9,7 @@ internal static class SourcePlanTests
         void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
         bool Rejected(Action action) { try { action(); return false; } catch (IOException) { return true; } }
         string root = Path.Combine(temporaryRoot, "SourcePlans");
-        var settings = Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global")), new("bili", Path.Combine(root, "Bili"))]);
+        var settings = TestFixtures.Workspace(root, "genshin", "cn", "global", "bili");
         byte[] bytes = [1, 2, 3];
         Entry EntryFor(string region) => new() { Name = settings.Game.Client(region).DataDirectory + "/StreamingAssets/common.blk", Md5 = Hashes.Digest(bytes), Size = bytes.Length,
             Chunks = [new() { Id = region + "-chunk", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = bytes.Length }],

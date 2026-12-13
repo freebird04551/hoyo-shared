@@ -7,7 +7,7 @@ using HoYoShared.Core;
 using Microsoft.Data.Sqlite;
 using ZstdSharp;
 
-internal static class NtfsUpgradeTests
+internal static class JournalAndResourceIndexTests
 {
     public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
     static async Task<int> RunAsync(string temporaryRoot)
@@ -15,7 +15,7 @@ internal static class NtfsUpgradeTests
         int passed = 0;
         void Test(string name, bool ok)
         { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
-        string root = Path.Combine(temporaryRoot, "NtfsUpgrade");
+        string root = Path.Combine(temporaryRoot, "JournalAndResourceIndex");
         Directory.CreateDirectory(root);
         var low = new MemoryPolicy(() => 0);
         var high = new MemoryPolicy(() => 16L << 30);
@@ -258,14 +258,14 @@ internal static class NtfsUpgradeTests
             await official.StreamChunk(entryLarge, chunk, async (offset, bytes, token) => { if (offset == 0) early = handler.ReadBytes < encoded.Length; maximum = Math.Max(maximum, bytes.Length); output.Position = offset; await output.WriteAsync(bytes, token); }, io, default);
             Test("Large compressed chunks reach their destination before the full response is buffered", early && maximum <= BlockPipeline.PageSize && output.ToArray().SequenceEqual(large));
         }
-        var settings = Settings.Create(Path.Combine(root, "Streaming"), "genshin", [new("cn", Path.Combine(root, "Streaming", "CN"))]);
+        var settings = TestFixtures.Workspace(Path.Combine(root, "Streaming"), "genshin", "cn");
         string first = Path.Combine(settings.Root, "first"), second = Path.Combine(settings.Root, "second");
         Directory.CreateDirectory(settings.Root);
         using (var handler = new Handler(encoded))
         using (var official = new StreamingOfficial(settings.Game, handler))
         using (var engine = new Engine(settings, _ => { }, source: official))
         {
-            await Task.WhenAll(engine.Reconstruct(entryLarge, first, [], []), engine.Reconstruct(entryLarge, second, [], []));
+            await Task.WhenAll(engine.Resources.Reconstruct(entryLarge, first, [], []), engine.Resources.Reconstruct(entryLarge, second, [], []));
             Test("Concurrent large-block consumers share one streamed download and publish checked files", handler.Requests == 1 && Hashes.Digest(first) == chunk.Md5 && Hashes.Digest(second) == chunk.Md5 && Native.Stat(first).Id != Native.Stat(second).Id);
         }
         byte[] tiny = content[..4096];
@@ -277,10 +277,10 @@ internal static class NtfsUpgradeTests
         using (var engine = new Engine(settings, _ => { }, source: official))
         {
             string mixedTarget = Path.Combine(settings.Root, "mixed");
-            await engine.Reconstruct(mixedEntry, mixedTarget, [], []);
+            await engine.Resources.Reconstruct(mixedEntry, mixedTarget, [], []);
             Test("Buffered small writes and concurrent streamed ranges preserve exact file offsets", Hashes.Digest(mixedTarget) == mixedEntry.Md5);
         }
-        var mixedSettings = Settings.Create(Path.Combine(root, "MixedCheckpoint"), "genshin", [new("cn", Path.Combine(root, "MixedCheckpoint", "CN"))]);
+        var mixedSettings = TestFixtures.Workspace(Path.Combine(root, "MixedCheckpoint"), "genshin", "cn");
         byte[] checkedBytes = new byte[22 << 20];
         new Random(712).NextBytes(checkedBytes);
         var checkedChunks = Enumerable.Range(0, 96).Select(i => new Chunk { Offset = i * 65536L, Size = 65536, Md5 = Hashes.Digest(checkedBytes.AsSpan(i * 65536, 65536).ToArray()) }).ToList();
@@ -319,7 +319,7 @@ internal static class NtfsUpgradeTests
         catch (BlockWriteFailure failure) { destinationFailed = ReferenceEquals(failure.InnerException, writeError); }
         Test("Destination write errors are terminal rather than treated as damaged source caches", destinationFailed);
         string badRoot = Path.Combine(root, "BadStream");
-        var bad = Settings.Create(badRoot, "genshin", [new("cn", Path.Combine(badRoot, "CN"))]);
+        var bad = TestFixtures.Workspace(badRoot, "genshin", "cn");
         Directory.CreateDirectory(badRoot);
         string live = Path.Combine(badRoot, "live");
         File.WriteAllText(live, "original");
@@ -327,13 +327,13 @@ internal static class NtfsUpgradeTests
         using (var official = new StreamingOfficial(bad.Game, new Handler(encoded)))
         using (var engine = new Engine(bad, _ => { }, source: official))
             try
-            { await engine.Reconstruct(entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, [], []); }
+            { await engine.Resources.Reconstruct(entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, [], []); }
             catch (InvalidDataException) { rejected = true; }
         Test("A compressed-checksum failure cannot publish streamed but uncommitted bytes", rejected && File.ReadAllText(live) == "original");
         byte[] other = (byte[])large.Clone();
         other[0] ^= 1;
         byte[] encodedOther = compressor.Wrap(other).ToArray();
-        var splitSettings = Settings.Create(Path.Combine(root, "SharedFailure"), "genshin", [new("cn", Path.Combine(root, "SharedFailure", "CN"))]);
+        var splitSettings = TestFixtures.Workspace(Path.Combine(root, "SharedFailure"), "genshin", "cn");
         Directory.CreateDirectory(splitSettings.Root);
         string failedTarget = Path.Combine(splitSettings.Root, "failed"), survivor = Path.Combine(splitSettings.Root, "survivor");
         File.WriteAllText(failedTarget, "original");
@@ -344,8 +344,8 @@ internal static class NtfsUpgradeTests
         using (var official = new StreamingOfficial(splitSettings.Game, handler))
         using (var engine = new Engine(splitSettings, _ => { }, source: official))
         {
-            var failed = engine.Reconstruct(owner, failedTarget, [], []);
-            var survived = engine.Reconstruct(entryLarge with { Chunks = [slow] }, survivor, [], []);
+            var failed = engine.Resources.Reconstruct(owner, failedTarget, [], []);
+            var survived = engine.Resources.Reconstruct(entryLarge with { Chunks = [slow] }, survivor, [], []);
             bool firstFailed = false;
             try
             { await failed; }

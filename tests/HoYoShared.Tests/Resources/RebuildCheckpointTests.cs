@@ -3,7 +3,7 @@ using System.Net;
 using HoYoShared.Core;
 using ZstdSharp;
 
-internal static class NtfsOptimizationTests
+internal static class RebuildCheckpointTests
 {
     static readonly byte[][] blocks = Enumerable.Range(0, 4).Select(i => { byte[] value = new byte[32768]; new Random(890 + i).NextBytes(value); return value; }).ToArray();
     static Entry Resource() => new()
@@ -14,7 +14,7 @@ internal static class NtfsOptimizationTests
         Chunks = blocks.Select((x, i) => new Chunk { Id = "b" + i, Md5 = Hashes.Digest(x), Size = x.Length, Offset = (long)i * x.Length, CompressedSize = x.Length }).ToList(),
         Download = new() { UrlPrefix = "https://fixture.mihoyo.com" }
     };
-    static Settings At(string root) => Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN"))]);
+    static Settings At(string root) => TestFixtures.Workspace(root, "genshin", "cn");
     public static int Child(string root, bool removeRecord)
     {
         string relative = Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(root));
@@ -38,7 +38,7 @@ internal static class NtfsOptimizationTests
         int passed = 0;
         void Test(string name, bool ok)
         { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
-        string root = Path.Combine(temporaryRoot, "NtfsOptimization");
+        string root = Path.Combine(temporaryRoot, "RebuildCheckpoint");
         var entry = Resource();
         foreach (bool corrupt in new[] { false, true })
         {
@@ -58,7 +58,7 @@ internal static class NtfsOptimizationTests
             { using var file = File.OpenWrite(partial); file.WriteByte((byte)(blocks[0][0] ^ 1)); }
             using var source = new Source(settings.Game);
             using (var engine = new Engine(settings, _ => { }, source: source))
-                await engine.Reconstruct(entry, target, [], []);
+                await engine.Resources.Reconstruct(entry, target, [], []);
             Test(corrupt ? "Resume rechecks completed ranges and repairs only the corrupt or missing blocks" : "Resume preserves completed ranges and downloads only missing blocks",
                 source.Requests.Count == (corrupt ? 3 : 2) && !source.Requests.Contains("b1") && Hashes.Digest(target) == entry.Md5 && !File.Exists(partial)
                 && !File.GetAttributes(target).HasFlag(FileAttributes.SparseFile));
@@ -72,10 +72,10 @@ internal static class NtfsOptimizationTests
         {
             string first = Path.Combine(merged.Root, "first.bin"), second = Path.Combine(merged.Root, "second.bin");
             var shareable = entry with { Name = merged.Game.Client("cn").DataDirectory + "/StreamingAssets/shared.blk" };
-            await engine.Reconstruct(shareable, first, [], [], hashes);
+            await engine.Resources.Reconstruct(shareable, first, [], [], hashes);
             bool rejected = false;
             try
-            { await engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes); }
+            { await engine.Resources.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes); }
             catch (InvalidDataException) { rejected = true; }
             Test("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
         }
@@ -88,7 +88,7 @@ internal static class NtfsOptimizationTests
         {
             bool stopped = false;
             try
-            { await engine.Reconstruct(entry, cancelledTarget, [], []); }
+            { await engine.Resources.Reconstruct(entry, cancelledTarget, [], []); }
             catch (OperationCanceledException) { stopped = true; }
             Test("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
                 && Directory.EnumerateFiles(Path.Combine(cancelled.CacheDir, "rebuild"), "*.data").Count() == 1);
@@ -96,7 +96,7 @@ internal static class NtfsOptimizationTests
         using (var source = new Source(cancelled.Game))
         using (var engine = new Engine(cancelled, _ => { }, source: source))
         {
-            await engine.Reconstruct(entry, cancelledTarget, [], []);
+            await engine.Resources.Reconstruct(entry, cancelledTarget, [], []);
             Test("A fully written cancelled file resumes without downloading or rewriting its blocks", source.Requests.Count == 0 && Hashes.Digest(cancelledTarget) == entry.Md5);
         }
         var protectedSettings = At(Path.Combine(root, "Protection"));
@@ -178,7 +178,7 @@ internal static class NtfsOptimizationTests
             string crashRoot = Path.Combine(root, removeRecord ? "ProcessKillNoRecord" : "ProcessKill");
             Directory.CreateDirectory(crashRoot);
             var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
-            foreach (string arg in new[] { typeof(NtfsOptimizationTests).Assembly.Location, "--rebuild-child", crashRoot, removeRecord.ToString() })
+            foreach (string arg in new[] { typeof(RebuildCheckpointTests).Assembly.Location, "--rebuild-child", crashRoot, removeRecord.ToString() })
                 start.ArgumentList.Add(arg);
             using (var child = Process.Start(start)!)
             {
@@ -201,7 +201,7 @@ internal static class NtfsOptimizationTests
             using (var engine = new Engine(crashSettings, _ => { }, source: source))
             {
                 string target = Path.Combine(crashRoot, "target.bin");
-                await engine.Reconstruct(entry, target, [], []);
+                await engine.Resources.Reconstruct(entry, target, [], []);
                 Test("A real process kill preserves durable blocks " + (removeRecord ? "without a bitmap record" : "with a bitmap record"), source.Requests.Count == 3 && !source.Requests.Contains("b0") && Hashes.Digest(target) == entry.Md5);
             }
         }

@@ -10,7 +10,7 @@ internal static class ReleaseSafetyTests
         void Test(string name, Func<bool> check) { if (!check()) throw new Exception(name); Console.WriteLine("PASS " + name); passed++; }
         bool Rejected(Action action) { try { action(); return false; } catch (IOException) { return true; } }
         string root = Path.Combine(temporaryRoot, "ReleaseSafety");
-        var settings = Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
+        var settings = TestFixtures.Workspace(root, "genshin", "cn", "global");
         foreach (var client in settings.Clients) Directory.CreateDirectory(client.Directory);
         foreach (string folder in new[] { settings.CacheDir, settings.DataDir, settings.SharedDir, settings.BackupDir }) Directory.CreateDirectory(folder);
         foreach (var invalid in new[] { settings with { Languages = null! }, settings with { DataDir = null! }, settings with { GameId = null! }, settings with { SharedDir = "" } })

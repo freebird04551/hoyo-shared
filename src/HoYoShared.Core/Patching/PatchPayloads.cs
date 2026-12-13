@@ -13,14 +13,14 @@ internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] part
     internal static int Limit(MemoryPolicy policy) => Math.Min(MaximumBytes, (policy.PayloadBytes - ScanBytes) / 3);
     internal sealed record Part(Chunk Chunk, byte[] Bytes);
     int next;
-    public static Task<PatchPayloads> Read(SharedPatches.Plan plan, IoScheduler io,
+    public static Task<PatchPayloads> Read(PatchPlan plan, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
     {
         if (plan.UndoBytes > MaximumBytes)
             throw new ArgumentOutOfRangeException(nameof(plan));
         return TryRead(plan, io, transfer, token) ?? throw new IOException("局部更新内存配额不足。");
     }
-    public static Task<PatchPayloads>? TryRead(SharedPatches.Plan plan, IoScheduler io,
+    public static Task<PatchPayloads>? TryRead(PatchPlan plan, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -39,7 +39,7 @@ internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] part
         var lease = io.TryReserve(checked((int)bytes + ScanBytes + providers));
         return lease == null ? null : Capture(plan, lease, transfer, token);
     }
-    static async Task<PatchPayloads> Capture(SharedPatches.Plan plan, IDisposable lease,
+    static async Task<PatchPayloads> Capture(PatchPlan plan, IDisposable lease,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
     {
         var parts = new Part[plan.Changes.Length];

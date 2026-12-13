@@ -6,7 +6,7 @@ using ZstdSharp;
 
 if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
 if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
-if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return NtfsOptimizationTests.Child(rebuildRoot, bool.Parse(removeRecord));
+if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return RebuildCheckpointTests.Child(rebuildRoot, bool.Parse(removeRecord));
 if (args is ["--patch-child", var patchRoot, var patchPhase]) return SharedPatchTests.Child(patchRoot, patchPhase);
 
 int count = 0;
@@ -35,19 +35,19 @@ try
     count += PatchPayloadTests.Run(root);
     count += PatchJournalTests.Run(root);
     count += SharedPatchTests.Run(root);
-    count += FlowOptimizationTests.Run(root);
-    count += DeltaOptimizationTests.Run(root);
+    count += CatalogBatchAndStreamTests.Run(root);
+    count += CatalogDeltaAndTransferTests.Run(root);
     count += PagePipelineTests.Run(root);
     count += PerformanceTuningTests.Run(root);
-    Test("MMKV reads registered game only", () => { using var j = Discovery.ReadLauncher(Map(("other", Value("{}")), ("hk4e_cn", Value("{\"installPath\":\"X:\\\\Game\"}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("installPath").GetString() == @"X:\Game"); });
-    Test("MMKV last write wins", () => { using var j = Discovery.ReadLauncher(Map(("hk4e_cn", Value("{\"n\":1}")), ("hk4e_cn", Value("{\"n\":2}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("n").GetInt32() == 2); });
-    Test("MMKV tombstone", () => Assert(Discovery.ReadLauncher(Map(("hk4e_cn", Value("{}")), ("hk4e_cn", null)), "hk4e_cn") == null));
-    Test("MMKV truncation", () => Throws(() => Discovery.ReadLauncher([255, 255, 255, 127, 0], "hk4e_cn")));
-    Test("MMKV missing game", () => Assert(Discovery.ReadLauncher(Map(("hk4e_global", Value("{}"))), "hk4e_cn") == null));
+    Test("MMKV reads registered game only", () => { using var j = LauncherRecords.Parse(Map(("other", Value("{}")), ("hk4e_cn", Value("{\"installPath\":\"X:\\\\Game\"}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("installPath").GetString() == @"X:\Game"); });
+    Test("MMKV last write wins", () => { using var j = LauncherRecords.Parse(Map(("hk4e_cn", Value("{\"n\":1}")), ("hk4e_cn", Value("{\"n\":2}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("n").GetInt32() == 2); });
+    Test("MMKV tombstone", () => Assert(LauncherRecords.Parse(Map(("hk4e_cn", Value("{}")), ("hk4e_cn", null)), "hk4e_cn") == null));
+    Test("MMKV truncation", () => Throws(() => LauncherRecords.Parse([255, 255, 255, 127, 0], "hk4e_cn")));
+    Test("MMKV missing game", () => Assert(LauncherRecords.Parse(Map(("hk4e_global", Value("{}"))), "hk4e_cn") == null));
     Test("MMKV rejects non-object game records", () =>
     {
         foreach (string json in new[] { "[]", "null", "1" })
-            Throws(() => Discovery.ReadLauncher(Map(("hk4e_cn", Value(json))), "hk4e_cn"));
+            Throws(() => LauncherRecords.Parse(Map(("hk4e_cn", Value(json))), "hk4e_cn"));
     });
     byte[] launcherOld = Map(("hk4e_cn", Value("{\"n\":1}"))), launcherNew = Map(("hk4e_cn", Value("{\"n\":2}")));
     string launcherRecord = Path.Combine(root, "launcher-record.dat");
@@ -56,7 +56,7 @@ try
         File.WriteAllBytes(launcherRecord, launcherNew);
         using (var writer = new FileStream(launcherRecord, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
         {
-            using var record = Discovery.ReadLauncherFile(launcherRecord, "hk4e_cn");
+            using var record = LauncherRecords.ReadFile(launcherRecord, "hk4e_cn");
             Assert(record!.RootElement.GetProperty("n").GetInt32() == 2 && writer.CanWrite);
         }
         Assert(File.ReadAllBytes(launcherRecord).SequenceEqual(launcherNew));
@@ -64,19 +64,19 @@ try
     Test("Changing installation snapshots are retried before accepting a stable record", () =>
     {
         int reads = 0;
-        using var record = Discovery.ReadLauncherSnapshots(() => reads++ == 0 ? launcherOld : launcherNew, "hk4e_cn", default);
+        using var record = LauncherRecords.ReadSnapshots(() => reads++ == 0 ? launcherOld : launcherNew, "hk4e_cn", default);
         Assert(record!.RootElement.GetProperty("n").GetInt32() == 2 && reads == 4);
     });
     Test("A temporarily incomplete installation record is retried", () =>
     {
         int reads = 0;
-        using var record = Discovery.ReadLauncherSnapshots(() => reads++ < 2 ? [0] : launcherNew, "hk4e_cn", default);
+        using var record = LauncherRecords.ReadSnapshots(() => reads++ < 2 ? [0] : launcherNew, "hk4e_cn", default);
         Assert(record!.RootElement.GetProperty("n").GetInt32() == 2 && reads == 4);
     });
     Test("Continuously changing installation records stop after bounded retries", () =>
     {
         int reads = 0;
-        Throws(() => Discovery.ReadLauncherSnapshots(() => reads++ % 2 == 0 ? launcherOld : launcherNew, "hk4e_cn", default));
+        Throws(() => LauncherRecords.ReadSnapshots(() => reads++ % 2 == 0 ? launcherOld : launcherNew, "hk4e_cn", default));
         Assert(reads == 8);
     });
     Test("Cancelling installation discovery interrupts its retry wait", () =>
@@ -87,14 +87,14 @@ try
         { if (++reads == 2) cancelled.CancelAfter(10); return [0]; }
         bool stopped = false;
         try
-        { Discovery.ReadLauncherSnapshots(Read, "hk4e_cn", cancelled.Token); }
+        { LauncherRecords.ReadSnapshots(Read, "hk4e_cn", cancelled.Token); }
         catch (OperationCanceledException) { stopped = true; }
         Assert(stopped && reads == 2);
     });
     Test("Oversized installation record headers are rejected before allocation", () =>
     {
         File.WriteAllBytes(launcherRecord, [255, 255, 255, 255, 0]);
-        Throws(() => Discovery.ReadLauncherFile(launcherRecord, "hk4e_cn"));
+        Throws(() => LauncherRecords.ReadFile(launcherRecord, "hk4e_cn"));
     });
     Test("Varint overflow", () => Throws(() => { int p = 0; BinaryData.Varint(Enumerable.Repeat((byte)255, 10).ToArray(), ref p); }));
     foreach (string bad in new[] { "../escape", "/root", "C:/file", "a/../b", "a/./b", "a//b", "a:ads", "a./b", "a /b", "CON.txt", "LPT1/x", "a?b" })
@@ -121,14 +121,14 @@ try
         Name = entry.Name.Replace("GenshinImpact_Data", "YuanShen_Data"),
         Chunks = [chunk with { Id = "cn-id" }]
     };
-    Test("CN chunk provider identity", () => Assert(Engine.Providers(new() { Entries = [national] })[(md5, bytes.Length)].Item2.Id == "cn-id"));
+    Test("CN chunk provider identity", () => Assert(ResourcePreparation.Providers(new() { Entries = [national] })[(md5, bytes.Length)].Item2.Id == "cn-id"));
     using (var compressor = new Compressor())
     {
         byte[] compressed = compressor.Wrap(bytes).ToArray();
         Test("Zstandard decompression", () => Assert(Official.Decode(compressed, new() { Compression = 1 }, bytes.Length).SequenceEqual(bytes)));
         Test("Decompression size bound", () => Throws(() => Official.Decode(bytes, new() { Compression = 0 }, bytes.Length + 1)));
     }
-    var settings = Settings.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN"))]);
+    var settings = TestFixtures.Workspace(root, "genshin", "global", "cn");
     foreach (var p in new[] { settings.ClientDirectory("global"), settings.ClientDirectory("cn"), settings.DataDir, settings.CacheDir, settings.SharedDir, settings.BackupDir })
         Directory.CreateDirectory(p);
     Test("Same NTFS volume configuration", settings.Validate);
@@ -149,26 +149,26 @@ try
         { Paths.DeleteTree(backup, root); Assert(File.ReadAllBytes(retained).SequenceEqual(bytes) && (File.GetAttributes(retained) & FileAttributes.ReadOnly) != 0 && Native.Stat(retained).Links == 1); }
         finally { File.SetAttributes(retained, FileAttributes.Normal); }
     });
-    Test("Lock excludes second manager", () => { using var first = Engine.Lock(settings); Throws(() => { using var second = Engine.Lock(settings); }); });
+    Test("Lock excludes second manager", () => { using var first = WorkspaceLease.Acquire(settings); Throws(() => { using var second = WorkspaceLease.Acquire(settings); }); });
     var index = new Dictionary<(string, int), List<LocalChunk>>();
-    Engine.AddIndex(index, new()
+    ResourcePreparation.AddIndex(index, new()
     {
         Entries = [entry with { Name = "source.dat" }]
     }, root);
     Test("Local verified chunk index", () => Assert(index[(md5, bytes.Length)].Single().Path == source));
     using (var engine = new Engine(settings, _ => { }))
     {
-        Test("Reconstruct from local chunks without network", () => { string dest = Path.Combine(root, "rebuilt.dat"); engine.Reconstruct(entry, dest, index, []).GetAwaiter().GetResult(); Assert(File.ReadAllBytes(dest).SequenceEqual(bytes)); });
+        Test("Reconstruct from local chunks without network", () => { string dest = Path.Combine(root, "rebuilt.dat"); engine.Resources.Reconstruct(entry, dest, index, []).GetAwaiter().GetResult(); Assert(File.ReadAllBytes(dest).SequenceEqual(bytes)); });
         Directory.CreateDirectory(Path.Combine(settings.CacheDir, "chunks"));
         File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
-        Test("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
-        Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
+        Test("Verified cached chunks without network", () => engine.Resources.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
+        Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Resources.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
         Test("Failed reconstruction removes temporary file", () => Assert(!File.Exists(Path.Combine(root, "bad.dat.hoyo-part"))));
         Test("Cache cleaner removes owned partial data and preserves unrelated files", () =>
         {
             string unknown = Path.Combine(settings.CacheDir, "chunks", "keep.txt");
             File.WriteAllText(unknown, "keep");
-            Assert(engine.ClearCache() >= bytes.Length && File.Exists(unknown)
+            Assert(engine.ClearCache().RemovedBytes >= bytes.Length && File.Exists(unknown)
             && !Paths.Files(Path.Combine(settings.CacheDir, "rebuild")).Any(path => path.EndsWith(".data")));
         });
         string id = Guid.NewGuid().ToString("N");
@@ -190,7 +190,7 @@ try
         Test("Recovery refuses forged external backup path", () => { Json.Write(Path.Combine(settings.DataDir, "transaction.json"), tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] }); Throws(engine.Recover); });
     }
     string scenario = Path.Combine(root, "Scenario");
-    var setup = Settings.Create(scenario, "genshin", [new("global", Path.Combine(scenario, "Global")), new("cn", Path.Combine(scenario, "CN"))]);
+    var setup = TestFixtures.Workspace(scenario, "genshin", "global", "cn");
     Directory.CreateDirectory(setup.ClientDirectory("cn"));
     Directory.CreateDirectory(setup.ClientDirectory("global"));
     File.WriteAllText(Path.Combine(setup.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=1.0.0\n");
@@ -199,20 +199,9 @@ try
     string readonlyRuntime = Path.Combine(setup.ClientDirectory("global"), "readonly-runtime.dat");
     File.WriteAllText(readonlyRuntime, "read-only runtime fixture");
     File.SetAttributes(readonlyRuntime, FileAttributes.ReadOnly);
-    Entry Make(string name, byte[] content, string prefix) => new()
-    {
-        Name = name,
-        Md5 = Hashes.Digest(content),
-        Size = content.Length,
-        Chunks = [new() { Id = Hashes.Digest(content), Md5 = Hashes.Digest(content), Size = content.Length, CompressedSize = content.Length }],
-        Download = new()
-        {
-            UrlPrefix = prefix
-        }
-    };
     byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
-    var cnFiles = new Manifest { Version = "2.0.0", Entries = [Make("YuanShen_Data/StreamingAssets/a.blk", bytes, "https://cn.mihoyo.com"), Make("YuanShen.exe", executable, "https://cn.mihoyo.com")] };
-    var glFiles = new Manifest { Version = "2.0.0", Entries = [Make("GenshinImpact_Data/StreamingAssets/a.blk", bytes, "https://global.hoyoverse.com"), Make("GenshinImpact.exe", executable, "https://global.hoyoverse.com")] };
+    var cnFiles = TestFixtures.ClientManifest(genshin.Client("cn"), "2.0.0", "/StreamingAssets/a.blk", bytes, executable, "https://cn.mihoyo.com");
+    var glFiles = TestFixtures.ClientManifest(genshin.Client("global"), "2.0.0", "/StreamingAssets/a.blk", bytes, executable, "https://global.hoyoverse.com");
     var fake = new FixtureOfficial(cnFiles, glFiles, new() { { md5, bytes }, { Hashes.Digest(executable), executable } });
     using (var updater = new Engine(setup, _ => { }, source: fake) { IdleCheck = () => { } })
     {
@@ -247,7 +236,7 @@ try
     Test("Shared operation entry rejects unknown actions", () => Throws(() => ManagerActions.ExecuteAsync(setup, (ManagerAction)999, _ => { }).GetAwaiter().GetResult()));
 
     var progressRoot = Path.Combine(root, "Progress");
-    var progressSettings = Settings.Create(progressRoot, "genshin", [new("global", Path.Combine(progressRoot, "Global")), new("cn", Path.Combine(progressRoot, "CN"))]);
+    var progressSettings = TestFixtures.Workspace(progressRoot, "genshin", "global", "cn");
     var missing = new Manifest { Version = "1.0.0", Entries = Enumerable.Range(0, 250).Select(i => entry with { Name = $"missing-{i}.bin" }).ToList() };
     Json.Write(Path.Combine(progressSettings.DataDir, "manifests", "installed-cn-manifest.json"), missing);
     var progressMessages = new List<string>();
@@ -262,12 +251,12 @@ try
     var broken = cnFiles with
     {
         Version = "3.0.0",
-        Entries = [Make("YuanShen.exe", Encoding.UTF8.GetBytes("new invalid delivery"), "https://cn.mihoyo.com")]
+        Entries = [TestFixtures.FileEntry("YuanShen.exe", Encoding.UTF8.GetBytes("new invalid delivery"), "https://cn.mihoyo.com")]
     };
     var brokenGlobal = glFiles with
     {
         Version = "3.0.0",
-        Entries = [Make("GenshinImpact.exe", Encoding.UTF8.GetBytes("new invalid delivery"), "https://global.hoyoverse.com")]
+        Entries = [TestFixtures.FileEntry("GenshinImpact.exe", Encoding.UTF8.GetBytes("new invalid delivery"), "https://global.hoyoverse.com")]
     };
     using (var updater = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, [])) { IdleCheck = () => { } })
     {
@@ -286,7 +275,7 @@ try
         });
     }
     string tripleRoot = Path.Combine(root, "ThreeClients");
-    var triple = Settings.Create(tripleRoot, "genshin", [new("global", Path.Combine(tripleRoot, "Global")), new("cn", Path.Combine(tripleRoot, "CN")), new("bili", Path.Combine(tripleRoot, "Bili"))]);
+    var triple = TestFixtures.Workspace(tripleRoot, "genshin", "global", "cn", "bili");
     foreach (var client in triple.ClientsInOrder)
     {
         Directory.CreateDirectory(client.Directory);
@@ -368,16 +357,16 @@ try
     count += HashIndexTests.Run(root);
     count += ManifestSaveTests.Run(root);
     count += ProcessingTests.Run(root);
-    count += NtfsOptimizationTests.Run(root);
-    count += NtfsUpgradeTests.Run(root);
+    count += RebuildCheckpointTests.Run(root);
+    count += JournalAndResourceIndexTests.Run(root);
     count += PublicationJournalTests.Run(root);
-    count += ScanOptimizationTests.Run(root);
-    count += UpdateOptimizationTests.Run(root);
+    count += BatchedVerificationTests.Run(root);
+    count += StagingAndPublicationTests.Run(root);
     count += ReconstructionTests.Run(root);
     count += ChunkRequestTests.Run(root);
     count += SourcePlanTests.Run(root);
     count += LocalChunkReaderTests.Run(root);
-    count += RemainingOptimizationTests.Run(root);
+    count += ChunkCacheAndReadWindowTests.Run(root);
     count += StageFeedbackTests.Run(root);
     count += RecoveryTests.Run(root);
     count += CrashRecoveryTests.Run(root);

@@ -31,7 +31,7 @@ internal static class ConfigurationTests
             catch (OperationCanceledException) { stopped = true; }
             Test("Workspace selection honors cancellation", () => stopped);
         }
-        var settings = Settings.Create(root, "starrail", [new("cn", Path.Combine(root, "CN"))]);
+        var settings = TestFixtures.Workspace(root, "starrail", "cn");
         Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
         Settings.EnsureCurrent(settings);
         Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings with { Languages = ["en-us"] });

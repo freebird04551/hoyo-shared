@@ -4,7 +4,7 @@ using HoYoShared.Core;
 using Microsoft.Data.Sqlite;
 using ZstdSharp;
 
-internal static class FlowOptimizationTests
+internal static class CatalogBatchAndStreamTests
 {
     public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
     static async Task<int> RunAsync(string temporaryRoot)
@@ -32,7 +32,7 @@ internal static class FlowOptimizationTests
             catch (OperationCanceledException) { stopped = true; }
             Test("Signature creation observes cancellation even for an empty catalog", stopped);
         }
-        string root = Path.Combine(temporaryRoot, "FlowOptimization");
+        string root = Path.Combine(temporaryRoot, "CatalogBatchAndStream");
         Directory.CreateDirectory(root);
         string data = Path.Combine(root, "Data"), database = Path.Combine(data, "resources.db");
         Entry BatchEntry(string name, int count) => new()

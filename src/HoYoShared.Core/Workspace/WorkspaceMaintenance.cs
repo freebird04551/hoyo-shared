@@ -4,17 +4,10 @@ namespace HoYoShared.Core;
 
 internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePreparation resources, SharedPool pool)
 {
-    IoScheduler io => resources.Scheduler;
-    ResourceIndex Index => resources.Index;
-    RebuildStore Rebuilds => resources.Rebuilds;
-    Official official => context.Official;
-    IChangeJournal Journal => context.Journal;
     Settings c => context.Settings;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
-    void BeforeWrite(bool force = false) => context.BeforeWrite(force);
-    void Log(string message) => context.Log(message);
     public void SaveInstalled(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes)
     {
         var cachedManifests = metadata.Values.SelectMany(x => x.CachedManifests).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -24,7 +17,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             progress.Report("保存已安装资源清单：" + client.Info.Name, true);
             Json.WriteIfChanged(layout.Manifest(client.Info.Id), metadata[client.Info.Id] with { CachedManifests = cachedManifests }, ct);
         }
-        Index.Prune(c.Clients.Select(client => client.Directory).ToArray());
+        resources.Index.Prune(c.Clients.Select(client => client.Directory).ToArray());
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
     }
@@ -32,25 +25,25 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     {
         int shared = summary.Files;
         long bytes = summary.Bytes, savedBytes = summary.SavedBytes;
-        var maintenance = new MaintenanceScan(c, Index, Journal, ct);
+        var maintenance = new MaintenanceScan(c, resources.Index, context.Journal, ct);
         if (!maintenance.CanSkip(metadata))
         {
             pool.Collect();
-            CacheMaintenance.Run(c, metadata.Values.ToArray(), false, ct, message => { BeforeWrite(); progress.Report(message); });
-            Rebuilds.Clear(ct, message => progress.Report(message));
+            CacheMaintenance.Run(c, metadata.Values.ToArray(), false, ct, message => { context.BeforeWrite(); progress.Report(message); });
+            resources.Rebuilds.Clear(ct, message => progress.Report(message));
             hashes.Keep(CurrentHashFiles(metadata), maintenance.Observed);
             hashes.Save();
             maintenance.Save();
         }
         Json.Write(layout.StateFile, new { game_id = c.GameId, ready = true, version, shared_files = shared, shared_bytes = bytes, saved_bytes = savedBytes, clients = c.ClientsInOrder.Select(x => new { region = x.Info.Id, version = metadata[x.Info.Id].Version, sdk_version = metadata[x.Info.Id].Sdk?.Version }), checked_at = DateTimeOffset.Now });
         string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
-        Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");
+        context.Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");
     }
     public CheckResult Check(bool full = false)
     {
         using var guard = WorkspaceLease.Acquire(c);
         Settings.EnsureCurrent(c);
-        var verification = new VerificationProgress(Log);
+        var verification = new VerificationProgress(context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         List<ClientCheck> results = [];
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
@@ -62,7 +55,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 continue;
             }
             var files = meta.Files.ToList();
-            var checkedFiles = new VerificationScan(hashes, io, verification, Index).Run(client.Directory, files,
+            var checkedFiles = new VerificationScan(hashes, resources.Scheduler, verification, resources.Index).Run(client.Directory, files,
                 (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct).GetAwaiter().GetResult();
             int ok = checkedFiles.Count(value => value);
             List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();
@@ -111,7 +104,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             .Where(x => x.Manifest != null).ToDictionary(x => x.Id, x => x.Manifest!);
         bool complete = metadata.Count == c.Clients.Count;
         long size = CacheMaintenance.Run(c, complete ? metadata.Values.ToArray() : [], true, ct, message => progress.Report(message));
-        size += Rebuilds.Clear(ct, message => progress.Report(message));
+        size += resources.Rebuilds.Clear(ct, message => progress.Report(message));
         if (complete)
         {
             string path = layout.VerificationDatabase;
@@ -129,15 +122,15 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         foreach (var client in c.Clients)
             foreach (var file in metadata[client.Id].Files)
             {
-                BeforeWrite();
+                context.BeforeWrite();
                 yield return Paths.Safe(client.Directory, file.Name);
             }
         foreach (string file in Paths.Files(context.Layout.Objects, ct))
         {
-            BeforeWrite();
+            context.BeforeWrite();
             yield return file;
         }
-        var sdkCache = new SdkPackageCache(official, c.CacheDir, c.Game);
+        var sdkCache = new SdkPackageCache(context.Official, c.CacheDir, c.Game);
         foreach (var sdk in metadata.Values.Select(x => x.Sdk).Where(x => x != null))
             foreach (var file in sdk!.Files)
                 yield return sdkCache.FilePath(sdk, file);

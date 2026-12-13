@@ -9,7 +9,6 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
-    void BeforeWrite(bool force = false) => context.BeforeWrite(force);
     public async Task<T> Run<T>(Func<Task<T>> execute)
     {
         c.Validate();
@@ -19,7 +18,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         context.Updating = true;
         try
         {
-            BeforeWrite(true);
+            context.BeforeWrite(true);
             Recover();
             Preflight.Check(c, ct, message => progress.Report(message));
             return await execute();
@@ -44,17 +43,15 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         if (context.AvailableSpace() < checked(bytes + Preflight.Reserve))
             throw new IOException($"暂存空间不足，建议至少留出 {bytes / 1073741824.0 + 2:F1} GiB。");
     }
-    public IReadOnlyList<SharedPatches.Plan> PlanPatches(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Transaction transaction)
-        => patches.PlanUpdate(metadata, hashes, transaction, ct);
-    public Task<IReadOnlyList<SharedPatches.Plan>> ApplyPatches(Transaction transaction,
-        IReadOnlyList<SharedPatches.Plan> plans, Hashes hashes, Manifest official)
+    public Task<IReadOnlyList<PatchPlan>> ApplyPatches(Transaction transaction,
+        IReadOnlyList<PatchPlan> plans, Hashes hashes, Manifest official)
     {
         var wanted = plans.SelectMany(plan => plan.Changes).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
         var providers = ResourcePreparation.Providers(official, wanted);
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         return patches.Apply(plans, transaction.Id, hashes, resources.Scheduler,
             (entry, chunk, write, token) => resources.TransferPatch(entry, chunk, write, index, providers, token),
-            () => BeforeWrite(true), context.TransactionBoundary, progress, ct);
+            () => context.BeforeWrite(true), context.TransactionBoundary, progress, ct);
     }
     void Validate(Transaction t)
     {
@@ -92,7 +89,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             // handle a crash between rename and journal write, without guessing.
             foreach (var x in t.Items.AsEnumerable().Reverse())
             {
-                BeforeWrite(true);
+                context.BeforeWrite(true);
                 progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
                 if (Directory.Exists(x.Root) && IsNew(x.Root, t, x.Region))
                 {
@@ -120,7 +117,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     }
     void Cleanup(Transaction t)
     {
-        BeforeWrite(true);
+        context.BeforeWrite(true);
         Validate(t);
         progress.Report("清理本次更新备份…", true);
         foreach (var x in t.Items)
@@ -129,7 +126,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         foreach (var x in t.Items)
         {
             if (Directory.Exists(x.Backup))
-                Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => { BeforeWrite(); progress.Report(message); });
+                Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); });
         }
         File.Delete(layout.TransactionFile);
         progress.Report("本次更新备份已清理。", true);
@@ -165,7 +162,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     }
     public Transaction Commit(Transaction transaction)
     {
-        BeforeWrite(true);
+        context.BeforeWrite(true);
         var switching = transaction with { Phase = "switching" };
         Json.Write(layout.TransactionFile, switching, durable: true);
         Directory.CreateDirectory(c.BackupDir);
@@ -174,7 +171,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         {
             foreach (var item in switching.Items)
             {
-                BeforeWrite(true);
+                context.BeforeWrite(true);
                 progress.Report("切换目录：" + c.Game.Client(item.Region).Name, true);
                 Directory.CreateDirectory(Path.GetDirectoryName(item.Root)!);
                 if (Directory.Exists(item.Root)) Directory.Move(item.Root, item.Backup);
@@ -191,7 +188,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     }
     public void Complete(Transaction transaction)
     {
-        patches.Finish(transaction.Id, true, () => BeforeWrite(true), context.TransactionBoundary);
+        patches.Finish(transaction.Id, true, () => context.BeforeWrite(true), context.TransactionBoundary);
         Cleanup(transaction);
     }
     public void Dispose() => patches.Dispose();

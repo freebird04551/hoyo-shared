@@ -1,14 +1,14 @@
 using System.Runtime.InteropServices;
 using HoYoShared.Core;
 
-internal static class ScanOptimizationTests
+internal static class BatchedVerificationTests
 {
     public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
     static async Task<int> RunAsync(string temporaryRoot)
     {
         int passed = 0;
         void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
-        string root = Path.Combine(temporaryRoot, "ScanOptimization"); Directory.CreateDirectory(root);
+        string root = Path.Combine(temporaryRoot, "BatchedVerification"); Directory.CreateDirectory(root);
         byte[] bytes = new byte[65536]; new Random(919).NextBytes(bytes);
         var entries = Enumerable.Range(0, 8).Select(i => new Entry { Name = "file" + i, Size = bytes.Length, Md5 = Hashes.Digest(bytes) }).ToArray();
         foreach (var entry in entries) File.WriteAllBytes(Path.Combine(root, entry.Name), bytes);

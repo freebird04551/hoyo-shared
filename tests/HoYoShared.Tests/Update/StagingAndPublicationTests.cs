@@ -1,7 +1,7 @@
 using System.Text;
 using HoYoShared.Core;
 
-internal static class UpdateOptimizationTests
+internal static class StagingAndPublicationTests
 {
     public static int Run(string temporaryRoot)
     {
@@ -12,7 +12,7 @@ internal static class UpdateOptimizationTests
             try { action(); return false; }
             catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException) { return true; }
         }
-        string root = Path.Combine(temporaryRoot, "UpdateOptimization");
+        string root = Path.Combine(temporaryRoot, "StagingAndPublication");
         var game = GameCatalog.Get("genshin");
         var data = new Dictionary<string, byte[]>();
         Entry Entry(string name, byte[] bytes)
@@ -31,7 +31,7 @@ internal static class UpdateOptimizationTests
         using (var hashes = new Hashes(reconstruction.DataDir, progress: (_, _) => reads++))
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
         {
-            engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult();
+            engine.Resources.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult();
             int verifiedReads = reads;
             Test("Reconstructed files reuse their completed whole-file verification after rename", () => verifiedReads > 1
                 && hashes.Matches(destination, rebuilt) && reads == verifiedReads);
@@ -47,14 +47,14 @@ internal static class UpdateOptimizationTests
         }
         Write(destination, Encoding.UTF8.GetBytes("existing destination"));
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
-            Test("A whole-file checksum failure cannot publish reconstructed data", () => Rejected(() => engine.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []).GetAwaiter().GetResult())
+            Test("A whole-file checksum failure cannot publish reconstructed data", () => Rejected(() => engine.Resources.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []).GetAwaiter().GetResult())
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
         string cancelledData = Path.Combine(root, "CancelledHash");
         using (var cancellation = new CancellationTokenSource())
         using (var hashes = new Hashes(cancelledData, cancellation.Token, (_, bytes) => { if (bytes > 0) cancellation.Cancel(); }))
         using (var engine = new Engine(reconstruction, _ => { }, cancellation.Token, new MultiGameOfficial(game, [], data)))
         {
-            Test("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
+            Test("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Resources.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
             hashes.Save();
             Test("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));

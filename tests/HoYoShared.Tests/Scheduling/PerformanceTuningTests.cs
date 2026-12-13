@@ -11,7 +11,7 @@ internal static class PerformanceTuningTests
         void Test(string name, bool ok)
         { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
         string root = Path.Combine(temporaryRoot, "PerformanceTuning");
-        Settings At(string name) => Settings.Create(Path.Combine(root, name), "genshin", [new("cn", Path.Combine(root, name, "CN"))]);
+        Settings At(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn");
         byte[] bytes = new byte[2 << 20];
         new Random(507).NextBytes(bytes);
         var chunk = new Chunk { Id = "block", Size = bytes.Length, CompressedSize = bytes.Length, Md5 = Hashes.Digest(bytes) };
@@ -50,7 +50,7 @@ internal static class PerformanceTuningTests
         using (var engine = new Engine(retrySettings, _ => { }, source: source))
         {
             string target = Path.Combine(retrySettings.Root, "large");
-            await engine.Reconstruct(largeEntry, target, [], []);
+            await engine.Resources.Reconstruct(largeEntry, target, [], []);
             Test("A real streamed timeout retries and publishes a fully checked file", handler.Requests == 2 && Hashes.Digest(target) == largeEntry.Md5);
         }
         foreach (bool fail in new[] { false, true })
@@ -64,7 +64,7 @@ internal static class PerformanceTuningTests
             bool rejected = false;
             using (var engine = new Engine(slowSettings, _ => { }, timeout.Token, source))
                 try
-                { await engine.Reconstruct(source.Entry, target, [], []); }
+                { await engine.Resources.Reconstruct(source.Entry, target, [], []); }
                 catch (InvalidDataException) { rejected = true; }
             Test(fail ? "A failed ready tail cancels a blocked head and preserves the original target" : "Ready chunks replenish prefetch while the first chunk is still blocked",
                 fail ? rejected && source.Active == 0 && File.ReadAllText(target) == "original" : source.BeyondInitial && Hashes.Digest(target) == source.Entry.Md5);
@@ -153,7 +153,7 @@ internal static class PerformanceTuningTests
         }
 
         string updateRoot = Path.Combine(root, "EndToEnd");
-        var updateSettings = Settings.Create(updateRoot, "genshin", [new("cn", Path.Combine(updateRoot, "CN")), new("global", Path.Combine(updateRoot, "Global"))]);
+        var updateSettings = TestFixtures.Workspace(updateRoot, "genshin", "cn", "global");
         using (var source = new InstalledSource(updateSettings.Game))
         {
             foreach (var client in updateSettings.ClientsInOrder)

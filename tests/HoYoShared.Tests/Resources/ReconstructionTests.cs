@@ -10,7 +10,7 @@ internal static class ReconstructionTests
         var game = GameCatalog.Get("genshin");
         Settings SettingsAt(string name)
         {
-            var settings = Settings.Create(Path.Combine(root, name), game.Id, [new("cn", Path.Combine(root, name, "CN"))]);
+            var settings = TestFixtures.Workspace(Path.Combine(root, name), game.Id, "cn");
             Directory.CreateDirectory(settings.ClientDirectory("cn"));
             File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
             File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "keep.txt"), "original runtime data");
@@ -55,7 +55,7 @@ internal static class ReconstructionTests
         using (var engine = new Engine(rolling, _ => { }, timeout.Token, source))
         {
             string target = Path.Combine(rolling.Root, "rolling.bin");
-            engine.Reconstruct(source.Manifest.Entries[0], target, [], []).GetAwaiter().GetResult();
+            engine.Resources.Reconstruct(source.Manifest.Entries[0], target, [], []).GetAwaiter().GetResult();
             Test("The rolling reader starts later chunks before a slow earlier batch finishes", () => source.RollingReadObserved && Hashes.Digest(target) == source.Manifest.Entries[0].Md5);
         }
 

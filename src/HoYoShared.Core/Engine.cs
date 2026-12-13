@@ -4,7 +4,7 @@ namespace HoYoShared.Core;
 public sealed class Engine : IDisposable
 {
     readonly WorkspaceContext context;
-    readonly ResourcePreparation resources;
+    internal ResourcePreparation Resources { get; }
     readonly UpdateTransaction transactions;
     readonly SharedPool pool;
     readonly ClientPreparation clients;
@@ -12,53 +12,42 @@ public sealed class Engine : IDisposable
     public Engine(Settings settings, Action<string> report, CancellationToken token = default, Official? source = null)
     {
         context = new(settings, report, token, source);
-        resources = new(context);
+        Resources = new(context);
         pool = new(context);
-        transactions = new(context, resources);
-        clients = new(context, resources, pool);
-        maintenance = new(context, resources, pool);
+        transactions = new(context, Resources);
+        clients = new(context, Resources, pool);
+        maintenance = new(context, Resources, pool);
     }
     internal Action IdleCheck { get => context.IdleCheck; init => context.IdleCheck = value; }
     internal Action<string> TransactionBoundary { get => context.TransactionBoundary; init => context.TransactionBoundary = value; }
     internal IChangeJournal Journal { get => context.Journal; init => context.Journal = value; }
     internal Func<long> AvailableSpace { get => context.AvailableSpace; init => context.AvailableSpace = value; }
     internal Action<long> SpaceEstimate { get => context.SpaceEstimate; init => context.SpaceEstimate = value; }
-    public static IDisposable Lock(Settings c) => WorkspaceLease.Acquire(c);
-    public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn, IReadOnlySet<(string, int)>? wanted = null)
-        => ResourcePreparation.Providers(cn, wanted);
-    public static void AddIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest? meta, string root,
-        CancellationToken token = default, Action<string>? report = null, string label = "查找本地资源")
-        => ResourcePreparation.AddIndex(index, meta, root, token, report, label);
-    public Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index,
-        Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
-        => resources.Reconstruct(entry, target, index, providers, hashes);
     public Task<UpdateResult> Update() => transactions.Run(UpdateCore);
-    public void Recover() => transactions.Recover();
+    internal void Recover() => transactions.Recover();
     public CheckResult Check(bool full = false) => maintenance.Check(full);
     public UsageResult Usage() => maintenance.Usage();
-    public long ClearCache() => maintenance.ClearCache();
-    public void Dispose() { transactions.Dispose(); resources.Dispose(); context.Official.Dispose(); }
+    public ClearCacheResult ClearCache() => new(maintenance.ClearCache());
+    public void Dispose() { transactions.Dispose(); Resources.Dispose(); context.Official.Dispose(); }
 
     Settings c => context.Settings;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     Official official => context.Official;
-    IoScheduler io => resources.Scheduler;
-    void BeforeWrite(bool force = false) => context.BeforeWrite(force);
-    void Log(string message) => context.Log(message);
+    IoScheduler io => Resources.Scheduler;
     async Task<UpdateResult> UpdateCore()
     {
-        resources.ResetJobs();
+        Resources.ResetJobs();
         official.Progress = value => { if (value.Retry) io.Retry(); progress.Transfer(value); };
-        Log($"获取{c.ScopeName}资源清单…");
+        context.Log($"获取{c.ScopeName}资源清单…");
         var metadata = await ReadManifests();
         var sdkCache = new SdkPackageCache(official, c.CacheDir, c.Game);
         foreach (string id in metadata.Keys.ToArray())
-            metadata[id] = await sdkCache.Resolve(metadata[id], Log, ct);
+            metadata[id] = await sdkCache.Resolve(metadata[id], context.Log, ct);
         string version = metadata.Values.Select(x => x.Version).Distinct().Count() == 1 ? metadata["cn"].Version : "mixed";
-        var verification = new VerificationProgress(Log);
+        var verification = new VerificationProgress(context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
-        BeforeWrite(true);
+        context.BeforeWrite(true);
         pool.Ensure();
         var readiness = await CheckReadiness(metadata, hashes, verification);
         var transaction = transactions.Read();
@@ -68,12 +57,12 @@ public sealed class Engine : IDisposable
             transactions.Begin(transaction);
             var sources = new PreparationSources(c, transaction, metadata, hashes, pool.ObjectPath, sdkCache.FilePath);
             progress.Report("规划共享资源局部更新…", true);
-            var patches = transactions.PlanPatches(metadata, hashes, transaction);
+            var patches = PatchPlanner.Create(c, metadata, hashes, transaction, ct);
             await Prepare(transaction, metadata, sources, patches, hashes);
             transaction = transactions.Commit(transaction);
         }
         foreach (var client in c.ClientsInOrder.Where(client => transaction == null || !transaction.Items.Any(item => item.Region == client.Info.Id)))
-            resources.Index.Add([], metadata[client.Info.Id], client.Directory, [], ct, message => progress.Report(message, true), "更新资源索引·" + client.Info.Name);
+            Resources.Index.Add([], metadata[client.Info.Id], client.Directory, [], ct, message => progress.Report(message, true), "更新资源索引·" + client.Info.Name);
         var shared = pool.Share(metadata, hashes);
         maintenance.SaveInstalled(metadata, hashes);
         if (transaction != null) transactions.Complete(transaction);
@@ -82,7 +71,7 @@ public sealed class Engine : IDisposable
     }
     async Task<Dictionary<string, bool>> CheckReadiness(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, VerificationProgress verification)
     {
-        var scanner = new VerificationScan(hashes, io, verification, resources.Index, context.Journal);
+        var scanner = new VerificationScan(hashes, io, verification, Resources.Index, context.Journal);
         async Task<bool> Valid(ClientInstall client)
         {
             var manifest = metadata[client.Info.Id];
@@ -93,20 +82,20 @@ public sealed class Engine : IDisposable
             int failed = Array.FindIndex(checkedFiles, ok => !ok);
             if (failed >= 0)
             {
-                Log($"{client.Info.Name}需要补齐或修复资源。");
+                context.Log($"{client.Info.Name}需要补齐或修复资源。");
                 return false;
             }
             return Paths.Version(client.Directory) == manifest.Version && Paths.ConfigValue(client.Directory, "channel") == client.Info.Channel
                 && (manifest.Sdk == null || Paths.ConfigValue(client.Directory, "sdk_version") == manifest.Sdk.Version);
         }
-        Log("核对本地资源与官方清单…");
+        context.Log("核对本地资源与官方清单…");
         var readiness = new Dictionary<string, bool>();
         foreach (var client in c.ClientsInOrder)
             readiness.Add(client.Info.Id, await Valid(client));
         return readiness;
     }
     async Task Prepare(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata, PreparationSources sources,
-        IReadOnlyList<SharedPatches.Plan> patches, Hashes hashes)
+        IReadOnlyList<PatchPlan> patches, Hashes hashes)
     {
         progress.Report("检查更新所需空间…", true);
         var plan = clients.CreatePlan(transaction, metadata, sources, PatchPaths(patches));
@@ -141,9 +130,9 @@ public sealed class Engine : IDisposable
             progress.Report("查找可复用的本地资源：" + client.Info.Name, true);
             var localManifest = Json.Read<Manifest>(context.Layout.Manifest(client.Info.Id)) ?? (Paths.Version(client.Directory) == latest.Version ? latest : null);
             if (localManifest != null)
-                resources.Index.Add(index, localManifest, client.Directory, wanted, ct, message => progress.Report(message, true), "查找本地资源·" + client.Info.Name);
+                Resources.Index.Add(index, localManifest, client.Directory, wanted, ct, message => progress.Report(message, true), "查找本地资源·" + client.Info.Name);
         }
-        resources.PlanReads(targets, index);
+        Resources.PlanReads(targets, index);
         var providers = ResourcePreparation.Providers(metadata["cn"], wanted.ToHashSet());
         foreach (var client in plan.Clients)
         {
@@ -151,12 +140,12 @@ public sealed class Engine : IDisposable
             await transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers));
             hashes.Save();
             ResourcePreparation.AddIndex(index, metadata[item.Region], item.Stage, ct, message => progress.Report(message, true), "整理更新索引·" + c.Game.Client(item.Region).Name);
-            resources.RefreshReads(targets, index);
+            Resources.RefreshReads(targets, index);
         }
         foreach (var item in transaction.Items)
-            resources.Index.Add([], metadata[item.Region], item.Root, [], ct, message => progress.Report(message, true), "更新资源索引·" + c.Game.Client(item.Region).Name);
+            Resources.Index.Add([], metadata[item.Region], item.Root, [], ct, message => progress.Report(message, true), "更新资源索引·" + c.Game.Client(item.Region).Name);
     }
-    HashSet<string> PatchPaths(IEnumerable<SharedPatches.Plan> patches)
+    HashSet<string> PatchPaths(IEnumerable<PatchPlan> patches)
         => patches.SelectMany(plan => plan.References.Select(reference => Paths.Safe(c.ClientDirectory(reference.Client), reference.Name)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     async Task<Dictionary<string, Manifest>> ReadManifests()
@@ -165,7 +154,7 @@ public sealed class Engine : IDisposable
         string cache = context.Layout.Manifests;
         foreach (var client in c.ClientsInOrder.Select(x => x.Info).Append(c.Game.Client("cn")).DistinctBy(x => x.Id).OrderBy(x => x.Id == "cn" ? 0 : 1))
         {
-            Log("获取正式资源清单：" + client.Name);
+            context.Log("获取正式资源清单：" + client.Name);
             var manifest = await official.Metadata(client.Id, c.Languages, cache, ct);
             if (c.Clients.FirstOrDefault(x => x.Id == client.Id) is { } installed)
                 manifest = ResourceSelection.Apply(c.Game, client, installed.Directory, manifest);

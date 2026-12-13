@@ -25,8 +25,8 @@ internal static class PatchPayloadTests
         var previous = new Entry { Name = "shared.blk", Md5 = Hashes.Digest(original), Size = original.Length, Chunks = old };
         var latest = previous with { Md5 = Hashes.Digest(target), Chunks = chunks };
         var changes = changed.Select(index => chunks[index]).ToArray();
-        var plan = new SharedPatches.Plan(previous, latest, [], "fixture", "fixture", 0, null, 1, changes,
-            changes.Select(chunk => new SharedPatches.Range(chunk.Offset, chunk.Size)).ToArray());
+        var plan = new PatchPlan(previous, latest, [], "fixture", "fixture", 0, null, 1, changes,
+            changes.Select(chunk => new PatchRange(chunk.Offset, chunk.Size)).ToArray());
         var io = new IoScheduler();
         async Task Transfer(Entry _, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, CancellationToken token)
         {

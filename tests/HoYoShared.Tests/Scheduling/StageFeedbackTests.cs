@@ -25,7 +25,7 @@ internal static class StageFeedbackTests
         Settings Setup(string name)
         {
             string directory = Path.Combine(root, name);
-            var settings = Settings.Create(directory, game.Id, [new("cn", Path.Combine(directory, "CN")), new("global", Path.Combine(directory, "Global"))]);
+            var settings = TestFixtures.Workspace(directory, game.Id, "cn", "global");
             foreach (var client in settings.Clients)
             {
                 foreach (var entry in manifests[client.Id].Entries)
@@ -89,11 +89,11 @@ internal static class StageFeedbackTests
         File.WriteAllBytes(Path.Combine(indexRoot, existing.Name), data[existing.Md5]);
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         messages.Clear();
-        Engine.AddIndex(index, new() { Entries = [existing, existing with { Name = "missing.bin" }] }, indexRoot, report: messages.Add);
+        ResourcePreparation.AddIndex(index, new() { Entries = [existing, existing with { Name = "missing.bin" }] }, indexRoot, report: messages.Add);
         Test("Missing files count as checked index entries without registering unavailable chunks", () => messages[^1].StartsWith("查找本地资源 100.0% · 2/2 项")
             && messages[^1].Contains("候选块 1 个") && index.Count == 1);
         messages.Clear();
-        Engine.AddIndex(index, null, indexRoot, report: messages.Add);
+        ResourcePreparation.AddIndex(index, null, indexRoot, report: messages.Add);
         Test("An unavailable manifest is reported without an invented percentage", () => messages.Count == 1 && messages[0].Contains("暂无可用清单") && !messages[0].Contains('%'));
         messages.Clear();
         var counter = new StageProgress(messages.Add);

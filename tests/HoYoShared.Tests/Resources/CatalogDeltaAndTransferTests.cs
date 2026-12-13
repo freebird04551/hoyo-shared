@@ -1,7 +1,7 @@
 using HoYoShared.Core;
 using Microsoft.Data.Sqlite;
 
-internal static class DeltaOptimizationTests
+internal static class CatalogDeltaAndTransferTests
 {
     public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
     static async Task<int> RunAsync(string temporaryRoot)
@@ -9,7 +9,7 @@ internal static class DeltaOptimizationTests
         int passed = 0;
         void Test(string name, bool ok)
         { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
-        string root = Path.Combine(temporaryRoot, "DeltaOptimization");
+        string root = Path.Combine(temporaryRoot, "CatalogDeltaAndTransfer");
         Directory.CreateDirectory(root);
         Entry Entry(string name, byte value, int size = 32) => new()
         {
@@ -170,7 +170,7 @@ internal static class DeltaOptimizationTests
         }
 
         string workspace = Path.Combine(root, "Mixed");
-        var settings = Settings.Create(workspace, "genshin", [new("cn", Path.Combine(workspace, "CN"))]);
+        var settings = TestFixtures.Workspace(workspace, "genshin", "cn");
         byte[] bytes = new byte[64 * 4096];
         new Random(1240).NextBytes(bytes);
         var chunks = Enumerable.Range(0, 64).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.Digest(bytes.AsSpan(i * 4096, 4096).ToArray()) }).ToList();
