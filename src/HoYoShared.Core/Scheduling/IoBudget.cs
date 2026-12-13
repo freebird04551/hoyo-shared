@@ -150,6 +150,7 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
             return devices.GetOrAdd(descriptor.Id, _ => new(descriptor.Seeks));
         });
     }
+    public bool HasSeekPenalty(string path) => For(path).Sequential;
     public Task<T> Read<T>(string path, long offset, Func<Task<T>> operation, CancellationToken token, long bytes = 0)
     {
         var device = For(path);

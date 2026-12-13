@@ -10,8 +10,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
     StageProgress progress => context.Progress;
     readonly Dictionary<(string, int), LocalReadPlan> windows = resolver.Windows
         ?? TaskReadPlan.Create([entry], index, resolver.Reuse.Scheduler.Policy.WindowBytes);
-    internal const int CoalesceMilliseconds = 2;
-    int next, adjacent;
+    const int CoalesceMilliseconds = 2;
 
     public async Task Run(string target, Hashes? hashes, CancellationToken token)
     {
@@ -52,6 +51,8 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
     async Task Transfer(RebuildStore.Session session, long written, CancellationToken token)
     {
         using var reads = CancellationTokenSource.CreateLinkedTokenSource(token);
+        int next = 0;
+        int? adjacent = io.HasSeekPenalty(session.DataPath) ? 0 : null;
         try
         {
             while (true)
@@ -63,7 +64,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
                     if (!session.Contains(at)) pending.Add(at, Read(session, at, reads.Token));
                 }
                 if (pending.Count == 0) break;
-                int completed = await NextReady(reads.Token);
+                int completed = await NextReady(adjacent, reads.Token);
                 pending.Remove(completed, out var task);
                 var part = await task!;
                 using (part.Lease)
@@ -76,8 +77,8 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
                     resolver.Reuse.Consumed(chunk);
                     progress.Bytes($"重建 {entry.Name}", written, entry.Size);
                 }
-                adjacent = completed + 1;
-                while (adjacent < session.Chunks.Count && session.Contains(adjacent)) adjacent++;
+                // Already committed ranges break physical adjacency, including resumed chunks.
+                if (adjacent.HasValue) adjacent = completed + 1;
             }
         }
         finally
@@ -91,7 +92,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
         }
     }
 
-    async Task<int> NextReady(CancellationToken token)
+    async ValueTask<int> NextReady(int? adjacent, CancellationToken token)
     {
         int ready = FindReady();
         if (ready < 0)
@@ -99,7 +100,8 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
             await Task.WhenAny(pending.Values);
             ready = FindReady();
         }
-        if (pending[ready].IsCompletedSuccessfully && pending.TryGetValue(adjacent, out var near) && !near.IsCompleted)
+        if (adjacent is int at && pending.TryGetValue(at, out var near) && !near.IsCompleted
+            && pending[ready].IsCompletedSuccessfully && !pending[ready].Result.Stored)
         {
             await Task.WhenAny(near, Task.Delay(CoalesceMilliseconds, token));
             ready = FindReady();

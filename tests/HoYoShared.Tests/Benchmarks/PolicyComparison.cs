@@ -1,6 +1,6 @@
 using HoYoShared.Core;
 
-// Deterministic controls: fixed permits, no future hints, and immediate writes.
+// Deterministic controls: fixed permits and no future hints.
 // The synthetic completion trace is not a measurement of hardware latency.
 internal static class PolicyComparison
 {
@@ -12,12 +12,6 @@ internal static class PolicyComparison
             foreach (int capacity in new[] { 2, 8 })
                 rows.Add($"feedback,{enabled},capacity-{capacity},{Service(enabled, capacity)},simulated-ms");
             rows.Add($"future,{enabled},16MiB,{Misses(enabled)},cache-misses");
-            foreach (int delay in new[] { 1, 20 })
-            {
-                var (wait, seeks) = Writes(enabled, delay);
-                rows.Add($"adjacent,{enabled},gap-{delay}ms,{wait},simulated-wait-ms");
-                rows.Add($"adjacent,{enabled},gap-{delay}ms,{seeks},nonsequential-writes");
-            }
         }
         File.WriteAllLines(Path.Combine(output, "policies.csv"), rows);
         foreach (string row in rows) Console.WriteLine(row);
@@ -62,22 +56,5 @@ internal static class PolicyComparison
             reuse.Consumed(key);
         }
         return misses;
-    }
-
-    static (int Wait, int Seeks) Writes(bool coalesce, int delay)
-    {
-        int waiting = 0, seeks = 0, position = 0;
-        for (int start = 0; start < 1024; start += 4)
-        {
-            int pause = coalesce ? Math.Min(RebuildExecutor.CoalesceMilliseconds, delay) : 0;
-            waiting += pause;
-            int[] order = pause == delay ? [0, 1, 2, 3] : [1, 2, 3, 0];
-            foreach (int offset in order)
-            {
-                if (start + offset != position) seeks++;
-                position = start + offset + 1;
-            }
-        }
-        return (waiting, seeks);
     }
 }

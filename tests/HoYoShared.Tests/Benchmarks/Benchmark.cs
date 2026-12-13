@@ -7,7 +7,7 @@ using HoYoShared.Core;
 internal static class Benchmark
 {
     static readonly string[] Daily = ["unchanged", "check", "fallback", "delta1"];
-    static readonly string[] Other = ["delta10", "install", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill"];
+    static readonly string[] Other = ["delta10", "install", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill", "reorder", "gap"];
     [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(nint process, [Out] ulong[] counters);
     static ulong[] Io()
     {
@@ -36,7 +36,9 @@ internal static class Benchmark
             using var baseline = args.Length > 3 ? new Runner(args[3], name) : null;
             using var candidate = new Runner(typeof(Benchmark).Assembly.Location, name);
             // Keep both fixtures alive, but never perform two workloads at once.
-            baseline?.Sample();
+            var control = baseline?.Sample();
+            if (name is "reorder" or "gap" && control != null && !control.ContainsKey("seekPenalty"))
+                throw new InvalidDataException("Both test runners must use the same out-of-order workload.");
             candidate.Sample();
             for (int i = 1; i <= count; i++)
             {
@@ -141,7 +143,7 @@ internal static class Benchmark
             Sample();
             var result = new Dictionary<string, double>
             {
-                ["ms"] = watch.Elapsed.TotalMilliseconds, ["readBytes"] = after[3] - before[3], ["writeBytes"] = after[4] - before[4],
+                ["writeOps"] = after[1] - before[1], ["ms"] = watch.Elapsed.TotalMilliseconds, ["readBytes"] = after[3] - before[3], ["writeBytes"] = after[4] - before[4],
                 ["hashBytes"] = metrics.HashBytes, ["skipped"] = metrics.Skipped, ["lookups"] = metrics.Lookups,
                 ["rebuildBytes"] = metrics.RebuildBytes, ["undoBytes"] = metrics.UndoBytes,
                 ["allocated"] = GC.GetTotalAllocatedBytes(true) - allocated, ["workingSet"] = working, ["handles"] = handles,

@@ -52,4 +52,12 @@ dotnet $tests --benchmark "$run/policies" policies
 
 基线在取消或停滞时可能违反载荷释放断言。上述示例单独验证新版这两项，若要复现基线失败，可在新的输出目录分别运行 `stall 10 $baseline` 和 `cancel 10 $baseline`。发生异常时检查首个工作进程报错，不把失败样本计入性能统计。
 
+### 乱序块写入对照
+
+[实测结果和设备识别规则](acceptance/adjacent-writes.md) 按 SSD 结果和模拟寻道结果分别统计。
+
+`dotnet $tests --benchmark "$run/writes" reorder,gap,ram8192 30` 在临时卷上使用真实重建与发布流程。`reorder` 和 `gap` 各重建 8 个文件，每文件 64 个 16 KiB 块，每四块中的第一块分别延迟 1 或 20 毫秒。`ram8192` 使用无延迟的 32 MiB 负载。三组均向内存策略提供 8 GiB 的模拟可用内存。
+
+`seekPenalty` 是乱序场景中目标设备报告的寻道开销，1 表示有，0 表示无，−1 表示未知。`writeOps` 是进程级逻辑写操作次数，包含元数据。`policies` 仅保留并发反馈与热缓存对照。比较写入顺序时，请在两版使用相同的新测试入口，旧测试程序缺少乱序负载。可在独立源码副本中仅将 `src/HoYoShared.Core/Resources/RebuildExecutor.cs` 换成 `347c0f3` 的版本，编译后将其测试 DLL 作为第四个参数。
+
 GitHub 不运行自动测试，提交、拉取请求和标签推送也不会自动触发工作流。需要发布时，在 Actions 的 Release 工作流中手动选择与程序版本一致的 `v*` 标签并运行；它只校对标签、打包和上传 EXE、ZIP 与 SHA256 校验文件。

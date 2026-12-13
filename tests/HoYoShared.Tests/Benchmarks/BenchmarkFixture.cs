@@ -11,13 +11,15 @@ internal sealed class BenchmarkFixture(string root, string name)
     Source source = null!;
     readonly string folder = Path.Combine(root, "fixture");
     readonly string game = name is "three" or "six" ? "honkai3" : "genshin";
-    bool Fresh => name is "install" or "three" or "six" or "cancel" or "stall" || name.StartsWith("ram");
+    int DelayMs => name switch { "reorder" => 1, "gap" => 20, _ => 0 };
+    bool Fresh => name is "install" or "three" or "six" or "cancel" or "stall" || DelayMs > 0 || name.StartsWith("ram");
     bool Changed => name is "delta1" or "delta10" or "patch";
     long? available;
     int outstanding;
     public void Initialize()
     {
         if (name == "kill") return;
+        if (DelayMs > 0) available = 8192L * MiB;
         if (name.StartsWith("ram")) available = (long)int.Parse(name[3..]) * MiB;
         int clients = name switch { "three" => 3, "six" => 6, _ => 2 };
         string[] ids = GameCatalog.Get(game).Clients.Take(clients).Select(c => c.Id).ToArray();
@@ -63,7 +65,7 @@ internal sealed class BenchmarkFixture(string root, string name)
             return;
         }
         foreach (var client in workspace.Clients) Directory.CreateDirectory(client.Directory);
-        source = new Source(workspace.Game, initial != null && sample++ % 2 == 1 ? initial : data);
+        source = new Source(workspace.Game, initial != null && sample++ % 2 == 1 ? initial : data) { Delay = DelayMs };
     }
 
     public async Task Execute()
@@ -124,6 +126,12 @@ internal sealed class BenchmarkFixture(string root, string name)
             if (name is "unchanged" or "check" or "fallback" && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
             if (available.HasValue && row["payloadPeak"] > new MemoryPolicy(() => available.Value).PayloadBytes) throw new InvalidOperationException("Budget exceeded");
         }
+        if (DelayMs > 0)
+        {
+            var device = Native.StorageDevice(Native.VolumeRoot(workspace.Layout.Rebuild));
+            row["seekPenalty"] = device.Seeks switch { true => 1, false => 0, null => -1 };
+            if (source.Requests != 513 || source.Bytes != 8 * MiB + 256) throw new InvalidDataException("Unexpected block demand");
+        }
         row["outstandingAtReturn"] = outstanding;
         row["requests"] = source?.Requests ?? 0;
         row["downloadBytes"] = source?.Bytes ?? 0;
@@ -171,6 +179,7 @@ internal sealed class BenchmarkFixture(string root, string name)
             (int parts, int size) = name switch
             {
                 "install" => (4, 4 * MiB), "patch" => (64, 4 * MiB),
+                "reorder" or "gap" => (64, 16384),
                 "delta1" or "delta10" => (4, 16384), "catalog" => (1, 16),
                 "unchanged" or "check" or "fallback" => (1, 256), _ => (8, MiB / 2)
             };
@@ -189,6 +198,7 @@ internal sealed class BenchmarkFixture(string root, string name)
         public long Requests, Bytes, MetadataCalls;
         public CancellationTokenSource? Interrupt;
         public bool Stall;
+        public int Delay { get; init; }
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken ct)
         {
             Interlocked.Increment(ref MetadataCalls);
@@ -204,6 +214,7 @@ internal sealed class BenchmarkFixture(string root, string name)
             }
             var (seed, size) = dataset.Payloads[url.Split('/').Last()];
             Interlocked.Add(ref Bytes, size);
+            if (Delay > 0 && seed % 4 == 0) await Task.Delay(Delay, token);
             return Dataset.Generate(seed, size);
         }
         internal override async Task StreamChunk(Entry entry, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)

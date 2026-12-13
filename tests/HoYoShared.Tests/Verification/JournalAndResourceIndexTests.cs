@@ -60,7 +60,13 @@ internal static class JournalAndResourceIndexTests
 
         File.WriteAllBytes(Path.Combine(root, "a"), content[..4096]);
         File.WriteAllBytes(Path.Combine(root, "b"), content[4096..]);
-        var disk = new IoScheduler(_ => ("hdd", true));
+        int probes = 0;
+        var disk = new IoScheduler(_ => { probes++; return ("hdd", true); });
+        Test("Only seek-heavy rebuild volumes wait for adjacent writes",
+            disk.HasSeekPenalty(sourcePath) && !io.HasSeekPenalty(sourcePath)
+            && !new IoScheduler(_ => ("unknown", null)).HasSeekPenalty(sourcePath));
+        Test("Write ordering reuses the device description across files",
+            disk.HasSeekPenalty(Path.Combine(root, "b")) && probes == 1);
         var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var order = new List<int>();
