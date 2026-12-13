@@ -421,19 +421,17 @@ public sealed class MainWindow : Window
         SetValue(PageLoadingKey, pageSwitch);
         SetBusy(true);
         status.Text = initial;
-        using var progress = new UiProgressSession(Dispatcher, initial, value => status.Text = value,
-            () => ReferenceEquals(cancellation, operation) && !operation.IsCancellationRequested);
         try
         {
-            await execute(progress.Report, operation.Token);
-            progress.Finish();
+            using (var progress = new UiProgressSession(Dispatcher, initial, value => status.Text = value,
+                () => ReferenceEquals(cancellation, operation) && !operation.IsCancellationRequested))
+                await execute(progress.Report, operation.Token);
             complete();
         }
-        catch (OperationCanceledException) when (operation.IsCancellationRequested) { progress.Finish(); status.Text = "已取消"; Append(cancelledMessage); }
-        catch { progress.Finish(); status.Text = "操作失败"; throw; }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { status.Text = "已取消"; Append(cancelledMessage); }
+        catch { status.Text = "操作失败"; throw; }
         finally
         {
-            progress.Finish();
             cancellation = null;
             operation.Dispose();
             SetBusy(false);

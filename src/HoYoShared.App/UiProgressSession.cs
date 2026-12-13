@@ -32,12 +32,11 @@ internal sealed class UiProgressSession : IDisposable
         if (active())
             status(latest + (waiting.Elapsed.TotalSeconds >= 3 ? $"（已等待 {waiting.Elapsed:hh\\:mm\\:ss}）" : ""));
     }
-    public void Finish()
+    public void Dispose()
     {
         if (finished) return;
         timer.Stop();
         Flush(true);
         finished = true;
     }
-    public void Dispose() => Finish();
 }
