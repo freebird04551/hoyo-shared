@@ -732,7 +732,6 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             {
                 var (provider, part) = patchProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
                 bool streaming = chunk.Size >= 4 * 1024 * 1024;
-                using var lease = await io.Reserve(streaming && official is StreamingOfficial ? BlockFlow.ReservedBytes : checked(chunk.Size * 2), token);
                 if (!streaming)
                 {
                     var bytes = await ReadChunk(entry, chunk, patchIndex, patchProviders, token, null);

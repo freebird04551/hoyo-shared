@@ -13,7 +13,8 @@ public static class Json
     public static T? Read<T>(string path) => File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) : default;
     internal static T? ReadCache<T>(string path)
     {
-        try { return Read<T>(path); }
+        try
+        { return Read<T>(path); }
         catch (JsonException) { return default; }
     }
     public static void Write<T>(string path, T value, bool durable = false)
@@ -30,14 +31,16 @@ public static class Json
         try
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
-            if (file.Length != content.Length) return false;
+            if (file.Length != content.Length)
+                return false;
             Span<byte> buffer = stackalloc byte[4096];
             int offset = 0;
             while (offset < content.Length)
             {
                 token.ThrowIfCancellationRequested();
                 int read = file.Read(buffer[..Math.Min(buffer.Length, content.Length - offset)]);
-                if (read == 0 || !buffer[..read].SequenceEqual(content.Slice(offset, read))) return false;
+                if (read == 0 || !buffer[..read].SequenceEqual(content.Slice(offset, read)))
+                    return false;
                 offset += read;
             }
             token.ThrowIfCancellationRequested();
@@ -87,7 +90,8 @@ public sealed record Settings
     public static Settings Load(string root)
     {
         Settings c;
-        try { c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。"); }
+        try
+        { c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。"); }
         catch (JsonException error) { throw new IOException("目录配置无法读取，请保留现有资源并按使用说明恢复配置。", error); }
         c.Validate();
         if (!Paths.Equal(c.DataDir, Path.Combine(root, "Data")))
@@ -103,7 +107,10 @@ public sealed record Settings
     {
         GameId = game,
         Clients = clients.Select(x => x with { Directory = Paths.Canonical(x.Directory) }).ToList(),
-        DataDir = Path.Combine(root, "Data"), CacheDir = Path.Combine(root, "Cache"), BackupDir = Path.Combine(root, "Backups"), SharedDir = Path.Combine(root, "Shared")
+        DataDir = Path.Combine(root, "Data"),
+        CacheDir = Path.Combine(root, "Cache"),
+        BackupDir = Path.Combine(root, "Backups"),
+        SharedDir = Path.Combine(root, "Shared")
     };
     public void Validate()
     {
@@ -235,7 +242,8 @@ public static class Paths
         var files = Files(path, token, entry =>
         {
             progress?.Invoke("检查清理目录：" + entry);
-            if (Directory.Exists(entry)) directories.Add(entry);
+            if (Directory.Exists(entry))
+                directories.Add(entry);
         }).ToList(); // Validate the complete tree before mutation.
         if (!Directory.Exists(path))
             return;
@@ -474,6 +482,17 @@ public sealed class Hashes : IDisposable
             }
         }
         string entryDigest => entry.Md5;
+        VerifiedHash? Cached()
+        {
+            lock (owner.gate)
+                return Key is { } key ? owner.index.Get(key) : null;
+        }
+        internal bool? KnownMatch()
+        {
+            Current();
+            var cached = Cached();
+            return cached is { } known ? known.Digest == entry.Md5 && known.Size == entry.Size : null;
+        }
         bool CheckCore(bool force)
         {
             owner.token.ThrowIfCancellationRequested();
@@ -482,10 +501,7 @@ public sealed class Hashes : IDisposable
                 return false;
             if (exclusive && !force)
             { Current(); return verified; }
-            VerifiedHash? cached = null;
-            if (!force && Key is { } key)
-            lock (owner.gate)
-                cached = owner.index.Get(key);
+            VerifiedHash? cached = force ? null : Cached();
             string digest;
             if (cached != null)
                 digest = cached.Value.Digest;
@@ -535,9 +551,9 @@ public sealed class Hashes : IDisposable
             if (parent != null)
                 return;
             if (exclusive)
-            lock (owner.gate)
-                if (owner.heldPatches.GetValueOrDefault(info.Id) == this)
-                    owner.heldPatches.Remove(info.Id);
+                lock (owner.gate)
+                    if (owner.heldPatches.GetValueOrDefault(info.Id) == this)
+                        owner.heldPatches.Remove(info.Id);
             file.Dispose();
         }
     }

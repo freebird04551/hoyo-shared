@@ -8,6 +8,18 @@ internal sealed class IoBudget(int capacity)
     readonly LinkedList<Waiter> waiting = new();
     int used, limit = capacity;
     sealed record Waiter(int Weight, TaskCompletionSource<IDisposable> Result);
+    public IDisposable? TryAcquire(int weight)
+    {
+        if (weight < 0 || weight > maximum)
+            throw new ArgumentOutOfRangeException(nameof(weight));
+        lock (gate)
+        {
+            if (waiting.Count != 0 || used + weight > limit)
+                return null;
+            used += weight;
+            return new Lease(this, weight);
+        }
+    }
     public async Task<IDisposable> Acquire(int weight, CancellationToken token)
     {
         if (weight < 0 || weight > maximum)
@@ -72,13 +84,14 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, Device> devices = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, Device> directories = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Id, bool? Seeks)> volumes = new(StringComparer.OrdinalIgnoreCase);
-    internal MemoryPolicy Policy { get; } = new();
+    internal MemoryPolicy Policy { get; init; } = new();
     readonly IoBudget memory = new(512 * 1024 * 1024);
     readonly Lane network = new(16, 8, 180), cpu = new(Math.Clamp(Environment.ProcessorCount, 1, 8), Math.Clamp(Environment.ProcessorCount / 2, 1, 4), 80);
     public void Retry() => network.Backoff();
     public int ParallelFiles => Policy.Files;
     public int Prefetch => Policy.Available < (1L << 30) ? 2 : 4;
     public Task<IDisposable> Reserve(int bytes, CancellationToken token) { memory.Resize(Policy.PayloadBytes); return memory.Acquire(bytes, token); }
+    internal IDisposable? TryReserve(int bytes) { memory.Resize(Policy.PayloadBytes); return memory.TryAcquire(bytes); }
     public Task<T> Network<T>(Func<Task<T>> operation, CancellationToken token, long bytes) => network.Run(operation, token, bytes, () => Policy.Available < (1L << 30) ? 4 : 16);
     public Task<T> Decode<T>(Func<Task<T>> operation, CancellationToken token, long bytes, Func<T, long>? measured = null) => cpu.Run(operation, token, bytes, () => Math.Min(Environment.ProcessorCount, Policy.Available < (1L << 30) ? 1 : Policy.Available < (4L << 30) ? 2 : 8), measured);
     sealed class Lane(int maximum, int initial, double target)

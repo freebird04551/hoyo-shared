@@ -33,6 +33,7 @@ Directory.CreateDirectory(root);
 try
 {
     count += PatchPayloadTests.Run(root);
+    count += PatchJournalTests.Run(root);
     count += SharedPatchTests.Run(root);
     count += FlowOptimizationTests.Run(root);
     count += DeltaOptimizationTests.Run(root);
@@ -82,9 +83,11 @@ try
     {
         using var cancelled = new CancellationTokenSource();
         int reads = 0;
-        byte[] Read() { if (++reads == 2) cancelled.CancelAfter(10); return [0]; }
+        byte[] Read()
+        { if (++reads == 2) cancelled.CancelAfter(10); return [0]; }
         bool stopped = false;
-        try { Discovery.ReadLauncherSnapshots(Read, "hk4e_cn", cancelled.Token); }
+        try
+        { Discovery.ReadLauncherSnapshots(Read, "hk4e_cn", cancelled.Token); }
         catch (OperationCanceledException) { stopped = true; }
         Assert(stopped && reads == 2);
     });
@@ -161,8 +164,13 @@ try
         Test("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []).GetAwaiter().GetResult());
         Test("Final file checksum rejects corrupt reconstruction", () => Throws(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, []).GetAwaiter().GetResult()));
         Test("Failed reconstruction removes temporary file", () => Assert(!File.Exists(Path.Combine(root, "bad.dat.hoyo-part"))));
-        Test("Cache cleaner removes owned partial data and preserves unrelated files", () => { string unknown = Path.Combine(settings.CacheDir, "chunks", "keep.txt"); File.WriteAllText(unknown, "keep"); Assert(engine.ClearCache() >= bytes.Length && File.Exists(unknown)
-            && !Paths.Files(Path.Combine(settings.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))); });
+        Test("Cache cleaner removes owned partial data and preserves unrelated files", () =>
+        {
+            string unknown = Path.Combine(settings.CacheDir, "chunks", "keep.txt");
+            File.WriteAllText(unknown, "keep");
+            Assert(engine.ClearCache() >= bytes.Length && File.Exists(unknown)
+            && !Paths.Files(Path.Combine(settings.CacheDir, "rebuild")).Any(path => path.EndsWith(".data")));
+        });
         string id = Guid.NewGuid().ToString("N");
         var items = new List<SwitchItem>();
         foreach (var r in new[] { "global", "cn" })
@@ -384,7 +392,8 @@ sealed class FixtureOfficial(Manifest cn, Manifest global, Dictionary<string, by
     public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(region switch { "cn" => cn, "global" => global, "bili" => bili ?? throw new InvalidOperationException("Missing Bili fixture"), _ => throw new ArgumentException() });
     public override Task<byte[]> Get(string url, int limit, CancellationToken token)
     {
-        lock (Requests) Requests.Add(url);
+        lock (Requests)
+            Requests.Add(url);
         return Task.FromResult(data.GetValueOrDefault(url.Split('/').Last()) ?? Encoding.UTF8.GetBytes("corrupt delivery"));
     }
 }

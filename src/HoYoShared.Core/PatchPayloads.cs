@@ -7,17 +7,41 @@ namespace HoYoShared.Core;
 // image before writing. Read-back then proves only the ranges that actually changed.
 internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] parts) : IDisposable
 {
-    internal const int MaximumBytes = 32 * 1024 * 1024;
+    internal const int MaximumBytes = 128 * 1024 * 1024;
     internal const int ScanBytes = 4 * BlockPipeline.PageSize;
+    internal const long ParallelHashMinimumBytes = 8L * 1024 * 1024;
+    internal static int Limit(MemoryPolicy policy) => Math.Min(MaximumBytes, (policy.PayloadBytes - ScanBytes) / 3);
     internal sealed record Part(Chunk Chunk, byte[] Bytes);
     int next;
-    public static async Task<PatchPayloads> Read(SharedPatches.Plan plan, IoScheduler io,
+    public static Task<PatchPayloads> Read(SharedPatches.Plan plan, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
     {
+        if (plan.UndoBytes > MaximumBytes)
+            throw new ArgumentOutOfRangeException(nameof(plan));
+        return TryRead(plan, io, transfer, token) ?? throw new IOException("局部更新内存配额不足。");
+    }
+    public static Task<PatchPayloads>? TryRead(SharedPatches.Plan plan, IoScheduler io,
+        Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         long bytes = plan.Changes.Sum(chunk => (long)chunk.Size);
         if (bytes <= 0 || bytes > MaximumBytes || bytes != plan.UndoBytes || plan.Changes.Any(chunk => chunk.Size <= 0))
+        {
+            if (bytes > MaximumBytes && bytes == plan.UndoBytes)
+                return null;
             throw new ArgumentOutOfRangeException(nameof(plan));
-        var lease = await io.Reserve(checked((int)bytes + ScanBytes), token);
+        }
+        if (bytes > Limit(io.Policy))
+            return null;
+        // Reserve retained bytes, scanning scratch and both largest concurrent
+        // providers together. Providers must not acquire this budget recursively.
+        int providers = plan.Changes.OrderByDescending(chunk => chunk.Size).Take(2).Sum(chunk => checked(chunk.Size * 2));
+        var lease = io.TryReserve(checked((int)bytes + ScanBytes + providers));
+        return lease == null ? null : Capture(plan, lease, transfer, token);
+    }
+    static async Task<PatchPayloads> Capture(SharedPatches.Plan plan, IDisposable lease,
+        Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
+    {
         var parts = new Part[plan.Changes.Length];
         try
         {

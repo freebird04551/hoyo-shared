@@ -344,6 +344,87 @@ internal static class SharedPatchTests
         secondOld[0] ^= 71;
         Test("A repaired multi-file undo restores both shared objects", Old(multiple, multiIdentity) && multiple.Clients.All(client =>
             Hashes.Digest(Paths.Safe(client.Directory, multiple.Game.Client(client.Id).DataDirectory + "/StreamingAssets/second.blk")) == Hashes.Digest(secondOld)));
+        var cold = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ColdPlan"));
+        using (var source = new Source(true))
+        using (var hashes = new Hashes(Path.Combine(cold.Root, "EmptyHashes"), progress: (_, _) => throw new Exception("Planning read file contents")))
+        using (var patches = new SharedPatches(cold))
+        {
+            var plans = patches.PlanUpdate(cold.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes,
+                new Transaction(Guid.NewGuid().ToString("N"), "building", []), default);
+            Test("Cold-cache patch planning performs metadata checks without reading file contents", plans.Count == 1 && plans[0].SourceKey == null);
+        }
+        var torn = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "TornRecord"), second: true);
+        var limited = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "LimitedBudget"));
+        string limitedIdentity = Native.Stat(Resource(limited, "cn")).Id;
+        using (var source = new Source(true))
+        using (var hashes = new Hashes(limited.DataDir))
+        using (var patches = new SharedPatches(limited))
+        {
+            var io = new IoScheduler();
+            using var occupied = io.TryReserve(io.Policy.PayloadBytes - 32 * 1024);
+            var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
+            var plans = patches.PlanUpdate(limited.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes, transaction, default);
+            patches.Apply(plans, transaction.Id, hashes, io, (_, chunk, write, token) =>
+                write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult();
+            Test("A constrained aggregate budget retains the full-read patch fallback", Hashes.Digest(Resource(limited, "cn")) == Hashes.Digest(Source.Bytes(true)));
+            patches.Finish(transaction.Id, false, () => { });
+            Test("The full-read fallback still restores the original shared bytes", Old(limited, limitedIdentity));
+        }
+        var coldBad = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ColdDamagedSource"));
+        byte[] badBytes = Source.Bytes(false);
+        badBytes[0] ^= 51;
+        File.WriteAllBytes(Resource(coldBad, "cn"), badBytes);
+        using (var source = new Source(true))
+        using (var hashes = new Hashes(Path.Combine(coldBad.Root, "EmptyHashes")))
+        using (var patches = new SharedPatches(coldBad))
+        {
+            var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
+            var plans = patches.PlanUpdate(coldBad.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes, transaction, default);
+            bool rejected = false;
+            try
+            {
+                patches.Apply(plans, transaction.Id, hashes, new IoScheduler(), (_, chunk, write, token) =>
+                    write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult();
+            }
+            catch (IOException) { rejected = true; }
+            patches.Finish(transaction.Id, false, () => { });
+            Test("A cold metadata-only plan never writes a corrupt unverified source", plans.Count == 1 && rejected
+                && Hashes.Digest(Resource(coldBad, "cn")) == Hashes.Digest(badBytes));
+        }
+        string tornIdentity = Native.Stat(Resource(torn, "cn")).Id;
+        bool interrupted = false;
+        using (var source = new Source(true, second: true))
+        using (var engine = new Engine(torn, _ => { }, source: source)
+        {
+            IdleCheck = () => { },
+            TransactionBoundary = phase =>
+            {
+                if (phase != "patch-verified")
+                    return;
+                using (var output = new FileStream(Path.Combine(torn.DataDir, "patches", "journal.records"), FileMode.Append))
+                    output.Write(new byte[] { 32, 0, 0, 0, 17 });
+                throw new IOException("torn record fixture");
+            }
+        })
+            try
+            { engine.Update().GetAwaiter().GetResult(); }
+            catch (IOException error) when (error.Message == "torn record fixture") { interrupted = true; }
+        Test("An incomplete speculative record permits rollback of all earlier live changes", interrupted && Old(torn, tornIdentity)
+            && !File.Exists(Path.Combine(torn.DataDir, "patches", "journal.records")));
+        var legacy = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "LegacyJournal"));
+        string legacyIdentity = Native.Stat(Resource(legacy, "cn")).Id;
+        Interrupt(legacy, "patch-written");
+        string legacyHeader = Path.Combine(legacy.DataDir, "patches", "journal.json");
+        string legacyRecords = Path.Combine(legacy.DataDir, "patches", "journal.records");
+        var envelope = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(legacyHeader))!;
+        var state = System.Text.Json.Nodes.JsonNode.Parse(envelope["payload"]!.GetValue<string>())!;
+        var records = new PatchJournal(legacyRecords, envelope["digest"]!.GetValue<string>()).Read<Dictionary<string, System.Text.Json.JsonElement>>();
+        state["records"] = System.Text.Json.JsonSerializer.SerializeToNode(records, Json.Options);
+        string payload = state.ToJsonString(Json.Options);
+        Json.Write(legacyHeader, new { Payload = payload, Digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(payload))) }, durable: true);
+        File.Delete(legacyRecords);
+        Recover(legacy);
+        Test("An existing snapshot-only recovery journal remains recoverable", Old(legacy, legacyIdentity));
         var changedSource = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ChangedSource"));
         using (var source = new Source(true))
         using (var hashes = new Hashes(changedSource.DataDir))

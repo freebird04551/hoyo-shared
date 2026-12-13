@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.2
+
+- Plan shared patches from protected metadata and cached verification only; defer missing whole-source verification to the exclusive update scan.
+- Compute small-file digests in sequence and retain parallel original/target hashing for files of at least 8 MiB on multiple cores.
+- Adapt retained replacement data to the available-memory policy, up to 128 MiB; reserve payloads, scan scratch and concurrent provider headroom together, falling back without waiting for speculative memory.
+- Prefetch only the next eligible file while processing the current one; drain and release all speculative work on cancellation or failure.
+- Append checksummed recovery records chained to the durable transaction header instead of rewriting the growing snapshot; preserve backup-before-log-before-live-write ordering, reject corruption and accept incomplete final appends and existing snapshot recovery records.
+
 ## 0.12.1
 
 - Prefetch at most 32 MiB of changed payloads with bounded concurrency, then compute the complete original and proposed target MD5 digests during one source scan, alongside durable undo capture.

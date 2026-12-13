@@ -97,6 +97,68 @@ internal static class PatchPayloadTests
             Test("Cancelled replacement capture returns its complete memory budget", stopped);
         }
         string pinned = Path.Combine(root, "held-patch.bin"), alias = Path.Combine(root, "held-alias.bin");
+        var low = new MemoryPolicy(() => 0);
+        var high = new MemoryPolicy(() => 16L << 30);
+        Test("Patch retention grows with available memory within its hard maximum", PatchPayloads.Limit(low) >= 32 * 1024 * 1024
+            && PatchPayloads.Limit(low) < PatchPayloads.Limit(high) && PatchPayloads.Limit(high) == PatchPayloads.MaximumBytes);
+        var bounded = new IoScheduler { Policy = low };
+        var largeChunk = changes[0] with { Offset = 0, Size = 40 * 1024 * 1024 };
+        var largePlan = plan with { Changes = [largeChunk], Ranges = [new(0, largeChunk.Size)] };
+        using (var captured = await PatchPayloads.Read(largePlan, bounded, async (_, chunk, write, token) =>
+        {
+            byte[] page = new byte[BlockPipeline.PageSize];
+            for (int offset = 0; offset < chunk.Size; offset += page.Length)
+                await write(offset, page.AsMemory(0, Math.Min(page.Length, chunk.Size - offset)), token);
+        }, default))
+        {
+            Test("More than 32 MiB can be captured under the low-memory aggregate budget", bounded.TryReserve(low.PayloadBytes) == null);
+            Test("Speculative capture declines immediately when active providers own the remaining budget", PatchPayloads.TryRead(plan, bounded, Transfer, default) == null);
+        }
+        using (var restored = bounded.TryReserve(low.PayloadBytes))
+            Test("Large capture returns retained bytes and all provider headroom", restored != null);
+        var nextPlan = plan with { Latest = latest with { Name = "next.blk" } };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pipelineIo = new IoScheduler();
+        var pipeline = new PatchPrefetch([plan, nextPlan], pipelineIo, async (entry, chunk, write, token) =>
+        {
+            if (entry.Name == "next.blk")
+            { started.TrySetResult(); await resume.Task; }
+            await Transfer(entry, chunk, write, token);
+        }, default);
+        using (var current = await pipeline.Next())
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Test("Next-file providers start while the current payload remains available", current != null);
+            var draining = pipeline.DisposeAsync().AsTask();
+            Test("Disposing speculative prefetch waits for uncooperative active providers", !draining.IsCompleted);
+            resume.TrySetResult();
+            await draining;
+        }
+        using (var restored = pipelineIo.TryReserve(pipelineIo.Policy.PayloadBytes))
+            Test("Cancelling speculative prefetch returns the complete aggregate memory budget", restored != null);
+        await using (var failed = new PatchPrefetch([plan, nextPlan], io, (entry, chunk, write, token) =>
+            entry.Name == "next.blk" ? Task.FromException(new InvalidDataException("prefetch fixture")) : Transfer(entry, chunk, write, token), default))
+        {
+            using var current = await failed.Next();
+            bool rejected = false;
+            try
+            { using var next = await failed.Next(); }
+            catch (InvalidDataException error) when (error.Message == "prefetch fixture") { rejected = true; }
+            Test("A speculative failure is reported when its file is consumed", current != null && rejected);
+        }
+        var queuedBudget = new IoBudget(10);
+        using (var held = queuedBudget.TryAcquire(6))
+        using (var queued = new CancellationTokenSource())
+        {
+            var waiting = queuedBudget.Acquire(8, queued.Token);
+            using var bypass = queuedBudget.TryAcquire(1);
+            Test("Nonblocking memory acquisition never bypasses queued consumers", held != null && bypass == null);
+            queued.Cancel();
+            try
+            { using var unused = await waiting; }
+            catch (OperationCanceledException) { }
+        }
         await File.WriteAllBytesAsync(pinned, target);
         using (var hashes = new Hashes(Path.Combine(root, "HeldPatchData")))
         using (var file = new FileStream(pinned, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete, 1, FileOptions.Asynchronous))
