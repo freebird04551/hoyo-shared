@@ -169,18 +169,16 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
         }
         return plans;
     }
-    static async Task<string> Digest(FileStream file, HashAlgorithmName algorithm, CancellationToken token, Action<long>? progress = null)
+    static async Task<string> Digest(FileStream file)
     {
         file.Position = 0;
-        using var hash = IncrementalHash.CreateHash(algorithm);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockPipeline.PageSize);
-        long read = 0;
         try
         {
             int count;
-            while ((count = await file.ReadAsync(buffer, token).ConfigureAwait(false)) != 0)
-            { hash.AppendData(buffer, 0, count); read += count; progress?.Invoke(read); }
-            token.ThrowIfCancellationRequested();
+            while ((count = await file.ReadAsync(buffer).ConfigureAwait(false)) != 0)
+                hash.AppendData(buffer, 0, count);
             return Convert.ToHexStringLower(hash.GetHashAndReset());
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
@@ -216,7 +214,8 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             token.ThrowIfCancellationRequested();
             beforeWrite();
             string path = Pool(plan.Previous.Md5);
-            bool fast = plan.UndoBytes <= PatchPayloads.MaximumBytes && Environment.ProcessorCount > 1;
+            long undoBytes = plan.UndoBytes;
+            bool fast = undoBytes <= PatchPayloads.MaximumBytes && Environment.ProcessorCount > 1;
             FileStream? owned = new(path, FileMode.Open, FileAccess.ReadWrite, fast ? FileShare.Delete : FileShare.None, 1, FileOptions.Asynchronous | FileOptions.RandomAccess);
             var file = owned;
             try
@@ -281,7 +280,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                                 finally { if (oldHash != null) await oldHash.ConfigureAwait(false); }
                                 position += count;
                                 progress.Bytes(trusted ? "保存恢复数据 " + plan.Latest.Name : "校验并保存恢复数据 " + plan.Latest.Name,
-                                    trusted ? offset : position, trusted ? plan.UndoBytes : plan.Previous.Size);
+                                    trusted ? offset : position, trusted ? undoBytes : plan.Previous.Size);
                             }
                         }
                         if (original != null && Convert.ToHexStringLower(original.GetHashAndReset()) != plan.Previous.Md5)
@@ -311,12 +310,13 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                 {
                     ct.ThrowIfCancellationRequested();
                     beforeWrite();
-                    if (offset < 0 || offset > chunk.Size - bytes.Length || Native.Stat(file.SafeFileHandle).Links != plan.Links)
+                    var current = Native.Stat(file.SafeFileHandle);
+                    if (offset < 0 || offset > chunk.Size - bytes.Length || current.Links != plan.Links)
                         throw new IOException("局部更新写入范围或共享引用发生变化。");
-                    KnownLinks(state.Records[^1], Native.Stat(file.SafeFileHandle), transaction);
+                    KnownLinks(state.Records[^1], current, transaction);
                     await RandomAccess.WriteAsync(file.SafeFileHandle, bytes, chunk.Offset + offset, ct);
                     written += bytes.Length;
-                    progress.Bytes($"更新共享资源 {plan.Latest.Name}", written, plan.UndoBytes);
+                    progress.Bytes($"更新共享资源 {plan.Latest.Name}", written, undoBytes);
                     boundary("patch-written");
                 }
                 if (payloads != null)
@@ -387,7 +387,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                         protectedFiles.Add(file);
                         var current = Native.Stat(file.SafeFileHandle);
                         if (current.Id != record.Identity || current.Length != record.Size
-                            || Digest(file, HashAlgorithmName.MD5, default).GetAwaiter().GetResult() != record.Latest)
+                            || Digest(file).GetAwaiter().GetResult() != record.Latest)
                             throw new IOException("共享更新尚未完整提交，请保留恢复数据。");
                         KnownLinks(record, current, state.Transaction);
                     }
@@ -414,9 +414,10 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                     var backup = protectedFiles[index];
                     using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous | FileOptions.RandomAccess))
                     {
-                        if (Native.Stat(file.SafeFileHandle).Id != record.Identity || file.Length != record.Size)
+                        var current = Native.Stat(file.SafeFileHandle);
+                        if (current.Id != record.Identity || current.Length != record.Size)
                             throw new IOException("恢复前共享文件身份发生变化。");
-                        KnownLinks(record, Native.Stat(file.SafeFileHandle), state.Transaction);
+                        KnownLinks(record, current, state.Transaction);
                         byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockPipeline.PageSize);
                         long offset = 0;
                         try
@@ -425,7 +426,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                             { CopyRange(backup, offset, file, range.Offset, range.Size, buffer, default).GetAwaiter().GetResult(); offset += range.Size; }
                             file.Flush(true);
                             boundary?.Invoke("patch-restored");
-                            if (Digest(file, HashAlgorithmName.MD5, default).GetAwaiter().GetResult() != record.Previous)
+                            if (Digest(file).GetAwaiter().GetResult() != record.Previous)
                                 throw new IOException("恢复后的共享文件校验失败，请保留恢复数据。");
                         }
                         finally { ArrayPool<byte>.Shared.Return(buffer); }
