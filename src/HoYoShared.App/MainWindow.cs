@@ -17,7 +17,7 @@ public sealed class MainWindow : Window
     int logCharacters;
     readonly Dictionary<string, TextBox> clientPaths = [];
     readonly StackPanel fields = new();
-    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    readonly ScrollViewer scroll = new() { Margin = new Thickness(14, 0, 14, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     readonly Border logCard;
     readonly WrapPanel actions = new() { Margin = new Thickness(0, 12, 0, 6) };
     readonly TabControl games = new() { Margin = new Thickness(14, 12, 14, 0), BorderThickness = new Thickness(0), Padding = new Thickness(0) };
@@ -27,11 +27,13 @@ public sealed class MainWindow : Window
     readonly List<Button> controls = []; readonly Button cancel = new() { Content = "取消任务", IsEnabled = false };
     readonly Expander locations = new() { Header = "游戏与资源目录", IsExpanded = true };
     bool busy, closeRequested, automaticSoftwareCheckStarted;
+    bool heightFitQueued;
     readonly string? explicitRoot;
     Settings? config;
     CancellationTokenSource? cancellation;
     CancellationTokenSource? softwareCancellation;
     internal Func<Settings, string, Action<string>, CancellationToken, Task<object?>> OperationExecutor { get; init; } = ExecuteOperation;
+    internal Func<string?, string, CancellationToken, DiscoveryResult> DirectoryFinder { get; init; } = (root, game, token) => Discovery.Find(root, game, token);
     internal Func<string, string, ClientPath[], CancellationToken, Settings> SettingsSaver { get; init; } = (gameId, root, clients, token) => Discovery.Use(gameId, root, clients, token);
     internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
     internal Action OpenReleasePage { get; init; } = () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SoftwareUpdates.ReleasePage) { UseShellExecute = true });
@@ -102,9 +104,10 @@ public sealed class MainWindow : Window
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         scroll.Content = body;
-        initialPage.Content = scroll;
         games.SelectedItem = initialPage;
+        DockPanel.SetDock(games, Dock.Top);
         all.Children.Add(games);
+        all.Children.Add(scroll);
         var box = Card();
         body.Children.Add(box);
         box.Child = locations;
@@ -160,32 +163,20 @@ public sealed class MainWindow : Window
         // Keep each card whole. On short windows the page scrolls together;
         // taller windows give their remaining space to task records.
         void FitLogHeight() => logCard.Height = Math.Max(logCard.MinHeight,
-            scroll.ViewportHeight - box.DesiredSize.Height - actions.DesiredSize.Height - body.Margin.Top - body.Margin.Bottom);
+            scroll.ViewportHeight - FixedPageHeight());
         body.SizeChanged += (_, _) => FitLogHeight();
         scroll.ScrollChanged += (_, e) => { if (e.ViewportHeightChange != 0) FitLogHeight(); };
         BuildClientFields();
         games.SelectionChanged += async (_, e) =>
         {
-            if (e.Source != games || games.SelectedItem is not TabItem { Tag: GameDefinition selected } page || selected.Id == game.Id)
+            if (e.Source != games || games.SelectedItem is not TabItem { Tag: GameDefinition selected } || selected.Id == game.Id)
                 return;
-            pageLogs[game.Id] = (logLines.ToArray(), logCharacters);
-            foreach (var previous in games.Items.OfType<TabItem>().Where(x => ReferenceEquals(x.Content, scroll)))
-                previous.Content = null;
-            page.Content = scroll;
-            game = selected;
-            versions.Text = work.Text = "";
-            logLines.Clear();
-            logCharacters = 0;
-            if (pageLogs.TryGetValue(game.Id, out var history))
+            try { await Detect(selectedGame: selected); }
+            catch (Exception error)
             {
-                foreach (string line in history.Lines) logLines.Enqueue(line);
-                logCharacters = history.Characters;
+                games.SelectedItem = games.Items.OfType<TabItem>().Single(page => ((GameDefinition)page.Tag).Id == game.Id);
+                Error(error);
             }
-            RenderLog();
-            scroll.ScrollToTop();
-            config = null;
-            BuildClientFields();
-            try { await Detect(); } catch (Exception error) { Error(error); }
         };
         Loaded += async (_, _) =>
         {
@@ -264,8 +255,9 @@ public sealed class MainWindow : Window
             AddField(fields, client.Name + "客户端", text);
         }
     }
-    async Task Detect(bool suggestNewClients = false)
+    async Task Detect(bool suggestNewClients = false, GameDefinition? selectedGame = null)
     {
+        var target = selectedGame ?? game;
         DiscoveryResult? found = null;
         Settings? saved = null;
         string versionText = "";
@@ -273,12 +265,27 @@ public sealed class MainWindow : Window
         {
             await Task.Run(() =>
             {
-                found = Discovery.Find(explicitRoot, game.Id, token);
+                found = DirectoryFinder(explicitRoot, target.Id, token);
                 saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
-                versionText = DescribeClients(game, saved?.Clients.ToDictionary(x => x.Id, x => x.Directory) ?? found.ClientDirectories);
+                versionText = DescribeClients(target, saved?.Clients.ToDictionary(x => x.Id, x => x.Directory) ?? found.ClientDirectories);
             }, token);
         }, () =>
         {
+            if (target.Id != game.Id)
+            {
+                pageLogs[game.Id] = (logLines.ToArray(), logCharacters);
+                game = target;
+                BuildClientFields();
+                logLines.Clear();
+                logCharacters = 0;
+                if (pageLogs.TryGetValue(game.Id, out var history))
+                {
+                    foreach (string line in history.Lines) logLines.Enqueue(line);
+                    logCharacters = history.Characters;
+                }
+                RenderLog();
+                scroll.ScrollToTop();
+            }
             var detected = found!;
             config = saved;
             foreach (var pair in clientPaths)
@@ -292,10 +299,20 @@ public sealed class MainWindow : Window
                 Append(string.Join(Environment.NewLine, detected.Notes));
             if (config == null) Append("请选择游戏目录并保存。");
             status.Text = config != null ? "就绪" : "请设置目录";
+            QueueHeightFit();
         });
-        FitHeightToContent();
+        if (!closeRequested && target.Id != game.Id)
+            games.SelectedItem = games.Items.OfType<TabItem>().Single(page => ((GameDefinition)page.Tag).Id == game.Id);
     }
-    void QueueHeightFit() => Dispatcher.BeginInvoke((Action)FitHeightToContent, System.Windows.Threading.DispatcherPriority.Loaded);
+    void QueueHeightFit()
+    {
+        if (heightFitQueued || closeRequested) return;
+        heightFitQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (heightFitQueued) FitHeightToContent();
+        }, System.Windows.Threading.DispatcherPriority.DataBind);
+    }
     static string DescribeClients(GameDefinition game, IReadOnlyDictionary<string, string> directories)
     {
         var labels = new List<string>();
@@ -312,25 +329,27 @@ public sealed class MainWindow : Window
     }
     void FitHeightToContent()
     {
+        heightFitQueued = false;
         if (!IsLoaded || closeRequested || WindowState != WindowState.Normal) return;
         var area = SystemParameters.WorkArea;
         UpdateLayout();
         double targetWidth = Math.Clamp(Math.Ceiling(ActualWidth - actions.ActualWidth + actions.Children.OfType<Button>().Sum(x => x.DesiredSize.Width)) + 1,
             MinWidth, Math.Max(MinWidth, area.Width - 32));
         if (Math.Abs(targetWidth - ActualWidth) > 1) Width = targetWidth;
-        // Fit the directory's natural height and the minimum log height.
-        // Extra log space from a taller window must not prevent shrinking.
-        for (int pass = 0; pass < 3; pass++)
-        {
-            UpdateLayout();
-            double target = Math.Clamp(Math.Ceiling(ActualHeight + scroll.ExtentHeight - scroll.ViewportHeight + logCard.MinHeight - logCard.ActualHeight) + 2,
-                MinHeight, Math.Max(MinHeight, area.Height - 32));
-            if (Math.Abs(target - ActualHeight) < 1) break;
-            Height = target;
-        }
+        UpdateLayout();
+        // Use the fixed page content plus the minimum log height. Measuring the
+        // stretched grid would retain its old viewport height after a switch.
+        double targetHeight = Math.Clamp(Math.Ceiling(ActualHeight - scroll.ActualHeight + FixedPageHeight() + logCard.MinHeight) + 2,
+            MinHeight, Math.Max(MinHeight, area.Height - 32));
+        if (Math.Abs(targetHeight - ActualHeight) >= 1) Height = targetHeight;
         if (area.Contains(new Point(Left + ActualWidth / 2, Top)))
             Top = Math.Max(area.Top + 16, Math.Min(Top, area.Bottom - Height - 16));
         UpdateLayout();
+    }
+    double FixedPageHeight()
+    {
+        var body = (Grid)scroll.Content;
+        return ((FrameworkElement)locations.Parent).DesiredSize.Height + actions.DesiredSize.Height + body.Margin.Top + body.Margin.Bottom;
     }
     async Task Use()
     {
@@ -413,6 +432,7 @@ public sealed class MainWindow : Window
             cancellation = null;
             operation.Dispose();
             SetBusy(false);
+            if (heightFitQueued) FitHeightToContent();
             if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
         }
     }

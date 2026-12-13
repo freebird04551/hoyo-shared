@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.6
+
+- Keep selected game titles gold regardless of keyboard focus.
+- Keep the page mounted while switching game tabs and retain its fields and history until installation discovery completes; restore the original selection when discovery is cancelled.
+- Coalesce pending size adjustments and fit the window from fixed page content plus minimum log height, avoiding iterative native-window resizing while retaining compact pages and expanding task records.
+
 ## 0.12.5
 
 - Build immutable, per-client preparation plans containing file actions and write requirements; compute space totals from those plans and produce new snapshots when shared patches fall back or become verified.

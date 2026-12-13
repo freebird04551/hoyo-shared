@@ -124,7 +124,7 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="Background" Value="#272D38" /></Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                            <Setter Property="Foreground" Value="{StaticResource Accent}" />
                             <Setter TargetName="Chrome" Property="Background" Value="#2B303A" />
                             <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
                         </Trigger>
