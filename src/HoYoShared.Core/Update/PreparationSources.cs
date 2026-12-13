@@ -1,16 +1,13 @@
 namespace HoYoShared.Core;
 
-internal sealed class PreparationSources(Workspace settings, Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata,
+internal sealed class PreparationSources(Workspace settings, Transaction transaction, ManifestCatalog catalog,
     Hashes hashes, Func<Entry, string> objectPath, Func<ChannelSdk, Entry, string> sdkPath)
 {
-    readonly Dictionary<string, Dictionary<string, Entry>> catalogs = metadata.ToDictionary(x => x.Key,
-        x => x.Value.Files.ToDictionary(e => settings.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase));
-    readonly Dictionary<string, string[]> peerRoots = metadata.Keys.ToDictionary(id => id,
+    public ManifestCatalog Catalog { get; } = catalog;
+    readonly string[] priority = catalog.Manifests.Keys.OrderBy(id => id == "cn" ? 0 : 1).ToArray();
+    readonly Dictionary<string, string[]> peerRoots = catalog.Manifests.Keys.ToDictionary(id => id,
         id => transaction.Items.SingleOrDefault(x => x.Region == id) is { } item ? new[] { item.Stage, item.Root }
             : settings.Clients.Where(x => x.Id == id).Select(x => x.Directory).ToArray());
-    readonly Dictionary<string, Entry> cnFiles = metadata["cn"].Entries.ToDictionary(x => settings.Game.Normalize(x.Name), StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, HashSet<string>> sdkFiles = metadata.ToDictionary(x => x.Key,
-        x => x.Value.Sdk?.Files.Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? []);
     readonly Dictionary<(string, Entry), Plan> plans = [];
 
     sealed record Plan(bool Shareable, bool Common, ChannelSdk? Sdk, Entry Download, (string[] Roots, Entry Entry)[] Peers);
@@ -20,12 +17,12 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         string name = settings.Game.Normalize(entry.Name);
         Entry? Match(IReadOnlyDictionary<string, Entry> catalog) => catalog.TryGetValue(name, out var candidate)
             && candidate.Size == entry.Size && candidate.Md5 == entry.Md5 ? candidate : null;
-        var peers = catalogs.Where(x => x.Key != item.Region).OrderBy(x => x.Key == "cn" ? 0 : 1)
-            .Select(x => (Roots: peerRoots[x.Key], Entry: Match(x.Value))).Where(x => x.Entry != null)
-            .Select(x => (Roots: x.Roots, Entry: x.Entry!)).ToArray();
+        var peers = priority.Where(id => id != item.Region)
+            .Select(id => (Roots: peerRoots[id], Entry: Match(Catalog.ByName(id)))).Where(x => x.Entry != null)
+            .Select(x => (x.Roots, Entry: x.Entry!)).ToArray();
         bool shareable = settings.Game.CanShare(entry);
         plan = new(shareable, shareable && peers.Any(x => settings.Game.CanShare(x.Entry)),
-            sdkFiles[item.Region].Contains(entry.Name) ? metadata[item.Region].Sdk : null, Match(cnFiles) ?? entry, peers);
+            Catalog.Sdk(item.Region, entry.Name), Match(Catalog.Downloads) ?? entry, peers);
         plans.Add((item.Region, entry), plan);
         return plan;
     }

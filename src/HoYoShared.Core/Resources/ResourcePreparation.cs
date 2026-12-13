@@ -20,10 +20,10 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
     public void ResetJobs() => fileJobs.Clear();
     public void ClearLocalReaders() => localChunks.Clear();
     public void ClearReaders() { localChunks.Clear(); reuse.ClearHandles(); }
-    public void PlanReads(Entry[] targets, Dictionary<(string, int), List<LocalChunk>> index)
-    { reuse.Plan(targets); RefreshReads(targets, index); }
-    public void RefreshReads(Entry[] targets, Dictionary<(string, int), List<LocalChunk>> index)
-        => taskWindows = TaskReadPlan.Create(targets, index, io.Policy.WindowBytes);
+    public void PlanReads(Entry[] targets, IReadOnlySet<(string, int)> wanted, Dictionary<(string, int), List<LocalChunk>> index)
+    { reuse.Plan(targets); RefreshReads(wanted, index); }
+    public void RefreshReads(IReadOnlySet<(string, int)> wanted, Dictionary<(string, int), List<LocalChunk>> index)
+        => taskWindows = TaskReadPlan.Create(wanted, index, io.Policy.WindowBytes);
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
@@ -38,7 +38,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
                     providers.TryAdd((ch.Md5, ch.Size), (e, ch));
         return providers;
     }
-    public static void AddIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest? meta, string root, CancellationToken token = default, Action<string>? report = null, string label = "查找本地资源")
+    public static void AddIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest? meta, string root, CancellationToken token = default, Action<string>? report = null, string label = "查找本地资源", IReadOnlySet<(string, int)>? wanted = null)
     {
         token.ThrowIfCancellationRequested();
         if (meta is null)
@@ -55,11 +55,14 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
             {
                 token.ThrowIfCancellationRequested();
                 scan.Report($"候选块 {candidates} 个 · {e.Name}");
+                if (wanted != null && !e.Chunks.Any(ch => wanted.Contains((ch.Md5, ch.Size))))
+                { scan.Advance($"候选块 {candidates} 个 · {e.Name}"); continue; }
                 string p = Paths.Safe(root, e.Name);
                 if (File.Exists(p))
                     foreach (var ch in e.Chunks)
                     {
                         token.ThrowIfCancellationRequested();
+                        if (wanted != null && !wanted.Contains((ch.Md5, ch.Size))) continue;
                         if (ch.Offset < 0 || ch.Size < 0 || ch.Offset > e.Size - ch.Size || !Hashes.IsDigest(ch.Md5))
                             continue;
                         if (!index.TryGetValue((ch.Md5, ch.Size), out var list))

@@ -74,7 +74,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         var item = client.Item;
         var latest = client.Manifest;
         var files = TaskReadPlan.Order(client.Files.Select(file => file.Entry), index).ToList();
-        var kept = files.Select(x => x.Name).Concat(RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest).Select(x => x.Name))
+        var kept = files.Select(x => x.Name).Concat(RuntimeFiles(item.Root, sources.Catalog.Installed(item.Region), latest).Select(x => x.Name))
             .Append("config.ini").Append(WorkspaceLayout.StageMarker).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string path in Paths.Files(item.Stage, ct).ToList())
         {
@@ -151,29 +151,27 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             resources.ClearLocalReaders();
             progress.EndStage();
         }
-        foreach (var file in RuntimeFiles(item.Root, Json.Read<Manifest>(layout.Manifest(item.Region)), latest))
+        foreach (var file in RuntimeFiles(item.Root, sources.Catalog.Installed(item.Region), latest))
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
-        c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Config.Languages.ToArray());
+        c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), sources.Catalog.Files(item.Region), c.Config.Languages.ToArray());
     }
-    public UpdatePlan CreatePlan(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata,
-        PreparationSources sources, IReadOnlySet<string> patchPaths)
+    public UpdatePlan CreatePlan(Transaction transaction, PreparationSources sources, IReadOnlySet<string> patchPaths)
     {
-        var previous = c.Clients.ToDictionary(client => client.Id, client => Json.Read<Manifest>(layout.Manifest(client.Id)));
         int runtimeCount = 0;
         progress.Report("空间估算：收集运行文件清单…", true);
         var planned = transaction.Items.Select(item =>
         {
-            var latest = metadata[item.Region];
+            var latest = sources.Catalog[item.Region];
             var runtime = new List<(string Path, string Name)>();
-            foreach (var file in RuntimeFiles(item.Root, previous[item.Region], latest,
+            foreach (var file in RuntimeFiles(item.Root, sources.Catalog.Installed(item.Region), latest,
                 path => progress.Report($"空间估算：已发现 {runtimeCount} 个运行文件 · {path}")))
             {
                 runtime.Add(file);
                 runtimeCount++;
             }
-            return (Item: item, Manifest: latest, Files: latest.Files.ToArray(), Runtime: runtime);
+            return (Item: item, Manifest: latest, Files: sources.Catalog.Files(item.Region), Runtime: runtime);
         }).ToArray();
         var materialized = new HashSet<(string, long)>();
         PlannedFile Observe(SwitchItem item, Entry entry)

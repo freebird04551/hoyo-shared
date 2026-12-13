@@ -91,20 +91,20 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         transaction.Commit();
         empty = false;
     }
-    public void Add(Dictionary<(string, int), List<LocalChunk>> result, Manifest manifest, string root, IReadOnlyCollection<(string, int)> wanted, CancellationToken token, Action<string>? report = null, string label = "查找本地资源")
+    public void Add(Dictionary<(string, int), List<LocalChunk>> result, Manifest manifest, string root, IReadOnlyCollection<(string, int)> wanted, CancellationToken token, Action<string>? report = null, string label = "查找本地资源", CatalogSignatures? signatures = null)
     {
         try
-        { AddCore(result, manifest, root, wanted, token, report, label); }
+        { AddCore(result, manifest, root, wanted, token, report, label, signatures); }
         catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26)
-        { Reset(); AddCore(result, manifest, root, wanted, token, report, label); }
+        { Reset(); AddCore(result, manifest, root, wanted, token, report, label, signatures); }
     }
-    void AddCore(Dictionary<(string, int), List<LocalChunk>> result, Manifest manifest, string root, IReadOnlyCollection<(string, int)> wanted, CancellationToken token, Action<string>? report, string label)
+    void AddCore(Dictionary<(string, int), List<LocalChunk>> result, Manifest manifest, string root, IReadOnlyCollection<(string, int)> wanted, CancellationToken token, Action<string>? report, string label, CatalogSignatures? signatures)
     {
         var scan = new StageProgress(report ?? (_ => { }));
         scan.StartCount(label, manifest.Entries.Count, "项");
         int processed = 0, registered = 0;
         string key = Path.GetFullPath(root).ToUpperInvariant();
-        var signatures = CatalogSignatures.Create(manifest.Entries, token);
+        signatures ??= CatalogSignatures.Create(manifest.Entries, token);
         string signature = signatures.Catalog;
         var database = Open();
         string? previous = null;

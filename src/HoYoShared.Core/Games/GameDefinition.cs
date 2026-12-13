@@ -8,9 +8,12 @@ public sealed record GameDefinition(string Id, string Name, string DirectoryName
     public string Normalize(string path)
     {
         path = path.Replace('\\', '/');
-        foreach (string directory in Clients.Select(x => x.DataDirectory).Distinct(StringComparer.OrdinalIgnoreCase))
-            if (path.StartsWith(directory + "/", StringComparison.OrdinalIgnoreCase))
-                return "DATA/" + path[(directory.Length + 1)..];
+        for (int i = 0; i < Clients.Count; i++)
+        {
+            string directory = Clients[i].DataDirectory;
+            if (path.Length > directory.Length && path[directory.Length] == '/' && path.StartsWith(directory, StringComparison.OrdinalIgnoreCase))
+                return string.Concat("DATA", path.AsSpan(directory.Length));
+        }
         return path;
     }
 

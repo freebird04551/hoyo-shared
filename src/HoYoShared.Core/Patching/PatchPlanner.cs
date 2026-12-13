@@ -11,15 +11,14 @@ internal sealed record PatchPlan(Entry Previous, Entry Latest, PatchReference[] 
 internal static class PatchPlanner
 {
     public static IReadOnlyList<PatchPlan> Create(Workspace settings,
-        IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Transaction transaction, CancellationToken token)
+        ManifestCatalog catalog, Hashes hashes, Transaction transaction, CancellationToken token)
     {
         var layout = settings.Layout;
         var previous = settings.Clients.ToDictionary(client => client.Id, client =>
-            Json.ReadCache<Manifest>(layout.Manifest(client.Id))?.Files.ToDictionary(entry => settings.Game.Normalize(entry.Name), StringComparer.OrdinalIgnoreCase));
+            catalog.Installed(client.Id)?.Files.ToDictionary(entry => settings.Game.Normalize(entry.Name), StringComparer.OrdinalIgnoreCase));
         var plans = new List<PatchPlan>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var groups = settings.Clients.SelectMany(client => metadata[client.Id].Files.Where(settings.Game.CanShare)
-            .Select(entry => (Client: client.Id, Entry: entry))).GroupBy(item => settings.Game.Normalize(item.Entry.Name), StringComparer.OrdinalIgnoreCase);
+        var groups = catalog.Shareable().GroupBy(item => settings.Game.Normalize(item.Entry.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var group in groups)
         {
             token.ThrowIfCancellationRequested();

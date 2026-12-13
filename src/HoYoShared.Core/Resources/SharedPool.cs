@@ -31,12 +31,11 @@ internal sealed class SharedPool(WorkspaceContext context)
         }
         return obj;
     }
-    public UpdateResult Share(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, string version)
+    public UpdateResult Share(ManifestCatalog catalog, Hashes hashes, string version)
     {
         context.BeforeWrite(true);
         context.Log($"整理{c.ScopeName}共享资源关系…");
-        var groups = c.ClientsInOrder.SelectMany(client => metadata[client.Info.Id].Files.Where(c.Game.CanShare).Select(entry => (Client: client, Entry: entry)))
-            .GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Select(x => x.Client.Info.Id).Distinct().Count() > 1).ToArray();
+        var groups = catalog.SharedGroups().ToArray();
         int shared = 0;
         long bytes = 0, savedBytes = 0;
         progress.StartCount("整理共享资源", groups.Length, "组");
@@ -49,7 +48,7 @@ internal sealed class SharedPool(WorkspaceContext context)
                 var first = entries[0];
                 progress.Report($"已共享 {bytes / 1073741824.0:F2} GiB · {first.Entry.Name}");
                 context.BeforeWrite();
-                var paths = entries.Select(entry => Paths.Safe(entry.Client.Directory, entry.Entry.Name)).ToArray();
+                var paths = entries.Select(entry => Paths.Safe(c.ClientDirectory(entry.Client), entry.Entry.Name)).ToArray();
                 if (!hashes.AlreadyShared(ObjectPath(first.Entry), paths, first.Entry))
                 {
                     for (int at = 0; at < entries.Count; at++)

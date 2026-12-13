@@ -5,7 +5,10 @@ internal static class TaskReadPlan
 {
     public static Dictionary<(string, int), LocalReadPlan> Create(IEnumerable<Entry> targets, IReadOnlyDictionary<(string, int), List<LocalChunk>> index, int maximum)
     {
-        var wanted = targets.SelectMany(x => x.Chunks).Select(x => (x.Md5, x.Size)).Distinct();
+        return Create(targets.SelectMany(x => x.Chunks).Select(x => (x.Md5, x.Size)).ToHashSet(), index, maximum);
+    }
+    public static Dictionary<(string, int), LocalReadPlan> Create(IReadOnlySet<(string Md5, int Size)> wanted, IReadOnlyDictionary<(string, int), List<LocalChunk>> index, int maximum)
+    {
         var locations = wanted.Where(key => key.Size > 0 && key.Size <= maximum && index.TryGetValue(key, out var values) && values.Count > 0)
             .Select(key => (Key: key, Source: index[key][0])).GroupBy(x => x.Source.Path, StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<(string, int), LocalReadPlan>();

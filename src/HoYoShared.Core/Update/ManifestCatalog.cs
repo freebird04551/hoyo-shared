@@ -1,0 +1,58 @@
+namespace HoYoShared.Core;
+
+// Built after SDK resolution and selection. Only this operation owns the derived indexes.
+internal sealed class ManifestCatalog(Workspace workspace, IReadOnlyDictionary<string, Manifest> manifests)
+{
+    readonly Dictionary<string, Entry[]> selected = [];
+    readonly Dictionary<string, Dictionary<string, Entry>> byName = [];
+    readonly Dictionary<string, Manifest?> installed = [];
+    readonly Dictionary<Manifest, CatalogSignatures> signatures = new(ReferenceEqualityComparer.Instance);
+    Dictionary<string, Entry>? downloads;
+    readonly Dictionary<string, HashSet<string>> sdkFiles = [];
+    public IReadOnlyDictionary<string, Entry> Downloads => downloads ??=
+        manifests["cn"].Entries.ToDictionary(e => workspace.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
+    public ChannelSdk? Sdk(string region, string path)
+    {
+        if (manifests[region].Sdk is not { } sdk) return null;
+        if (!sdkFiles.TryGetValue(region, out var names))
+            sdkFiles.Add(region, names = sdk.Files.Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        return names.Contains(path) ? sdk : null;
+    }
+
+    public IReadOnlyDictionary<string, Manifest> Manifests => manifests;
+    public Manifest this[string region] => manifests[region];
+
+    public Entry[] Files(string region)
+    {
+        if (!selected.TryGetValue(region, out var entries))
+            selected.Add(region, entries = manifests[region].Files.ToArray());
+        return entries;
+    }
+
+    public IReadOnlyDictionary<string, Entry> ByName(string region)
+    {
+        if (!byName.TryGetValue(region, out var names))
+            byName.Add(region, names = Files(region).ToDictionary(e => workspace.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase));
+        return names;
+    }
+
+    public Manifest? Installed(string region)
+    {
+        if (!installed.TryGetValue(region, out var previous))
+            installed.Add(region, previous = Json.Read<Manifest>(workspace.Layout.Manifest(region)));
+        return previous;
+    }
+
+    public CatalogSignatures Signatures(Manifest manifest, CancellationToken token)
+    {
+        if (!signatures.TryGetValue(manifest, out var value))
+            signatures.Add(manifest, value = CatalogSignatures.Create(manifest.Entries, token));
+        return value;
+    }
+
+    public IEnumerable<(string Client, Entry Entry)> Shareable() =>
+        workspace.Clients.SelectMany(client => Files(client.Id).Where(workspace.Game.CanShare).Select(entry => (client.Id, entry)));
+
+    public IEnumerable<IGrouping<(string Md5, long Size), (string Client, Entry Entry)>> SharedGroups() =>
+        Shareable().GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Any(x => x.Client != g.First().Client));
+}

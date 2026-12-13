@@ -25,7 +25,7 @@ internal sealed class UpdatePlan(ImmutableArray<PlannedClient> clients)
     public Entry[] RebuildTargets() => Clients.SelectMany(client => client.Files)
         .Where(file => file.Preparation != FilePreparation.Reuse).Select(file => file.Entry).ToArray();
     public UpdatePlan WithVerifiedPatches(IReadOnlySet<(string Client, string Name)> verified)
-        => new(Clients.Select(client => client with
+        => verified.Count == 0 ? this : new(Clients.Select(client => client with
         {
             Files = client.Files.Select(file => file.Preparation == FilePreparation.Patch && verified.Contains((client.Item.Region, file.Entry.Name))
                 ? file with { Preparation = FilePreparation.Reuse } : file).ToImmutableArray()
