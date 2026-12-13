@@ -90,6 +90,13 @@ internal static class CatalogDeltaAndTransferTests
             index.Add([], first, root, [], default);
             Test("An owned older disposable source index is rebuilt in the current format", Read("PRAGMA user_version") == "2" && Read("SELECT count(*) FROM catalog_files") == "4");
         }
+        Sql("PRAGMA user_version=3");
+        string future = Hashes.Digest(database);
+        bool newerRejected = false;
+        using (var index = new ResourceIndex(data))
+            try { index.Add([], first, root, [], default); }
+            catch (IOException) { newerRejected = true; }
+        Test("A newer owned catalog is preserved", newerRejected && Hashes.Digest(database) == future);
         Sql("PRAGMA application_id=42; PRAGMA user_version=1");
         string foreign = Hashes.Digest(database);
         bool rejected = false;

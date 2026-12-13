@@ -1,9 +1,9 @@
+using System.Buffers.Binary;
 using Microsoft.Data.Sqlite;
 
 namespace HoYoShared.Core;
 
-// Only the index owner decides whether a schema can be discarded or upgraded.
-internal sealed class SqliteIndex(string directory, string name, string label, int applicationId)
+internal sealed class SqliteIndex(string directory, string name, string label, int applicationId, int currentVersion)
 {
     static readonly string[] Suffixes = ["", "-journal", "-wal", "-shm"];
     static SqliteIndex() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
@@ -19,11 +19,40 @@ internal sealed class SqliteIndex(string directory, string name, string label, i
     public void DeleteFiles()
     {
         ValidateFiles();
+        // Even a broken b-tree must have an identifiable SQLite header before removal.
+        Span<byte> header = stackalloc byte[72];
+        using (var file = File.OpenRead(FilePath))
+        {
+            if (file.ReadAtLeast(header, header.Length, false) != header.Length ||
+                !header[..16].SequenceEqual("SQLite format 3\0"u8) ||
+                BinaryPrimitives.ReadInt32BigEndian(header[68..]) != applicationId ||
+                BinaryPrimitives.ReadInt32BigEndian(header[60..]) is not > 0 ||
+                BinaryPrimitives.ReadInt32BigEndian(header[60..]) > currentVersion)
+                throw new IOException(label + "无法确认归属或版本，已保留原文件。");
+        }
         foreach (string suffix in Suffixes)
             File.Delete(FilePath + suffix);
     }
 
-    public SqliteConnection Open(out bool empty, out long version, out bool owned)
+    public SqliteConnection Open(out bool empty, int cacheKiB)
+    {
+        var database = Inspect(out empty, out bool outdated);
+        if (outdated)
+        {
+            database.Dispose();
+            DeleteFiles();
+            database = Inspect(out empty, out outdated);
+        }
+        try
+        {
+            if (outdated) throw new IOException(label + "已被其他进程替换。");
+            Configure(database, cacheKiB);
+            return database;
+        }
+        catch { database.Dispose(); throw; }
+    }
+
+    SqliteConnection Inspect(out bool empty, out bool outdated)
     {
         Directory.CreateDirectory(directory);
         ValidateFiles();
@@ -41,17 +70,20 @@ internal sealed class SqliteIndex(string directory, string name, string label, i
                 return (long)command.ExecuteScalar()!;
             }
             long owner = Read("PRAGMA application_id");
-            owned = owner == applicationId;
+            bool owned = owner == applicationId;
             if (owner != 0 && !owned) throw new IOException(label + "归属不匹配。");
             empty = Read("SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'") == 0;
             if (!owned && !empty) throw new IOException(label + "包含无法识别的数据。");
-            version = Read("PRAGMA user_version");
+            long version = Read("PRAGMA user_version");
+            if (version < 0 || version > currentVersion || (owned ? version == 0 : version != 0))
+                throw new IOException(label + "版本不支持，已保留原文件。");
+            outdated = owned && version < currentVersion;
             return connection;
         }
         catch { connection.Dispose(); throw; }
     }
 
-    public static void Configure(SqliteConnection connection, int cacheKiB)
+    static void Configure(SqliteConnection connection, int cacheKiB)
     {
         using var command = connection.CreateCommand();
         command.CommandText = $"PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-{cacheKiB};";

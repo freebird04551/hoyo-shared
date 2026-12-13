@@ -40,6 +40,8 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     {
         using var guard = WorkspaceLease.Acquire(c);
         c.EnsureCurrent();
+        var pending = Transaction.Read(layout);
+        using (var patches = new SharedPatches(c)) patches.ValidateJournal(pending?.Id);
         var verification = new VerificationProgress(context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         List<ClientCheck> results = [];
@@ -60,7 +62,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 ManifestVersion: meta.Version, VerifiedFiles: ok, FailedFiles: failed));
         }
         hashes.Save();
-        return new(results, File.Exists(layout.TransactionFile));
+        return new(results, pending != null);
     }
     public UsageResult Usage()
     {
@@ -96,6 +98,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         Library.ValidateOwnership(c);
         if (File.Exists(layout.TransactionFile))
             throw new IOException("有未完成的更新，请先继续更新。");
+        using (var patches = new SharedPatches(c)) patches.ValidateJournal(null);
         progress.Report("扫描并清理已识别的下载缓存…", true);
         var metadata = c.Clients.Select(x => (x.Id, Manifest: Json.Read<Manifest>(layout.Manifest(x.Id))))
             .Where(x => x.Manifest != null).ToDictionary(x => x.Id, x => x.Manifest!);

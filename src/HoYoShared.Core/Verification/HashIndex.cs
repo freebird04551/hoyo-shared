@@ -7,6 +7,7 @@ internal readonly record struct VerifiedHash(string Digest, long Size);
 // Only changed rows are committed; unchanged checks never rewrite the index.
 internal sealed class HashIndex(string directory) : IDisposable
 {
+    const int SchemaVersion = 1;
     const int ApplicationId = 0x48595348;
     const int LookupLimit = 100_000;
     readonly Dictionary<string, VerifiedHash> pending = new(StringComparer.Ordinal);
@@ -17,21 +18,14 @@ internal sealed class HashIndex(string directory) : IDisposable
     SqliteCommand? lookup;
     bool? exists;
     bool needsSchema;
-    readonly SqliteIndex files = new(directory, WorkspaceLayout.VerificationIndex, "校验索引", ApplicationId);
+    readonly SqliteIndex files = new(directory, WorkspaceLayout.VerificationIndex, "校验索引", ApplicationId, SchemaVersion);
 
     SqliteConnection Open()
     {
         if (connection != null) return connection;
-        var database = files.Open(out bool empty, out long version, out _);
-        try
-        {
-            if (version is not (0 or 1)) throw new IOException("校验索引版本不支持。");
-            SqliteIndex.Configure(database, 8192);
-            needsSchema = empty;
-            exists = true;
-            return connection = database;
-        }
-        catch { database.Dispose(); throw; }
+        connection = files.Open(out needsSchema, 8192);
+        exists = true;
+        return connection;
     }
     void DiscardCorruptCache()
     {
@@ -125,7 +119,7 @@ internal sealed class HashIndex(string directory) : IDisposable
         command.Transaction = transaction;
         if (needsSchema)
         {
-            command.CommandText = $"CREATE TABLE hashes (key TEXT PRIMARY KEY, digest TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version=1;";
+            command.CommandText = $"CREATE TABLE hashes (key TEXT PRIMARY KEY, digest TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version={SchemaVersion};";
             command.ExecuteNonQuery();
         }
         command.CommandText = "INSERT OR REPLACE INTO hashes(key,digest,size) VALUES($key,$digest,$size)";

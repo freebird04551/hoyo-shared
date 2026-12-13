@@ -141,7 +141,13 @@ internal static class MaintenanceTests
         Write(liveFile, "live fingerprint"); Write(deletedFile, "deleted fingerprint");
         Entry Of(string path) => new() { Name = Path.GetFileName(path), Size = new FileInfo(path).Length, Md5 = Hashes.Digest(path) };
         Write(hashPath, "{invalid json");
-        Test("Malformed disposable hash caches are rebuilt from actual files", () =>
+        Test("Unidentifiable cache content is never deleted", () =>
+        {
+            using var hashes = new Hashes(hashData);
+            Assert(Rejected(() => hashes.Matches(liveFile, Of(liveFile))) && File.ReadAllText(hashPath) == "{invalid json");
+        });
+        File.Delete(hashPath);
+        Test("A missing hash cache is rebuilt from actual files", () =>
         {
             using (var hashes = new Hashes(hashData)) Assert(hashes.Matches(liveFile, Of(liveFile)));
             Assert(PhysicalHashes.Read(hashPath).Count == 1);
@@ -155,7 +161,8 @@ internal static class MaintenanceTests
             }
             Assert(PhysicalHashes.Read(hashPath).Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
         });
-        Write(hashPath, "{\"null-entry\":null,\"invalid-entry\":\"wrong\"}");
+        // Preserve ownership and schema in the header, damage only the b-tree.
+        using (var file = File.OpenWrite(hashPath)) { file.Position = 100; file.WriteByte(0xff); }
         Test("A corrupted index is replaced only when actual content is verified", () =>
         {
             using (var hashes = new Hashes(hashData)) Assert(hashes.Matches(liveFile, Of(liveFile)));

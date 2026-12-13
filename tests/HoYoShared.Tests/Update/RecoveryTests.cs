@@ -34,6 +34,15 @@ internal static class RecoveryTests
             Json.Write(layout.TransactionFile, transaction);
             using var engine = new Engine(settings, _ => { });
 
+            foreach (object invalid in new object[] { new { id, phase = "switching", items }, transaction with { Schema = 3 } })
+            {
+                Json.Write(layout.TransactionFile, invalid);
+                string before = File.ReadAllText(layout.TransactionFile);
+                Test(gameId + " refuses unsupported transactions before directory recovery", () =>
+                    Assert(Rejected(engine.Recover) && File.ReadAllText(layout.TransactionFile) == before &&
+                        items.All(item => Directory.Exists(item.Backup) && !Directory.Exists(item.Stage))));
+            }
+            Json.Write(layout.TransactionFile, transaction);
             // Simulate a crash partway through rolling back the last client.
             var last = items[^1];
             Directory.Move(last.Root, last.Stage);

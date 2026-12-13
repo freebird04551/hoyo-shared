@@ -15,7 +15,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     string Journal => Paths.Safe(Root, "journal.json");
     string Records => Paths.Safe(Root, "journal.records");
     sealed record Record(string Previous, string Latest, long Size, string Identity, PatchReference[] References, PatchRange[] Ranges, string UndoDigest);
-    sealed record State(string Tool, int Schema, string Game, string Transaction, List<Record> Records);
+    [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+    sealed record Header(string Tool, int Schema, string Game, string Transaction);
+    sealed record Recovery(string Transaction, IReadOnlyList<Record> Records);
     sealed record Envelope(string Payload, string Digest);
     string Undo(string transaction, int index) => Paths.Safe(Root, transaction + "-" + index + ".undo");
     string ClientPath(PatchReference reference) => Paths.Safe(settings.ClientDirectory(reference.Client), reference.Name);
@@ -64,17 +66,19 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (File.Exists(path))
             Native.DeleteName(path);
     }
-    string Save(State state)
+    string Save(Header header)
     {
         Independent(Journal);
-        string payload = System.Text.Json.JsonSerializer.Serialize(state, Json.Options);
+        string payload = System.Text.Json.JsonSerializer.Serialize(header, Json.Options);
         var envelope = new Envelope(payload, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload))));
         if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options).Length > 32 * 1024 * 1024)
             throw new IOException("局部更新记录过大，已停止修改并保留恢复数据。");
         Json.Write(Journal, envelope, durable: true);
         return envelope.Digest;
     }
-    State? Load(string? transaction)
+    public void ValidateJournal(string? transaction) => _ = Load(transaction);
+
+    Recovery? Load(string? transaction)
     {
         if (!Owned(false) || !File.Exists(Journal))
             return null;
@@ -84,13 +88,16 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         var envelope = Json.Read<Envelope>(Journal) ?? throw new IOException("局部更新记录无法读取。");
         if (envelope.Payload == null || envelope.Digest != Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(envelope.Payload))))
             throw new IOException("局部更新记录校验失败。");
-        var state = System.Text.Json.JsonSerializer.Deserialize<State>(envelope.Payload, Json.Options);
-        if (state is not { Tool: "HoYoSharedPatches", Schema: 1 } || state.Game != settings.GameId
-            || state.Transaction != transaction || !Guid.TryParseExact(state.Transaction, "N", out _) || state.Records == null)
+        Header? header;
+        try { header = System.Text.Json.JsonSerializer.Deserialize<Header>(envelope.Payload, Json.Options); }
+        catch (System.Text.Json.JsonException error)
+        { throw new IOException("补丁日志格式不支持，请保留备份并使用原版本恢复。", error); }
+        if (header is not { Tool: "HoYoSharedPatches", Schema: 2 } || header.Game != settings.GameId
+            || header.Transaction != transaction || !Guid.TryParseExact(header.Transaction, "N", out _))
             throw new IOException("局部更新记录与当前事务不匹配，请保留恢复文件。");
-        state.Records.AddRange(new PatchJournal(Records, envelope.Digest).Read<Record>());
+        var records = new PatchJournal(Records, envelope.Digest).Read<Record>();
         var identities = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var record in state.Records)
+        foreach (var record in records)
         {
             if (record == null || !Hashes.IsDigest(record.Previous) || !Hashes.IsDigest(record.Latest) || record.Previous == record.Latest
                 || record.Size <= 0 || string.IsNullOrEmpty(record.Identity) || !identities.Add(record.Identity)
@@ -112,7 +119,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 end = range.Offset + range.Size;
             }
         }
-        return state;
+        return new(header.Transaction, records);
     }
     static async Task<string> Digest(FileStream file)
     {
@@ -153,8 +160,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             throw new IOException("请先恢复上次局部更新。");
         ClearUndo(transaction);
         ClearRecords();
-        var state = new State("HoYoSharedPatches", 1, settings.GameId, transaction, []);
-        var journal = new PatchJournal(Records, Save(state));
+        var header = new Header("HoYoSharedPatches", 2, settings.GameId, transaction);
+        var journal = new PatchJournal(Records, Save(header));
         using var tracker = new UsnTracker();
         await using var prefetch = new PatchPrefetch(plans, io, transfer, token);
         foreach (var plan in plans)
@@ -184,8 +191,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 string? targetDigest = null;
                 progress.Bytes("校验局部更新来源 " + plan.Latest.Name, 0, plan.Previous.Size, true);
                 bool trusted = plan.SourceKey != null && tracker.Probe(file.SafeFileHandle, path).Key == plan.SourceKey;
-                string undoPath = Undo(transaction, state.Records.Count);
-                bool sourceValid = true;
+                string undoPath = Undo(transaction, applied.Count);
+                Record? record = null;
                 using (var backup = new FileStream(undoPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
                 {
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -239,9 +246,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                             file.Dispose();
                             // Refresh the actual content digest before normal rebuilding.
                             hashes.Matches(path, plan.Previous, true, token);
-                            sourceValid = false;
                         }
-                        if (sourceValid)
+                        else
                         {
                             if (targetHash != null)
                             {
@@ -251,17 +257,17 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                             }
                             backup.Flush(true);
                             string digest = Convert.ToHexStringLower(hash.GetHashAndReset());
-                            state.Records.Add(new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest));
+                            record = new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest);
                         }
                     }
                     finally { ArrayPool<byte>.Shared.Return(buffer); }
                 }
-                if (!sourceValid)
+                if (record == null)
                 {
                     Native.DeleteName(undoPath);
                     continue;
                 }
-                journal.Append(state.Records[^1]);
+                journal.Append(record);
                 boundary("patch-backed-up");
                 long written = 0;
                 async Task Write(Chunk chunk, long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
@@ -271,7 +277,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     var current = Native.Stat(file.SafeFileHandle);
                     if (offset < 0 || offset > chunk.Size - bytes.Length || current.Links != plan.Links)
                         throw new IOException("局部更新写入范围或共享引用发生变化。");
-                    KnownLinks(state.Records[^1], current, transaction);
+                    KnownLinks(record, current, transaction);
                     await RandomAccess.WriteAsync(file.SafeFileHandle, bytes, chunk.Offset + offset, ct);
                     written += bytes.Length;
                     progress.Bytes($"更新共享资源 {plan.Latest.Name}", written, undoBytes);

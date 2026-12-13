@@ -6,37 +6,27 @@ namespace HoYoShared.Core;
 // Disposable metadata cache. It never proves that a source's bytes are correct.
 internal sealed class ResourceIndex(string directory) : IDisposable
 {
+    const int SchemaVersion = 2;
     const int ApplicationId = 0x48595249;
     SqliteConnection? connection;
     bool empty;
-    readonly SqliteIndex files = new(directory, WorkspaceLayout.ResourceIndex, "资源索引", ApplicationId);
+    readonly SqliteIndex files = new(directory, WorkspaceLayout.ResourceIndex, "资源索引", ApplicationId, SchemaVersion);
 
     SqliteConnection Open()
     {
         if (connection != null) return connection;
-        SqliteConnection? database = null;
-        try
-        {
-            database = files.Open(out empty, out long version, out bool owned);
-            if (owned && version == 1)
-            {
-                database.Dispose();
-                Reset();
-                return Open();
-            }
-            if (version is not (0 or 2)) throw new IOException("资源索引格式或归属不匹配。");
-            SqliteIndex.Configure(database, 4096);
-            return connection = database;
-        }
+        try { return connection = files.Open(out empty, 4096); }
         catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26)
-        { database?.Dispose(); Reset(); return Open(); }
-        catch { database?.Dispose(); throw; }
+        {
+            Reset();
+            return connection = files.Open(out empty, 4096);
+        }
     }
     void Schema(SqliteCommand command)
     {
         if (!empty)
             return;
-        command.CommandText = $"CREATE TABLE catalogs(root TEXT PRIMARY KEY, signature TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE catalog_files(root TEXT NOT NULL,name TEXT NOT NULL,signature TEXT NOT NULL,PRIMARY KEY(root,name)) WITHOUT ROWID; CREATE TABLE blocks(root TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL,size INTEGER NOT NULL,offset INTEGER NOT NULL,file_size INTEGER NOT NULL,PRIMARY KEY(root,name,offset)) WITHOUT ROWID; CREATE INDEX block_lookup ON blocks(root,digest,size); CREATE TABLE scans(root TEXT PRIMARY KEY,payload TEXT NOT NULL,digest TEXT NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version=2;";
+        command.CommandText = $"CREATE TABLE catalogs(root TEXT PRIMARY KEY, signature TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE catalog_files(root TEXT NOT NULL,name TEXT NOT NULL,signature TEXT NOT NULL,PRIMARY KEY(root,name)) WITHOUT ROWID; CREATE TABLE blocks(root TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL,size INTEGER NOT NULL,offset INTEGER NOT NULL,file_size INTEGER NOT NULL,PRIMARY KEY(root,name,offset)) WITHOUT ROWID; CREATE INDEX block_lookup ON blocks(root,digest,size); CREATE TABLE scans(root TEXT PRIMARY KEY,payload TEXT NOT NULL,digest TEXT NOT NULL) WITHOUT ROWID; PRAGMA application_id={ApplicationId}; PRAGMA user_version={SchemaVersion};";
         command.ExecuteNonQuery();
     }
     void Reset()

@@ -412,13 +412,20 @@ internal static class SharedPatchTests
         string legacyRecords = Path.Combine(legacy.DataDir, "patches", "journal.records");
         var envelope = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(legacyHeader))!;
         var state = System.Text.Json.Nodes.JsonNode.Parse(envelope["payload"]!.GetValue<string>())!;
+        Test("New recovery headers contain no snapshots", state["schema"]!.GetValue<int>() == 2 && state["records"] == null);
+        state["schema"] = 1;
         var records = new PatchJournal(legacyRecords, envelope["digest"]!.GetValue<string>()).Read<Dictionary<string, System.Text.Json.JsonElement>>();
         state["records"] = System.Text.Json.JsonSerializer.SerializeToNode(records, Json.Options);
         string payload = state.ToJsonString(Json.Options);
         Json.Write(legacyHeader, new { Payload = payload, Digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(payload))) }, durable: true);
         File.Delete(legacyRecords);
-        Recover(legacy);
-        Test("An existing snapshot-only recovery journal remains recoverable", Old(legacy, legacyIdentity));
+        string legacyBytes = Hashes.Digest(Resource(legacy, "cn"));
+        string snapshot = Hashes.Digest(legacyHeader);
+        bool legacyRejected = false;
+        try { Recover(legacy); } catch (IOException) { legacyRejected = true; }
+        Test("Snapshot-only journals are rejected with live bytes and undo intact", legacyRejected &&
+            Native.Stat(Resource(legacy, "cn")).Id == legacyIdentity && Hashes.Digest(Resource(legacy, "cn")) == legacyBytes &&
+            Hashes.Digest(legacyHeader) == snapshot && Directory.EnumerateFiles(legacy.Layout.Patches, "*.undo").Any());
         foreach (bool limitedSpace in new[] { false, true })
         {
             var repair = Prepare(Path.Combine(temporaryRoot, "SharedPatch", limitedSpace ? "ColdRepairSpace" : "ColdRepair"), second: true);

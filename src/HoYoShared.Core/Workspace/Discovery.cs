@@ -226,7 +226,10 @@ public static class Discovery
         if (original != null)
         {
             original.EnsureCurrent();
-            if (File.Exists(original.Layout.TransactionFile) && !original.Clients.SequenceEqual(settings.Clients))
+            var pending = Transaction.Read(original.Layout);
+            using var patches = new SharedPatches(original);
+            patches.ValidateJournal(pending?.Id);
+            if (pending != null && !original.Clients.SequenceEqual(settings.Clients))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
         }
         else if (File.Exists(file) || Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())

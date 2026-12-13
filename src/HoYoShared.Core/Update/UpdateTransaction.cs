@@ -15,15 +15,17 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         using var guard = WorkspaceLease.Acquire(c);
         c.EnsureCurrent();
         Library.ValidateOwnership(c);
+        bool recovered = false;
         context.Updating = true;
         try
         {
             context.BeforeWrite(true);
             Recover();
+            recovered = true;
             Preflight.Check(c, ct, message => progress.Report(message));
             return await execute();
         }
-        catch (Exception error)
+        catch (Exception error) when (recovered)
         {
             try
             {
@@ -72,10 +74,9 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, WorkspaceLayout.StageMarker)) is { } m && m.Tool == WorkspaceLayout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
     public void Recover()
     {
-        var t = Json.Read<Transaction>(layout.TransactionFile);
+        var t = Read();
         if (t is null)
         { patches.Finish(null, false, () => context.IdleCheck()); return; }
-        Validate(t);
         if (t.Phase == "committed")
         {
             patches.Finish(t.Id, true, () => context.IdleCheck(), context.TransactionBoundary);
@@ -84,6 +85,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         }
         if (t.Phase == "switching")
         {
+            patches.ValidateJournal(t.Id);
             progress.Report("正在恢复上次未完成的更新，请稍候…", true);
             // Roll back participating clients. Inspect per-directory transaction markers to
             // handle a crash between rename and journal write, without guessing.
@@ -111,8 +113,6 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 Phase = "building"
             }, durable: true);
         }
-        else if (t.Phase != "building")
-            throw new IOException("无法识别上次更新的进度。请保留现有文件并提供错误日志。");
         patches.Finish(t.Id, false, () => context.IdleCheck(), context.TransactionBoundary);
     }
     void Cleanup(Transaction t)
@@ -136,7 +136,12 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, transaction, item.Region))
             throw new IOException("更新缓存中包含无法识别的文件，已停止操作以保护现有文件。");
     }
-    public Transaction? Read() => Json.Read<Transaction>(layout.TransactionFile);
+    public Transaction? Read()
+    {
+        var transaction = Transaction.Read(layout);
+        if (transaction != null) Validate(transaction);
+        return transaction;
+    }
     public Transaction Create(IReadOnlyDictionary<string, bool> readiness, Transaction? previous)
     {
         string id = previous?.Id ?? Guid.NewGuid().ToString("N");
