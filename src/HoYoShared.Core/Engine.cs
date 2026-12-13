@@ -139,10 +139,13 @@ public sealed class Engine : IDisposable
         Resources.PlanReads(demand, index);
         var providers = ResourcePreparation.Providers(catalog["cn"], wanted);
         OperationMetrics.Active.Value?.Next("build");
+        long remaining = plan.RequiredBytes;
         foreach (var client in plan.Clients)
         {
+            remaining -= client.RequiredBytes;
             var item = client.Item;
-            await Transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers));
+            await Transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers,
+                runtime => Transactions.CheckSpace(checked(remaining + runtime))));
             hashes.Save();
             demand.Finish(item.Region);
             if (wanted.Count == 0) continue;

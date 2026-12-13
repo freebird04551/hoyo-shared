@@ -32,40 +32,41 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         return download.Name == entry.Name ? download : download with { Name = entry.Name };
     }
 
-    // Reuse an independent file from this client only. Runtime files are copied
-    // separately; config.ini is rewritten while preparing the new directory.
-    public bool CanLinkToStage(SwitchItem item, Entry entry, string source) => Prepare(item, entry).Shareable
-        || !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase)
-            && Paths.Equal(source, Paths.Safe(item.Root, entry.Name)) && Native.Stat(source).Links == 1;
+    // Only the current client's independent, single-link files can be linked into its stage.
+    internal readonly record struct Source(string? Path, string Stage, bool Common, bool Shareable, bool Own = false, bool Pooled = false)
+    {
+        public bool CanLink => Shareable || Own && Native.Stat(Path!).Links == 1;
+    }
 
-    public (string? Path, bool Common) Find(SwitchItem item, Entry entry)
+    public Source Find(SwitchItem item, Entry entry)
     {
         if (OperationMetrics.Active.Value is { } metrics) metrics.Lookups++;
         var plan = Prepare(item, entry);
-        bool common = plan.Common;
         string stage = Paths.Safe(item.Stage, entry.Name);
-        if (hashes.Matches(stage, entry)) return (stage, common);
-        if (common)
+        Source Found(string? path, bool own = false, bool pooled = false) =>
+            new(path, stage, plan.Common, plan.Shareable, own, pooled);
+        if (hashes.Matches(stage, entry)) return Found(stage);
+        if (plan.Common)
         {
             string pooled = objectPath(entry);
-            if (hashes.Matches(pooled, entry)) return (pooled, common);
+            if (hashes.Matches(pooled, entry)) return Found(pooled, pooled: true);
         }
         string own = Paths.Safe(item.Root, entry.Name);
-        if (hashes.Matches(own, entry)) return (own, common);
+        if (hashes.Matches(own, entry)) return Found(own, own: !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase));
         if (plan.Sdk is { } sdk)
         {
             string path = sdkPath(sdk, entry);
             if (!hashes.Matches(path, entry)) throw new IOException("登录组件缓存校验失败，请重新检查更新。");
-            return (path, common);
+            return Found(path);
         }
         foreach (var peer in plan.Peers)
         {
             foreach (string root in peer.Roots)
             {
                 string path = Paths.Safe(root, peer.Entry.Name);
-                if (hashes.Matches(path, entry)) return (path, common);
+                if (hashes.Matches(path, entry)) return Found(path);
             }
         }
-        return (null, common);
+        return Found(null);
     }
 }

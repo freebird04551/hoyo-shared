@@ -4,24 +4,19 @@ namespace HoYoShared.Core;
 
 internal enum FilePreparation { Reuse, Rebuild, Patch }
 internal sealed record PlannedFile(Entry Entry, FilePreparation Preparation, long WriteBytes);
-internal sealed record PlannedClient(SwitchItem Item, Manifest Manifest, ImmutableArray<PlannedFile> Files, long RuntimeBytes);
+internal sealed record RuntimeFile(string Name, long Length);
+internal sealed record PlannedClient(SwitchItem Item, Manifest Manifest, ImmutableArray<PlannedFile> Files, ImmutableArray<RuntimeFile> Runtime)
+{
+    public long RuntimeBytes { get; } = Runtime.Sum(file => file.Length);
+    public long RequiredBytes => checked(RuntimeBytes + Files.Sum(file => file.WriteBytes));
+}
 
 // A completed observation of the workspace. No services, source lookups or
 // setters: execution and fallback cannot change an earlier plan.
 internal sealed class UpdatePlan(ImmutableArray<PlannedClient> clients)
 {
     public ImmutableArray<PlannedClient> Clients { get; } = clients;
-    public long RequiredBytes { get; } = TotalBytes(clients);
-    static long TotalBytes(ImmutableArray<PlannedClient> clients)
-    {
-        long bytes = 0;
-        foreach (var client in clients)
-        {
-            foreach (var file in client.Files) bytes = checked(bytes + file.WriteBytes);
-            bytes = checked(bytes + client.RuntimeBytes);
-        }
-        return bytes;
-    }
+    public long RequiredBytes { get; } = clients.Sum(client => client.RequiredBytes);
     public UpdatePlan WithVerifiedPatches(IReadOnlySet<(string Client, string Name)> verified)
         => verified.Count == 0 ? this : new(Clients.Select(client => client with
         {

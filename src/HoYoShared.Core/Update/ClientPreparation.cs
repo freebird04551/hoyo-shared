@@ -49,11 +49,9 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         text.InsertRange(end, values.Select(x => x.Key + "=" + x.Value));
         File.WriteAllLines(Path.Combine(stage, "config.ini"), text, new System.Text.UTF8Encoding(false));
     }
-    IEnumerable<(string Path, string Name)> RuntimeFiles(string root, Manifest? old, Manifest latest, Action<string>? visited = null)
+    IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null)
     {
         OperationMetrics.Active.Value?.Runtime();
-        var tracked = (old?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        tracked.UnionWith(["config.ini", WorkspaceLayout.StageMarker]);
         foreach (string file in Paths.Files(root, ct, visited ?? (path => progress.Report($"扫描运行文件：{path}"))))
         {
             ct.ThrowIfCancellationRequested();
@@ -70,12 +68,12 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         Native.Copy(source, target, ct, (done, total) => { context.BeforeWrite(); progress.Bytes($"{phase} {Path.GetFileName(source)}", done, total); });
     }
     public async Task Build(PlannedClient client, PreparationSources sources, Hashes hashes,
-        Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers)
+        Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Action<long> checkSpace)
     {
         var item = client.Item;
         var latest = client.Manifest;
         var files = TaskReadPlan.Order(client.Files.Select(file => file.Entry), index).ToList();
-        var kept = files.Select(x => x.Name).Concat(RuntimeFiles(item.Root, sources.Catalog.Installed(item.Region), latest).Select(x => x.Name))
+        var kept = files.Select(x => x.Name).Concat(client.Runtime.Select(x => x.Name))
             .Append("config.ini").Append(WorkspaceLayout.StageMarker).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string path in Paths.Files(item.Stage, ct).ToList())
         {
@@ -116,8 +114,9 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                     await CompleteNext();
                 context.BeforeWrite();
                 progress.Report($"正在准备：{e.Name}");
-                string dest = Paths.Safe(item.Stage, e.Name);
-                var (source, common) = sources.Find(item, e);
+                var found = sources.Find(item, e);
+                string dest = found.Stage;
+                string? source = found.Path;
                 if (source != null && Paths.Equal(source, dest))
                 {
                     progress.Prepared(e);
@@ -125,17 +124,19 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 }
                 if (source != null)
                 {
-                    if (sources.CanLinkToStage(item, e, source))
+                    if (found.CanLink)
                         hashes.PublishVerified(source, dest, e, true);
                     else
                         Copy(source, dest, "复制独立文件");
-                    Complete(e, dest, common);
+                    // Publishing a verified pool link already checked the destination identity.
+                    if (found.Pooled) progress.Prepared(e);
+                    else Complete(e, dest, found.Common);
                 }
                 else
                 {
                     if (File.Exists(dest))
                         Native.DeleteName(dest);
-                    pending.Add(Rebuild(e, dest, common));
+                    pending.Add(Rebuild(e, dest, found.Common));
                     if (pending.Count >= io.ParallelFiles)
                         await CompleteNext();
                 }
@@ -152,11 +153,27 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             resources.ClearLocalReaders();
             progress.EndStage();
         }
-        foreach (var file in RuntimeFiles(item.Root, sources.Catalog.Installed(item.Region), latest))
-            Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
+        CopyRuntime(client, sources.Catalog, checkSpace);
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
         c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), sources.Catalog.Files(item.Region), c.Config.Languages.ToArray());
+    }
+    void CopyRuntime(PlannedClient client, ManifestCatalog catalog, Action<long> checkSpace)
+    {
+        var item = client.Item;
+        var current = RuntimeFiles(item.Root, catalog.Tracked(item.Region)).ToArray();
+        long bytes = current.Sum(file => new FileInfo(file.Path).Length);
+        if (bytes > client.RuntimeBytes) checkSpace(bytes);
+        var live = current.Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var old in client.Runtime)
+        {
+            if (live.Contains(old.Name)) continue;
+            context.BeforeWrite();
+            string stale = Paths.Safe(item.Stage, old.Name);
+            if (File.Exists(stale)) Native.DeleteName(stale);
+        }
+        foreach (var file in current)
+            Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
     }
     public UpdatePlan CreatePlan(Transaction transaction, PreparationSources sources, IReadOnlySet<string> patchPaths)
     {
@@ -166,7 +183,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         {
             var latest = sources.Catalog[item.Region];
             var runtime = new List<(string Path, string Name)>();
-            foreach (var file in RuntimeFiles(item.Root, sources.Catalog.Installed(item.Region), latest,
+            foreach (var file in RuntimeFiles(item.Root, sources.Catalog.Tracked(item.Region),
                 path => progress.Report($"空间估算：已发现 {runtimeCount} 个运行文件 · {path}")))
             {
                 runtime.Add(file);
@@ -177,16 +194,16 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         var materialized = new HashSet<(string, long)>();
         PlannedFile Observe(SwitchItem item, Entry entry)
         {
-            if (patchPaths.Contains(Paths.Safe(item.Root, entry.Name)))
+            if (patchPaths.Count != 0 && patchPaths.Contains(Paths.Safe(item.Root, entry.Name)))
                 return new(entry, FilePreparation.Patch, 0);
             var source = sources.Find(item, entry);
             var preparation = source.Path == null ? FilePreparation.Rebuild : FilePreparation.Reuse;
-            bool staged = source.Path != null && Paths.Equal(source.Path, Paths.Safe(item.Stage, entry.Name));
-            if (staged || source.Path != null && sources.CanLinkToStage(item, entry, source.Path)
-                || c.Game.CanShare(entry) && !materialized.Add((entry.Md5, entry.Size)))
+            bool staged = source.Path != null && Paths.Equal(source.Path, source.Stage);
+            if (staged || source.Path != null && source.CanLink
+                || source.Shareable && !materialized.Add((entry.Md5, entry.Size)))
                 return new(entry, preparation, 0);
             long bytes = source.Path != null ? entry.Size
-                : Rebuilds.AdditionalBytes(sources.DownloadEntry(item, entry), Paths.Safe(item.Stage, entry.Name));
+                : Rebuilds.AdditionalBytes(sources.DownloadEntry(item, entry), source.Stage);
             return new(entry, preparation, bytes);
         }
         var clients = ImmutableArray.CreateBuilder<PlannedClient>(planned.Length);
@@ -203,14 +220,14 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                     files.Add(Observe(plan.Item, entry));
                     progress.Advance($"已核对：{entry.Name}");
                 }
-                long runtimeBytes = 0;
+                var runtime = ImmutableArray.CreateBuilder<RuntimeFile>(plan.Runtime.Count);
                 foreach (var file in plan.Runtime)
                 {
                     context.BeforeWrite();
-                    runtimeBytes = checked(runtimeBytes + new FileInfo(file.Path).Length);
+                    runtime.Add(new(file.Name, new FileInfo(file.Path).Length));
                     progress.Advance($"已核对运行文件：{file.Name}");
                 }
-                clients.Add(new(plan.Item, plan.Manifest, files.MoveToImmutable(), runtimeBytes));
+                clients.Add(new(plan.Item, plan.Manifest, files.MoveToImmutable(), runtime.MoveToImmutable()));
             }
         }
         finally { progress.EndStage(); }

@@ -38,6 +38,19 @@ internal sealed class ManifestCatalog(Workspace workspace, IReadOnlyDictionary<s
         return names;
     }
 
+    readonly Dictionary<string, HashSet<string>> tracked = [];
+    public IReadOnlySet<string> Tracked(string region)
+    {
+        if (!tracked.TryGetValue(region, out var names))
+        {
+            names = (Installed(region)?.TrackedFiles ?? []).Concat(this[region].TrackedFiles)
+                .Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            names.UnionWith(["config.ini", WorkspaceLayout.StageMarker]);
+            tracked.Add(region, names);
+        }
+        return names;
+    }
+
     public Manifest? Installed(string region)
     {
         if (!installed.TryGetValue(region, out var previous))
