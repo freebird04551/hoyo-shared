@@ -54,6 +54,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         // The index stores UTF-8 JSON. Hash and parse the same bytes, without a UTF-16 copy.
         command.CommandText = "SELECT CAST(payload AS BLOB),digest FROM scans WHERE root=$root";
         command.Parameters.AddWithValue("$root", root.ToUpperInvariant());
+        OperationMetrics.Active.Value?.Query();
         using var rows = command.ExecuteReader();
         if (!rows.Read())
             return null;
@@ -109,8 +110,14 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         string signature = signatures.Catalog;
         var database = Open();
         string? previous = null;
-        using (var check = database.CreateCommand())
-        { if (!empty) { check.CommandText = "SELECT signature FROM catalogs WHERE root=$root"; check.Parameters.AddWithValue("$root", key); previous = check.ExecuteScalar() as string; } }
+        if (!empty)
+        {
+            using var check = database.CreateCommand();
+            check.CommandText = "SELECT signature FROM catalogs WHERE root=$root";
+            check.Parameters.AddWithValue("$root", key);
+            OperationMetrics.Active.Value?.Query();
+            previous = check.ExecuteScalar() as string;
+        }
         if (previous != signature)
         {
             using var transaction = database.BeginTransaction();
@@ -120,6 +127,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             command.CommandText = "SELECT name,signature FROM catalog_files WHERE root=$root";
             command.Parameters.AddWithValue("$root", key);
             var previousFiles = new Dictionary<string, string>(StringComparer.Ordinal);
+            OperationMetrics.Active.Value?.Query();
             using (var savedFiles = command.ExecuteReader())
                 while (savedFiles.Read())
                     previousFiles.Add(savedFiles.GetString(0), savedFiles.GetString(1));
@@ -198,6 +206,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         query.CommandText = "SELECT name,digest,size,offset FROM blocks JOIN wanted USING(digest,size) WHERE root=$root AND offset>=0 AND size>=0 AND offset<=file_size-size ORDER BY name,offset";
         query.Parameters.AddWithValue("$root", key);
         var additions = new Dictionary<(string, int), List<LocalChunk>>();
+        OperationMetrics.Active.Value?.Query();
         using var rows = query.ExecuteReader();
         string? last = null, path = null;
         bool available = false;
@@ -241,6 +250,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         var names = keys.Select((key, i) => { string name = "$k" + i; command.Parameters.AddWithValue(name, key.ToUpperInvariant()); return name; }).ToArray();
         string filter = "root IN (" + string.Join(',', names) + ")";
         command.CommandText = "SELECT count(*) FROM scans WHERE " + filter;
+        OperationMetrics.Active.Value?.Query();
         if ((long)command.ExecuteScalar()! == 0)
             return;
         using var transaction = database.BeginTransaction();
@@ -260,12 +270,14 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         var names = roots.Select((root, i) => { string name = "$r" + i; command.Parameters.AddWithValue(name, Path.GetFullPath(root).ToUpperInvariant()); return name; }).ToArray();
         string catalogFilter = "root NOT IN (" + string.Join(',', names) + ")";
         command.CommandText = "SELECT count(*) FROM catalogs WHERE " + catalogFilter;
+        OperationMetrics.Active.Value?.Query();
         long catalogs = (long)command.ExecuteScalar()!;
         var scanNames = roots.SelectMany(root => new[] { Path.GetFullPath(root).ToUpperInvariant() + "|FILES", Path.GetFullPath(root).ToUpperInvariant() + "|CURSOR" })
             .Concat(roots.Count > 0 ? [MaintenanceScan.Key] : [])
             .Select((key, i) => { string name = "$s" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
         string scanFilter = "root NOT IN (" + string.Join(',', scanNames) + ")";
         command.CommandText = "SELECT count(*) FROM scans WHERE " + scanFilter;
+        OperationMetrics.Active.Value?.Query();
         long scans = (long)command.ExecuteScalar()!;
         if (catalogs == 0 && scans == 0)
             return;

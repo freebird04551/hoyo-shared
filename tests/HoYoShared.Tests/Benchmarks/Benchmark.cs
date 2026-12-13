@@ -8,6 +8,7 @@ internal static class Benchmark
 {
     static readonly string[] Daily = ["unchanged", "check", "fallback", "delta1"];
     static readonly string[] Other = ["delta10", "install", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill", "reorder", "gap"];
+    static readonly string[] Extended = ["large", "deltaLarge", "runtime", "mixed", "broken", "independent", "soak"];
     [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(nint process, [Out] ulong[] counters);
     static ulong[] Io()
     {
@@ -24,13 +25,13 @@ internal static class Benchmark
         if (args.ElementAtOrDefault(1) == "policies") return PolicyComparison.Run(output);
         string[] names = args.ElementAtOrDefault(1) switch
         {
-            "daily" => Daily, "other" => Other, null or "all" => [.. Daily, .. Other],
+            "extended" => Extended, "daily" => Daily, "other" => Other, null or "all" => [.. Daily, .. Other],
             string list => list.Split(',')
         };
         foreach (string name in names)
         {
-            if (!Daily.Contains(name) && !Other.Contains(name)) throw new ArgumentException("Unknown case " + name);
-            int count = args.Length > 2 && args[2] != "auto" ? int.Parse(args[2]) : Daily.Contains(name) ? 30 : 10;
+            if (!Daily.Contains(name) && !Other.Contains(name) && !Extended.Contains(name)) throw new ArgumentException("Unknown case " + name);
+            int count = args.Length > 2 && args[2] != "auto" ? int.Parse(args[2]) : name == "soak" ? 100 : Daily.Contains(name) ? 30 : 10;
             if (count < 1) throw new ArgumentOutOfRangeException(nameof(args));
             var runs = new List<Dictionary<string, double>>();
             using var baseline = args.Length > 3 ? new Runner(args[3], name) : null;
@@ -39,6 +40,8 @@ internal static class Benchmark
             var control = baseline?.Sample();
             if (name is "reorder" or "gap" && control != null && !control.ContainsKey("seekPenalty"))
                 throw new InvalidDataException("Both test runners must use the same out-of-order workload.");
+            if (Extended.Contains(name) && control != null && !control.ContainsKey("runtimeScans"))
+                throw new InvalidDataException("Extended workloads require the instrumented baseline.");
             candidate.Sample();
             for (int i = 1; i <= count; i++)
             {
@@ -122,8 +125,7 @@ internal static class Benchmark
             working = Math.Max(working, process.WorkingSet64);
             handles = Math.Max(handles, process.HandleCount);
         }
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
+        if (!fixture.Soak) { GC.Collect(); GC.WaitForPendingFinalizers(); }
         var monitor = new Thread(() => { while (!stop.Wait(20)) Sample(); }) { IsBackground = true };
         Sample();
         monitor.Start();
@@ -144,6 +146,8 @@ internal static class Benchmark
             var result = new Dictionary<string, double>
             {
                 ["writeOps"] = after[1] - before[1], ["ms"] = watch.Elapsed.TotalMilliseconds, ["readBytes"] = after[3] - before[3], ["writeBytes"] = after[4] - before[4],
+                ["nativeOpens"] = metrics.NativeOpens, ["metadataQueries"] = metrics.MetadataQueries,
+                ["directoryScans"] = metrics.DirectoryScans, ["runtimeScans"] = metrics.RuntimeScans, ["sqlReads"] = metrics.SqlReads,
                 ["hashBytes"] = metrics.HashBytes, ["skipped"] = metrics.Skipped, ["lookups"] = metrics.Lookups,
                 ["rebuildBytes"] = metrics.RebuildBytes, ["undoBytes"] = metrics.UndoBytes,
                 ["allocated"] = GC.GetTotalAllocatedBytes(true) - allocated, ["workingSet"] = working, ["handles"] = handles,

@@ -47,6 +47,7 @@ public static partial class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumePathNameW(string path, System.Text.StringBuilder output, uint length);
     static SafeFileHandle Open(string p)
     {
+        OperationMetrics.Active.Value?.Opened();
         var h = CreateFileW(p, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
         if (h.IsInvalid)
             throw new Win32Exception(Marshal.GetLastWin32Error(), p);
@@ -54,6 +55,7 @@ public static partial class Native
     }
     internal static void CheckRenameAccess(string path)
     {
+        OperationMetrics.Active.Value?.Opened();
         using var handle = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
         if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法切换游戏目录，请检查权限和文件占用：" + path);
     }
@@ -61,6 +63,7 @@ public static partial class Native
     static extern uint GetFileAttributesW(string path);
     internal static bool IsReparsePoint(string path)
     {
+        OperationMetrics.Active.Value?.Metadata();
         uint attributes = GetFileAttributesW(path);
         if (attributes != uint.MaxValue) return (attributes & (uint)FileAttributes.ReparsePoint) != 0;
         if (Marshal.GetLastWin32Error() is 2 or 3) return false;
@@ -73,6 +76,7 @@ public static partial class Native
         var b = new System.Text.StringBuilder(256);
         while (true)
         {
+            OperationMetrics.Active.Value?.Metadata();
             uint length = GetFinalPathNameByHandleW(h, b, (uint)b.Capacity, 0);
             if (length == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
             if (length < b.Capacity) break;
@@ -100,6 +104,7 @@ public static partial class Native
     public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
     internal static SafeFileHandle OpenReadFile(string path)
     {
+        OperationMetrics.Active.Value?.Opened();
         var handle = CreateFileW(path, 0x80000000, 5, IntPtr.Zero, 3, 0x08200000, IntPtr.Zero);
         if (handle.IsInvalid) { int code = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(code, path); }
         return handle;
@@ -116,6 +121,7 @@ public static partial class Native
     internal static long ChangeTime(string path) { using var file = Open(path); return ChangeTime(file); }
     internal static FileInfo Stat(SafeFileHandle handle)
     {
+        OperationMetrics.Active.Value?.Metadata();
         if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
         if ((info.Attributes & 0x410) != 0) throw new IOException("校验对象必须是普通文件。");
         return Stat(handle, info);
@@ -123,6 +129,7 @@ public static partial class Native
     public static FileInfo Stat(string p)
     {
         using var h = Open(p);
+        OperationMetrics.Active.Value?.Metadata();
         if (!GetFileInformationByHandle(h, out var i))
             throw new Win32Exception(Marshal.GetLastWin32Error(), p);
         return Stat(h, i);
@@ -130,6 +137,7 @@ public static partial class Native
     internal static FileInfo? TryStat(string p)
     {
         // Query existence and identity together; only missing files are optional.
+        OperationMetrics.Active.Value?.Opened();
         using var h = CreateFileW(p, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (h.IsInvalid)
         {
@@ -137,6 +145,7 @@ public static partial class Native
             if (code is 2 or 3) return null;
             throw new Win32Exception(code, p);
         }
+        OperationMetrics.Active.Value?.Metadata();
         if (!GetFileInformationByHandle(h, out var i))
             throw new Win32Exception(Marshal.GetLastWin32Error(), p);
         if ((i.Attributes & 0x400) != 0)
@@ -146,6 +155,7 @@ public static partial class Native
     }
     static FileInfo Stat(SafeFileHandle h, Info i)
     {
+        OperationMetrics.Active.Value?.Metadata((i.Attributes & 0xA00) == 0 ? 2 : 3);
         if (!GetFileInformationByHandleEx(h, 1, out Standard s, (uint)Marshal.SizeOf<Standard>()))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         long time = ((long)(uint)i.Write.dwHighDateTime << 32) | (uint)i.Write.dwLowDateTime;
@@ -212,6 +222,7 @@ public static partial class Native
         { File.Delete(path); return; }
         // Remove only this name. Clearing the read-only attribute first would
         // also change every remaining hard link to the same file.
+        OperationMetrics.Active.Value?.Opened();
         using var handle = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
         if (handle.IsInvalid)
             throw new Win32Exception(Marshal.GetLastWin32Error(), path);
@@ -233,6 +244,7 @@ public static partial class Native
             Marshal.WriteInt32(buffer, 0, 0x41); // REPLACE_IF_EXISTS | IGNORE_READONLY_ATTRIBUTE
             Marshal.WriteInt32(buffer, (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Length)), name.Length);
             Marshal.Copy(name, 0, IntPtr.Add(buffer, offset), name.Length);
+            OperationMetrics.Active.Value?.Opened();
             using var handle = CreateFileW(source, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
             if (handle.IsInvalid || !SetFileInformationByHandle(handle, 22, buffer, (uint)size))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), target);

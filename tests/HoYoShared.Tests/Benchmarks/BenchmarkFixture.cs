@@ -13,7 +13,10 @@ internal sealed class BenchmarkFixture(string root, string name)
     readonly string game = name is "three" or "six" ? "honkai3" : "genshin";
     int DelayMs => name switch { "reorder" => 1, "gap" => 20, _ => 0 };
     bool Fresh => name is "install" or "three" or "six" or "cancel" or "stall" || DelayMs > 0 || name.StartsWith("ram");
-    bool Changed => name is "delta1" or "delta10" or "patch";
+    bool Changed => name is "delta1" or "delta10" or "patch" or "deltaLarge" or "runtime" or "mixed";
+    public bool Soak => name == "soak";
+    bool Check => name is "check" or "fallback" or "soak";
+    readonly List<(string Original, string Alias)> split = [];
     long? available;
     int outstanding;
     public void Initialize()
@@ -26,12 +29,13 @@ internal sealed class BenchmarkFixture(string root, string name)
         workspace = Workspace.Create(folder, game, ids.Select(id => new ClientPath(id, Path.Combine(folder, id))));
         int files = name switch
         {
-            "unchanged" or "check" or "fallback" => 5000, "catalog" => 100000,
+            "unchanged" or "check" or "fallback" or "soak" => 5000, "catalog" => 100000,
+            "large" => 25000, "deltaLarge" => 10000, "broken" or "independent" => 1000,
             "install" => 64, "patch" => 1, "delta1" or "delta10" => 100, _ => 8
         };
         data = new Dataset(workspace, files, name, false);
         if (name == "catalog" || Fresh) return;
-        if (name is "check" or "fallback" or "unchanged")
+        if (Check || name is "unchanged" or "large" or "broken" or "independent" or "deltaLarge")
         {
             foreach (var client in workspace.ClientsInOrder)
             {
@@ -50,6 +54,20 @@ internal sealed class BenchmarkFixture(string root, string name)
         if (Changed) initial = new Dataset(workspace, files, name, true);
         Prepare();
         Execute().GetAwaiter().GetResult();
+        if (name == "runtime")
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(workspace.ClientDirectory("cn"), "UserData")).FullName;
+            for (int i = 0; i < 10000; i++) File.WriteAllText(Path.Combine(dir, i + ".txt"), "settings");
+        }
+        if (name is "broken" or "independent")
+        {
+            var random = new Random(1500);
+            foreach (int i in Enumerable.Range(0, files).OrderBy(_ => random.Next()).Take(name == "broken" ? files / 100 : 1))
+            {
+                string PathAt(string id) => Paths.Safe(workspace.ClientDirectory(id), data.Manifests[id].Entries[i].Name);
+                split.Add((PathAt("cn"), PathAt("global")));
+            }
+        }
     }
 
     public void Prepare()
@@ -65,6 +83,12 @@ internal sealed class BenchmarkFixture(string root, string name)
             return;
         }
         foreach (var client in workspace.Clients) Directory.CreateDirectory(client.Directory);
+        foreach (var (original, alias) in split)
+        {
+            Native.DeleteName(alias);
+            File.Copy(original, alias);
+            if (Native.Stat(original).Id == Native.Stat(alias).Id) throw new IOException("Failed to detach alias.");
+        }
         source = new Source(workspace.Game, initial != null && sample++ % 2 == 1 ? initial : data) { Delay = DelayMs };
     }
 
@@ -89,10 +113,10 @@ internal sealed class BenchmarkFixture(string root, string name)
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         using var engine = new Engine(workspace, _ => { }, cancellation.Token, source);
         engine.Context.IdleCheck = () => { };
-        engine.Context.Journal = new Journal(name is "check" or "unchanged");
+        engine.Context.Journal = new Journal(name is "check" or "unchanged" or "large" or "soak");
         var io = engine.Resources.Scheduler;
         if (available.HasValue) io.Policy = new MemoryPolicy(() => available.Value);
-        if (name is "check" or "fallback")
+        if (Check)
         {
             var result = await engine.CheckAsync();
             if (result.Clients.Any(c => c.VerifiedFiles != 5001 || c.FailedFiles.Count > 0)) throw new InvalidDataException();
@@ -123,7 +147,13 @@ internal sealed class BenchmarkFixture(string root, string name)
         else
         {
             if (name == "patch" && row["undoBytes"] == 0) throw new InvalidDataException("Patch was not applied");
-            if (name is "unchanged" or "check" or "fallback" && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
+            foreach (var (original, alias) in split)
+                if (Native.Stat(original).Id != Native.Stat(alias).Id) throw new IOException("Alias not repaired.");
+            if (name == "runtime" && Directory.GetFiles(Path.Combine(workspace.ClientDirectory("cn"), "UserData")).Length != 10000)
+                throw new IOException("Runtime data missing.");
+            if (name == "mixed" && (source.Requests != 16 || row["rebuildBytes"] == 0)) throw new IOException("Unexpected mixed reuse.");
+            if (name == "deltaLarge" && source.Requests != 100) throw new IOException("Unexpected delta demand.");
+            if ((Check || name is "unchanged" or "large" or "broken" or "independent") && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
             if (available.HasValue && row["payloadPeak"] > new MemoryPolicy(() => available.Value).PayloadBytes) throw new InvalidOperationException("Budget exceeded");
         }
         if (DelayMs > 0)
@@ -166,7 +196,7 @@ internal sealed class BenchmarkFixture(string root, string name)
                 for (int j = 0; j < parts; j++)
                 {
                     int seed = first + j;
-                    if (alternate && j == 0 && first < (name == "delta10" ? 1000 : 100)) seed += 20_000_000;
+                    if (alternate && (name == "mixed" ? j < 2 && parts == 4 : j == 0 && first < (name switch { "delta10" => 1000, "deltaLarge" => 10000, _ => 100 }))) seed += 20_000_000;
                     byte[] bytes = Generate(seed, size);
                     string digest = Hashes.Digest(bytes);
                     Payloads[digest] = (seed, size);
@@ -181,9 +211,10 @@ internal sealed class BenchmarkFixture(string root, string name)
                 "install" => (4, 4 * MiB), "patch" => (64, 4 * MiB),
                 "reorder" or "gap" => (64, 16384),
                 "delta1" or "delta10" => (4, 16384), "catalog" => (1, 16),
-                "unchanged" or "check" or "fallback" => (1, 256), _ => (8, MiB / 2)
+                "mixed" => (4, 4 * MiB), "deltaLarge" => (4, 256),
+                "unchanged" or "check" or "fallback" or "soak" or "broken" or "independent" or "large" => (1, 256), _ => (8, MiB / 2)
             };
-            var files = Enumerable.Range(0, count).Select(i => Make($"/StreamingAssets/{i}.blk", i * 100, parts, size)).ToArray();
+            var files = Enumerable.Range(0, count).Select(i => Make($"/StreamingAssets/{i}.blk", i * 100, parts, name == "mixed" && i % 2 == 0 ? 16384 : size)).ToArray();
             foreach (var (client, _) in workspace.ClientsInOrder)
             {
                 var entries = files.Select(e => e with { Name = client.DataDirectory + e.Name }).ToList();

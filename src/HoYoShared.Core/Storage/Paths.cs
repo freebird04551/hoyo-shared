@@ -68,6 +68,7 @@ public static class Paths
         token.ThrowIfCancellationRequested();
         if (!Directory.Exists(root))
             yield break;
+        OperationMetrics.Active.Value?.Scan();
         foreach (var p in Directory.EnumerateFileSystemEntries(root))
         {
             token.ThrowIfCancellationRequested();

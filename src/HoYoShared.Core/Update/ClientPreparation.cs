@@ -51,6 +51,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     }
     IEnumerable<(string Path, string Name)> RuntimeFiles(string root, Manifest? old, Manifest latest, Action<string>? visited = null)
     {
+        OperationMetrics.Active.Value?.Runtime();
         var tracked = (old?.TrackedFiles ?? []).Concat(latest.TrackedFiles).Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         tracked.UnionWith(["config.ini", WorkspaceLayout.StageMarker]);
         foreach (string file in Paths.Files(root, ct, visited ?? (path => progress.Report($"扫描运行文件：{path}"))))

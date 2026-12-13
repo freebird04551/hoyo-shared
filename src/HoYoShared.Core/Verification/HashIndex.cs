@@ -48,6 +48,7 @@ internal sealed class HashIndex(string directory) : IDisposable
                 using var command = database.CreateCommand();
                 var parameters = batch.Select((key, i) => { string name = "$k" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
                 command.CommandText = "SELECT key,digest,size FROM hashes WHERE key IN (" + string.Join(',', parameters) + ")";
+                OperationMetrics.Active.Value?.Query();
                 using var rows = command.ExecuteReader();
                 foreach (string key in batch) CacheLookup(key, null);
                 while (rows.Read())
@@ -76,6 +77,7 @@ internal sealed class HashIndex(string directory) : IDisposable
                 lookup.Prepare();
             }
             lookup.Parameters[0].Value = key;
+            OperationMetrics.Active.Value?.Query();
             using var result = lookup.ExecuteReader();
             VerifiedHash? found = null;
             if (result.Read() && !result.IsDBNull(0) && !result.IsDBNull(1))

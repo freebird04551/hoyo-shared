@@ -10,6 +10,12 @@ internal sealed class OperationMetrics
     readonly Stopwatch timer = Stopwatch.StartNew();
     string stage = "setup";
     public long HashBytes, Skipped, Lookups, RebuildBytes, UndoBytes, PeakPayload, PeakTasks, PeakQueue;
+    public long NativeOpens, MetadataQueries, DirectoryScans, RuntimeScans, SqlReads;
+    public void Opened() => Interlocked.Increment(ref NativeOpens);
+    public void Metadata(int count = 1) => Interlocked.Add(ref MetadataQueries, count);
+    public void Scan() => Interlocked.Increment(ref DirectoryScans);
+    public void Runtime() => Interlocked.Increment(ref RuntimeScans);
+    public void Query() => Interlocked.Increment(ref SqlReads);
     int tasks;
     public void Next(string name)
     {

@@ -67,6 +67,7 @@ internal sealed class SqliteIndex(string directory, string name, string label, i
             long Read(string sql)
             {
                 command.CommandText = sql;
+                OperationMetrics.Active.Value?.Query();
                 return (long)command.ExecuteScalar()!;
             }
             long owner = Read("PRAGMA application_id");
