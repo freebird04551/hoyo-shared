@@ -28,13 +28,14 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
         while (File.Exists(root) || Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
         {
             token.ThrowIfCancellationRequested();
-            if (File.Exists(SettingsFile(root)) && Workspace.Load(root).GameId == gameId)
+            if (!File.Exists(PreviousSettings(root)) && File.Exists(SettingsFile(root)) && Workspace.Load(root).GameId == gameId)
                 return root;
             root = proposed + "-" + number++;
         }
         token.ThrowIfCancellationRequested();
         return root;
     }
+    internal static string PreviousSettings(string root) => Path.Combine(root, "Data", "settings.json");
     public static string SettingsFile(string root) => Path.Combine(root, "settings.json");
     internal const string VerificationIndex = "verification.db";
     internal const string ResourceIndex = "resources.db";

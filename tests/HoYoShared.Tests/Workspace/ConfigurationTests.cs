@@ -68,6 +68,26 @@ internal static class ConfigurationTests
         Json.Write(settings.Layout.ConfigFile, current.Config);
         var found = Discovery.Find(root, settings.GameId);
         Test("Discovery retains the configured workspace and its game-aware directory map", () => Paths.Equal(found.WorkRoot, root) && found.GameId == settings.GameId && Paths.Equal(found.ClientDirectories["cn"], settings.Clients[0].Directory));
+        string old = Path.Combine(root, "Old"), previous = Path.Combine(old, "Data");
+        Directory.CreateDirectory(previous);
+        string oldFile = Path.Combine(previous, "settings.json");
+        File.WriteAllText(oldFile, "{\"layout_version\":3}");
+        string oldIndex = Path.Combine(root, "previous.json");
+        Json.Write(oldIndex, new { workspaces = new[] { new { game_id = "starrail", root = old } } });
+        File.WriteAllText(Path.Combine(previous, "transaction.json"), "{}");
+        Test("v4 never reuses or migrates a prior root", () => Reject(() => Workspace.Load(old))
+            && WorkspaceLayout.AvailableRoot("starrail", old) == old + "-2" && !File.Exists(Path.Combine(old, "settings.json")));
+        Test("Pending old updates block new management without changing the previous index", () =>
+        {
+            string before = File.ReadAllText(oldIndex);
+            return Reject(() => Library.RejectPendingPreviousUpdate(current, oldIndex))
+                && File.ReadAllText(oldIndex) == before && File.ReadAllText(oldFile) == "{\"layout_version\":3}";
+        });
+        File.Delete(Path.Combine(previous, "transaction.json"));
+        Library.RejectPendingPreviousUpdate(current, oldIndex);
+        Test("The application uses a separate v4 index", () => Path.GetFileName(Library.FilePath) == "library-v4.json");
+        File.Delete(current.Layout.ConfigFile);
+        Test("A removed profile invalidates loaded workspace operations", () => Reject(current.EnsureCurrent));
         return passed;
     }
 }

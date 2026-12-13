@@ -7,7 +7,6 @@ public sealed record WorkspaceReference([property: JsonRequired] string GameId, 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record GameLibrary
 {
-    public int Schema { get; init; } = 1;
     public string SelectedGame { get; init; } = "genshin";
     public List<WorkspaceReference> Workspaces { get; init; } = [];
 }
@@ -15,7 +14,7 @@ public sealed record GameLibrary
 public static class Library
 {
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HoYoShared");
-    public static string FilePath => Path.Combine(DirectoryPath, "library.json");
+    public static string FilePath => Path.Combine(DirectoryPath, "library-v4.json");
     public static GameLibrary Load() => Load(FilePath);
     internal static GameLibrary Load(string file)
     {
@@ -44,8 +43,6 @@ public static class Library
         GameLibrary library;
         try { library = Json.Read<GameLibrary>(file) ?? throw new IOException("保存的资源目录记录为空，请按使用说明恢复目录记录。"); }
         catch (System.Text.Json.JsonException error) { throw new IOException("保存的资源目录记录无法读取，请按使用说明恢复目录记录。", error); }
-        if (library.Schema != 1)
-            throw new IOException("此配置需要更新版本，请升级 HoYo Shared 后重试。");
         if (!GameCatalog.All.Any(x => x.Id == library.SelectedGame) || library.Workspaces == null
             || library.Workspaces.Any(x => x == null || !GameCatalog.All.Any(game => game.Id == x.GameId)
                 || string.IsNullOrWhiteSpace(x.Root) || !Path.IsPathFullyQualified(x.Root)))
@@ -88,7 +85,44 @@ public static class Library
         return new FileStream(Path.ChangeExtension(file, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    public static void ValidateOwnership(Workspace settings) => ValidateOwnership(settings, Load().Workspaces);
+    public static void ValidateOwnership(Workspace settings)
+    {
+        RejectPendingPreviousUpdate(settings, Path.Combine(DirectoryPath, "library.json"));
+        ValidateOwnership(settings, Load().Workspaces);
+    }
+
+    // Only inspect root references for pending writes. Never load, prune or register an old profile.
+    internal static void RejectPendingPreviousUpdate(Workspace workspace, string oldIndex)
+    {
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var client in workspace.Clients)
+        {
+            roots.Add(Path.GetDirectoryName(client.Directory)!);
+            roots.Add(Path.Combine(Path.GetPathRoot(client.Directory)!, "HoYoShared", "Games", workspace.Game.DirectoryName));
+        }
+        if (File.Exists(oldIndex))
+        {
+            try
+            {
+                var index = Json.Read<System.Text.Json.JsonElement>(oldIndex);
+                if (index.TryGetProperty("workspaces", out var entries))
+                    foreach (var entry in entries.EnumerateArray())
+                        if (entry.GetProperty("game_id").GetString() == workspace.GameId &&
+                            entry.GetProperty("root").GetString() is { } root && Path.IsPathFullyQualified(root))
+                            roots.Add(root);
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
+            { throw new IOException("旧游戏库索引无法检查，请确认旧更新已完成并备份旧索引。", e); }
+        }
+        foreach (string root in roots)
+        {
+            if (!File.Exists(WorkspaceLayout.PreviousSettings(root))) continue;
+            var layout = new WorkspaceLayout(root, workspace.Game);
+            if (File.Exists(layout.TransactionFile) || File.Exists(Paths.Safe(layout.Patches, "journal.json")))
+                throw new IOException("发现未完成的旧版更新，请先使用原版本恢复，再配置新版工作区。");
+        }
+    }
+
     internal static void ValidateOwnership(Workspace settings, IEnumerable<WorkspaceReference> workspaces)
     {
         var requested = settings.Clients.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]).ToArray();
@@ -103,7 +137,11 @@ public static class Library
         }
     }
 
-    public static void Save(Workspace settings) => Save(settings, FilePath);
+    internal static void Save(Workspace settings)
+    {
+        RejectPendingPreviousUpdate(settings, Path.Combine(DirectoryPath, "library.json"));
+        Save(settings, FilePath);
+    }
     internal static void Save(Workspace settings, string file)
     {
         using var guard = Lock(file);

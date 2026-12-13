@@ -36,7 +36,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string? root = null, string? gameId = null)
     {
         explicitRoot = root;
-        string? configuredGame = root != null ? File.Exists(WorkspaceLayout.SettingsFile(root)) ? Workspace.Load(root).GameId : null : null;
+        string? configuredGame = Workspace.OpenIfConfigured(root)?.GameId;
         if (gameId != null && configuredGame != null && gameId != configuredGame)
             throw new IOException("资源目录与所选游戏不匹配。");
         game = GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id);

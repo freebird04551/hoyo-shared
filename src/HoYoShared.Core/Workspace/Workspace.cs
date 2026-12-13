@@ -60,12 +60,26 @@ public sealed class Workspace
         Clients = clients.Select(x => x with { Directory = Paths.Canonical(x.Directory) }).ToArray()
     });
 
-    public static Workspace Load(string root)
+    public static Workspace? OpenIfConfigured(string? root)
     {
+        if (root == null) return null;
         root = Paths.UserDirectory(root);
+        if (File.Exists(WorkspaceLayout.PreviousSettings(root)))
+            throw new IOException("发现旧版资源目录，请保留原文件并选择新的空目录。旧版未完成的更新须先用原版本恢复。");
+        if (!File.Exists(WorkspaceLayout.SettingsFile(root))) return null;
+        return Read(root);
+    }
+
+    public static Workspace Load(string root) => OpenIfConfigured(root)
+        ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。");
+
+    static Workspace Read(string root)
+    {
         try
         {
-            var config = Json.Read<WorkspaceSettings>(WorkspaceLayout.SettingsFile(root))
+            string file = Paths.Safe(root, "settings.json");
+            if (Native.Stat(file).Links != 1) throw new IOException("工作区配置不能使用硬链接。");
+            var config = Json.Read<WorkspaceSettings>(file)
                 ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。");
             return new(root, config, true);
         }

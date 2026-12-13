@@ -40,22 +40,20 @@ public static class Discovery
         try { library = Library.Load(); }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         { library = new(); notes.Add("暂时无法读取保存的目录，将重新查找游戏。"); }
-        string? configuredGame = explicitRoot == null ? null : File.Exists(WorkspaceLayout.SettingsFile(explicitRoot)) ? Workspace.Load(explicitRoot).GameId : null;
-        var game = GameCatalog.Get(gameId ?? configuredGame ?? library.SelectedGame);
+        var specified = Workspace.OpenIfConfigured(explicitRoot);
+        var game = GameCatalog.Get(gameId ?? specified?.GameId ?? library.SelectedGame);
+        if (specified?.GameId == game.Id) profiles.Add(specified);
         var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        // An explicitly opened workspace must not be replaced with a fresh
-        // discovery suggestion when its saved configuration is unreadable.
-        if (explicitRoot != null && configuredGame == game.Id)
-            _ = Workspace.Load(explicitRoot);
         void Root(string? path)
         {
             token.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(WorkspaceLayout.SettingsFile(path)))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(WorkspaceLayout.SettingsFile(path)) && !File.Exists(WorkspaceLayout.PreviousSettings(path)))
                 return;
             try
             {
-                var settings = Workspace.Load(path);
-                if (settings.GameId == game.Id && !profiles.Any(x => Paths.Equal(x.Root, settings.Root)))
+                if (profiles.Any(x => Paths.Equal(x.Root, path))) return;
+                var settings = Workspace.OpenIfConfigured(path);
+                if (settings?.GameId == game.Id)
                     profiles.Add(settings);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or System.ComponentModel.Win32Exception)
@@ -89,7 +87,6 @@ public static class Discovery
                 Add(client, path, source);
             }
         }
-        Root(explicitRoot);
         foreach (var entry in library.Workspaces.Where(x => x.GameId == game.Id))
             Root(entry.Root);
         string executableDirectory = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory)!;
@@ -201,15 +198,11 @@ public static class Discovery
         }).ToList();
         Workspace settings;
         string file = WorkspaceLayout.SettingsFile(work);
-        var original = File.Exists(file) ? Workspace.Load(work) : null;
+        var original = Workspace.OpenIfConfigured(work);
         if (original != null)
         {
             if (original.GameId != game.Id)
                 throw new IOException("此资源目录属于另一款游戏。");
-            bool changed = !original.Clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id)
-                .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
-            if (changed && File.Exists(original.Layout.TransactionFile))
-                throw new IOException("请先完成已有更新，再修改客户端配置。");
             foreach (var old in original.Clients)
                 if (clients.FirstOrDefault(x => x.Id == old.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
                     throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的资源目录。");
@@ -223,24 +216,22 @@ public static class Discovery
                 throw new IOException("至少需要一份已完整安装的游戏。");
             settings = Workspace.Create(work, game.Id, clients);
         }
-        settings.Validate();
         token.ThrowIfCancellationRequested();
-        Library.ValidateOwnership(settings);
         foreach (var client in clients)
             if (Directory.Exists(client.Directory) && Directory.EnumerateFileSystemEntries(client.Directory).Any()
                 && !IsChannel(client.Directory, game.Client(client.Id), true))
                 throw new IOException("所选目录与游戏或渠道不匹配：" + client.Id);
-        string[] management = [settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir];
-        token.ThrowIfCancellationRequested();
-        if (!File.Exists(file))
-            foreach (string directory in management)
-                if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
-                    throw new IOException("所选资源目录已包含其他文件，请选择空文件夹或此前使用的资源目录。");
         using var guard = WorkspaceLease.Acquire(settings);
-        if (original == null ? File.Exists(file) : !File.Exists(file))
-            throw new IOException("目录配置已变化，请重新识别后重试。");
-        if (original != null) original.EnsureCurrent();
+        token.ThrowIfCancellationRequested();
+        if (original != null)
+        {
+            original.EnsureCurrent();
+            if (File.Exists(original.Layout.TransactionFile) && !original.Clients.SequenceEqual(settings.Clients))
+                throw new IOException("请先完成已有更新，再修改客户端配置。");
+        }
+        else if (File.Exists(file) || Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())
+            throw new IOException("新工作区需要空资源目录，请保留原文件并选择其他位置。");
         Library.Save(settings);
-        return settings;
+        return Workspace.Load(work);
     }
 }
