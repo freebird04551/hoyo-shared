@@ -21,4 +21,17 @@ HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" clear-cache
 
 更新时会自动检查目录权限、硬链接和可用空间，无需单独执行预检。
 
-命令行输出详细 JSON，可用 --output 保存。失败返回非零退出码；每次仅接受一个操作。游戏启动等已移除的命令不再支持。
+## 0.13.0 的输出
+
+每次接受一个操作，成功时退出码为 0，直接输出结果对象。`--output` 可将 JSON 写入指定文件。错误返回非零退出码和 `error` 字段。进度信息通过标准错误流输出。
+
+| 操作 | 结果字段 |
+| --- | --- |
+| `update` | `version`、`shared_files`、`shared_bytes`、`saved_bytes` |
+| `check`、`verify` | `clients`、`pending_transaction` |
+| `usage` | `files`、`unique_files`、`logical_bytes`、`unique_bytes`、`allocated_bytes`、`allocated_gib` |
+| `clear-cache` | `removed_bytes` |
+
+更新结果中的 `version` 在版本不一致时为 `mixed`。检查结果中的客户端包含 `region`、`version`、`manifest_version`、`verified_files` 和 `failed_files`。缺少已安装清单时，清单版本和验证数量为 `null`，失败列表为空。这时尚未完成检查，不能根据空列表认定文件完好。
+
+原先读取 `success` 或历史状态的脚本需要改为判断退出码并读取上述字段。`--root` 指向包含 v4 `settings.json` 的目录。`--detect` 只展示识别结果，不导出工作区内部对象。

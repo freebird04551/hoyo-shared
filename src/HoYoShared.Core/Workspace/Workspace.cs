@@ -54,7 +54,7 @@ public sealed class Workspace
         Validate();
     }
 
-    public static Workspace Create(string root, string game, IEnumerable<ClientPath> clients) => new(root, new()
+    internal static Workspace Create(string root, string game, IEnumerable<ClientPath> clients) => new(root, new()
     {
         GameId = game,
         Clients = clients.Select(x => x with { Directory = Paths.Canonical(x.Directory) }).ToArray()
@@ -64,8 +64,9 @@ public sealed class Workspace
     {
         if (root == null) return null;
         root = Paths.UserDirectory(root);
-        if (File.Exists(WorkspaceLayout.PreviousSettings(root)))
-            throw new IOException("发现旧版资源目录，请保留原文件并选择新的空目录。旧版未完成的更新须先用原版本恢复。");
+        for (string? directory = root; directory is { Length: > 3 }; directory = Path.GetDirectoryName(directory))
+            if (File.Exists(WorkspaceLayout.PreviousSettings(directory)))
+                throw new IOException("发现旧版资源目录，请保留原文件并在其外选择新的空目录。旧版未完成的更新须先用原版本恢复。");
         if (!File.Exists(WorkspaceLayout.SettingsFile(root))) return null;
         return Read(root);
     }

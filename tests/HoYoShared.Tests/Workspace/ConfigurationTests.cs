@@ -83,6 +83,9 @@ internal static class ConfigurationTests
         File.WriteAllText(Path.Combine(previous, "transaction.json"), "{}");
         Test("v4 never reuses or migrates a prior root", () => Reject(() => Workspace.Load(old))
             && WorkspaceLayout.AvailableRoot("starrail", old) == old + "-2" && !File.Exists(Path.Combine(old, "settings.json")));
+        string nested = Path.Combine(old, "Cache", "New");
+        Test("New roots inside old management directories are refused before creating files", () =>
+            Reject(() => Workspace.OpenIfConfigured(nested)) && !Directory.Exists(nested));
         Test("Pending old updates block new management without changing the previous index", () =>
         {
             string before = File.ReadAllText(oldIndex);

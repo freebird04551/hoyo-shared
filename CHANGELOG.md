@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0
+
+- **Breaking** — select existing clients again and start with an empty resource directory. Version 4 stores only the game, clients, languages and format version in root-level settings.json. The new library-v4.json is independent of the old index.
+- Finish pending updates with their original version. Directory transactions and incremental patch journals now require schema 2. Old workspaces remain on disk.
+- Return typed statistics directly from update and both checks. CLI consumers should use the exit code and result fields. Historical state files are no longer read or written.
+- Share validated workspaces across discovery, UI and CLI. Protect cache ownership and reject newer database formats before rebuilding.
+
 ## 0.12.7
 
 - Keep normal button, input and tab opacity throughout game-page loading while retaining disabled controls and guards against conflicting saves, maintenance and repeated switching.
