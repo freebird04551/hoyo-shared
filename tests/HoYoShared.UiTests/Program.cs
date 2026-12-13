@@ -114,7 +114,7 @@ public static class Program
         Assert("No arguments opens the resource manager", !AppOptions.Parse([]).IsConsole);
         string optionRoot = Path.Combine(Path.GetTempPath(), "check");
         var parsed = AppOptions.Parse(["--root", optionRoot, "--output", "update", "usage"]);
-        Assert("Option values are not mistaken for commands", Paths.Equal(parsed.Root!, optionRoot) && parsed.Output == "update" && parsed.Action == "usage");
+        Assert("Option values are not mistaken for commands", Paths.Equal(parsed.Root!, optionRoot) && parsed.Output == "update" && parsed.Action == ManagerAction.Usage);
         Assert("Quoted root paths normalize consistently", Paths.Equal(AppOptions.Parse(["--root", "\"" + optionRoot.Replace('\\', '/') + "\"", "check"]).Root!, optionRoot));
         RejectArguments("Relative workspace roots are rejected", "--root", "relative", "check");
         RejectArguments("Drive-relative workspace roots are rejected", "--root", "E:relative", "check");
@@ -135,7 +135,7 @@ public static class Program
         MainWindow? window = null;
         string mode = "wait";
         Action<string>? late = null;
-        string? requested = null;
+        ManagerAction? requested = null;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var floodReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -172,10 +172,10 @@ public static class Program
                     report("资源维护完成");
                     return action switch
                     {
-                        "update" => new { shared_bytes = 1073741824L, shared_files = 2 },
-                        "usage" => new { allocated_bytes = 1073741824L },
-                        "clear-cache" => new { removed_bytes = 0L },
-                        _ => new { clients = new[] { new { region = "cn", verified_files = 12, failed_files = Array.Empty<string>() } } }
+                        ManagerAction.Update => new UpdateResult("1", 2, 1073741824L, 0),
+                        ManagerAction.Usage => new UsageResult(1, 1, 0, 0, 1073741824L),
+                        ManagerAction.ClearCache => new ClearCacheResult(0),
+                        _ => new CheckResult([new("cn", "1", ManifestVersion: "1", VerifiedFiles: 12, FailedFiles: [])], false, null)
                     };
                 }
             };
@@ -230,7 +230,7 @@ public static class Program
             Assert("The styled setup header reopens its editable content", Locations(window).IsExpanded && bili.IsVisible);
             bili.Text = "";
             bool rejected = false;
-            try { await window.Operate("update"); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }
+            try { await window.Operate(ManagerAction.Update); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }
             Assert("Unsaved directory changes cannot update the previous profile", rejected && requested == null);
             bili.Text = settings.ClientDirectory("bili"); Locations(window).IsExpanded = false;
             Click(Button(window, "检查并更新三服"));
@@ -247,15 +247,15 @@ public static class Program
             Assert("Update results stay in the log while file progress does not", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("共享 1.00 GiB") && !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("核对官服"));
             mode = "timeout";
             bool networkTimeout = false;
-            try { await window.Operate("check"); } catch (OperationCanceledException) { networkTimeout = true; }
+            try { await window.Operate(ManagerAction.Check); } catch (OperationCanceledException) { networkTimeout = true; }
             Assert("Network timeout is not presented as user cancellation", networkTimeout && Footer(window).Text.Contains("操作失败") && !Button(window, "取消任务").IsEnabled);
             mode = "normal";
-            await window.Operate("usage");
-            Assert("Disk usage remains callable independently", requested == "usage" && Footer(window).Text == "统计占用完成");
-            await window.Operate("clear-cache");
-            Assert("Cache cleanup remains callable independently", requested == "clear-cache" && Footer(window).Text == "清理缓存完成");
-            await window.Operate("verify");
-            Assert("Full verification remains callable independently", requested == "verify" && Footer(window).Text.Contains("完整校验完成"));
+            await window.Operate(ManagerAction.Usage);
+            Assert("Disk usage remains callable independently", requested == ManagerAction.Usage && Footer(window).Text == "统计占用完成");
+            await window.Operate(ManagerAction.ClearCache);
+            Assert("Cache cleanup remains callable independently", requested == ManagerAction.ClearCache && Footer(window).Text == "清理缓存完成");
+            await window.Operate(ManagerAction.Verify);
+            Assert("Full verification remains callable independently", requested == ManagerAction.Verify && Footer(window).Text.Contains("完整校验完成"));
             mode = "flood";
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Click(Button(window, "检查并更新三服"));
@@ -296,7 +296,7 @@ public static class Program
             var appearance = new Control[] { saveButton, updateButton, bili, otherTab }.ToDictionary(control => control, ChromeOpacity);
             var normalPixels = new Control[] { saveButton, bili, otherTab }.ToDictionary(control => control, control => RenderPixels(control));
             string savedSettings = File.ReadAllText(Path.Combine(settings.DataDir, "settings.json"));
-            string? previousRequest = requested;
+            ManagerAction? previousRequest = requested;
             picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -313,7 +313,7 @@ public static class Program
             Assert("Tab loading still disables maintenance, directory edits and repeat switching", !saveButton.IsEnabled && !updateButton.IsEnabled && !bili.IsEnabled
                 && picker.Items.OfType<TabItem>().Where(tab => !tab.IsSelected).All(tab => !tab.IsEnabled) && Button(window, "取消任务").IsEnabled);
             Click(saveButton);
-            await window.Operate("usage");
+            await window.Operate(ManagerAction.Usage);
             Assert("Reentrant save and maintenance requests cannot run during a tab load", requested == previousRequest && File.ReadAllText(Path.Combine(settings.DataDir, "settings.json")) == savedSettings);
             Assert("Pending game discovery retains the previous fields and task records", window.IsAncestorOf(bili) && bili.Text == settings.ClientDirectory("bili") && taskLog.Text.Contains("实际占用：1.00 GiB"));
             Assert("Changing selection keeps the page mounted and visible", contentScroll.IsVisible && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
@@ -415,11 +415,11 @@ public static class Program
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
-                OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); return null; }
+                OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); throw new InvalidOperationException(); }
             };
             window.Closed += (_, _) => closed = true;
             window.Show(); await Until(() => Footer(window).Text.Contains("就绪"));
-            var running = window.Operate("usage"); await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var running = window.Operate(ManagerAction.Usage); await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             window.Close(); await running; await Until(() => closed);
             Assert("Closing running maintenance cancels and exits without a second click", closed);
             Console.WriteLine($"{passed} UI regression tests passed.");
@@ -439,15 +439,35 @@ public static class Program
         Assert("File-in-use errors explain how to continue", UserMessages.Error(new System.ComponentModel.Win32Exception(32)).Contains("退出游戏"));
         Assert("Unexpected errors do not reveal stack traces or implementation details", !UserMessages.Error(new InvalidOperationException("System.Internal.DangerousMethod")).Contains("System.Internal"));
         var settings = Settings.Create(Path.Combine(Path.GetTempPath(), "MessageFixture"), "genshin", [new("cn", Path.Combine(Path.GetTempPath(), "MessageFixture", "CN"))]);
-        var checkedFiles = new { clients = new[] { new { region = "cn", verified_files = 12, failed_files = new[] { "a.blk", "b.blk", "c.blk", "d.blk" } } }, pending_transaction = true, state = new { internal_detail = "not for the UI" } };
-        string summary = string.Join('\n', ResultSummary.Format(settings, "check", checkedFiles));
+        var checkedFiles = new CheckResult([new("cn", "1", ManifestVersion: "1", VerifiedFiles: 12,
+            FailedFiles: ["a.blk", "b.blk", "c.blk", "d.blk"])], true,
+            System.Text.Json.JsonSerializer.SerializeToElement(new { internal_detail = "not for the UI" }));
+        var noRecord = new CheckResult([new("cn", "", "internal")], false, null);
+        static string Output(OperationResult result) => System.Text.Json.JsonSerializer.Serialize(CommandLine.Output(result), Json.Options);
+        static string Expected(object value) => System.Text.Json.JsonSerializer.Serialize(value, Json.Options);
+        Assert("CLI update keeps its success-only response", Output(new UpdateResult("1", 2, 3, 4)) == Expected(new { success = true }));
+        Assert("CLI preserves absent verification fields and null state", Output(noRecord) == Expected(new
+        {
+            clients = new[] { new { region = "cn", version = "", status = "internal" } }, pending_transaction = false, state = (object?)null
+        }));
+        Assert("CLI preserves failure details and pending state", Output(checkedFiles) == Expected(new
+        {
+            clients = new[] { new { region = "cn", version = "1", manifest_version = "1", verified_files = 12, failed_files = new[] { "a.blk", "b.blk", "c.blk", "d.blk" } } },
+            pending_transaction = true, state = new { internal_detail = "not for the UI" }
+        }));
+        Assert("CLI preserves disk accounting", Output(new UsageResult(2, 1, 4, 2, 1073741824)) == Expected(new
+        {
+            files = 2, unique_files = 1, logical_bytes = 4, unique_bytes = 2, allocated_bytes = 1073741824, allocated_gib = 1
+        }));
+        Assert("CLI preserves cleanup bytes", Output(new ClearCacheResult(42)) == Expected(new { removed_bytes = 42 }));
+        string summary = string.Join('\n', ResultSummary.Format(settings, checkedFiles));
         Assert("File summaries report failures and repair guidance without raw JSON", summary.Contains("异常 4") && summary.Contains("修复异常文件") && !summary.Contains("verified_files") && !summary.Contains("internal_detail"));
         Assert("Pending updates remain visible in user summaries", summary.Contains("未完成的更新"));
         Assert("Long failure lists stay concise", summary.Contains("另有 1") && !summary.Contains("d.blk"));
-        string missing = string.Join('\n', ResultSummary.Format(settings, "check", new { clients = new[] { new { region = "cn", status = "internal" } } }));
+        string missing = string.Join('\n', ResultSummary.Format(settings, noRecord));
         Assert("Missing file records explain the required first action", missing.Contains("先运行") && !missing.Contains("正常"));
-        string usage = string.Join('\n', ResultSummary.Format(settings, "usage", new { allocated_bytes = 1073741824L }));
+        string usage = string.Join('\n', ResultSummary.Format(settings, new UsageResult(1, 1, 0, 0, 1073741824L)));
         Assert("Disk usage is shown as a readable deduplicated size", usage.Contains("GiB") && usage.Contains("去重") && !usage.Contains("allocated_bytes"));
-        Assert("Empty cache cleanup has a clear result", ResultSummary.Format(settings, "clear-cache", new { removed_bytes = 0L }).Single().Contains("没有可清理"));
+        Assert("Empty cache cleanup has a clear result", ResultSummary.Format(settings, new ClearCacheResult(0)).Single().Contains("没有可清理"));
     }
 }

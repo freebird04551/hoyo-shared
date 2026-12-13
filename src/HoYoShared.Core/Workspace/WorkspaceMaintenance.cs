@@ -46,24 +46,19 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         string versionLabel = version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : version;
         Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {shared} 项共享资源（{bytes / 1073741824.0:F2} GiB）。");
     }
-    public object Check(bool full = false)
+    public CheckResult Check(bool full = false)
     {
         using var guard = WorkspaceLease.Acquire(c);
         Settings.EnsureCurrent(c);
         var verification = new VerificationProgress(Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
-        List<object> results = [];
+        List<ClientCheck> results = [];
         foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
         {
             var meta = Json.Read<Manifest>(layout.Manifest(client.Info.Id));
             if (meta == null)
             {
-                results.Add(new
-                {
-                    region = client.Info.Id,
-                    version = Paths.Version(client.Directory),
-                    status = "请先运行检查更新，建立文件检查记录"
-                });
+                results.Add(new(client.Info.Id, Paths.Version(client.Directory), "请先运行检查更新，建立文件检查记录"));
                 continue;
             }
             var files = meta.Files.ToList();
@@ -71,24 +66,13 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct).GetAwaiter().GetResult();
             int ok = checkedFiles.Count(value => value);
             List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();
-            results.Add(new
-            {
-                region = client.Info.Id,
-                version = Paths.Version(client.Directory),
-                manifest_version = meta.Version,
-                verified_files = ok,
-                failed_files = failed
-            });
+            results.Add(new(client.Info.Id, Paths.Version(client.Directory),
+                ManifestVersion: meta.Version, VerifiedFiles: ok, FailedFiles: failed));
         }
         hashes.Save();
-        return new
-        {
-            clients = results,
-            pending_transaction = File.Exists(layout.TransactionFile),
-            state = Json.Read<JsonElement?>(layout.StateFile)
-        };
+        return new(results, File.Exists(layout.TransactionFile), Json.Read<JsonElement?>(layout.StateFile));
     }
-    public object Usage()
+    public UsageResult Usage()
     {
         using var guard = WorkspaceLease.Acquire(c);
         Settings.EnsureCurrent(c);
@@ -113,15 +97,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 progress.Report($"统计磁盘占用：已扫描 {files} 个文件，去重占用 {allocation / 1073741824.0:F2} GiB");
             }
         progress.Report($"占用统计完成：{files} 个文件，去重占用 {allocation / 1073741824.0:F2} GiB。", true);
-        return new
-        {
-            files,
-            unique_files = seen.Count,
-            logical_bytes = logical,
-            unique_bytes = unique,
-            allocated_bytes = allocation,
-            allocated_gib = allocation / 1073741824.0
-        };
+        return new(files, seen.Count, logical, unique, allocation);
     }
     public long ClearCache()
     {

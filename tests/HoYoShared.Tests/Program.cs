@@ -240,11 +240,11 @@ try
     }
     Test("Shared operation entry returns local check results", () =>
     {
-        var result = ManagerActions.ExecuteAsync(setup, "check", _ => { }).GetAwaiter().GetResult();
+        var result = ManagerActions.ExecuteAsync(setup, ManagerAction.Check, _ => { }).GetAwaiter().GetResult();
         var json = System.Text.Json.JsonSerializer.SerializeToElement(result, Json.Options);
         Assert(json.GetProperty("clients").GetArrayLength() == 2 && json.GetProperty("clients")[0].GetProperty("failed_files").GetArrayLength() == 0);
     });
-    Test("Shared operation entry rejects unknown actions", () => Throws(() => ManagerActions.ExecuteAsync(setup, "unknown", _ => { }).GetAwaiter().GetResult()));
+    Test("Shared operation entry rejects unknown actions", () => Throws(() => ManagerActions.ExecuteAsync(setup, (ManagerAction)999, _ => { }).GetAwaiter().GetResult()));
 
     var progressRoot = Path.Combine(root, "Progress");
     var progressSettings = Settings.Create(progressRoot, "genshin", [new("global", Path.Combine(progressRoot, "Global")), new("cn", Path.Combine(progressRoot, "CN"))]);

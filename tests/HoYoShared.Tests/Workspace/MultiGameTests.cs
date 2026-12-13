@@ -153,7 +153,7 @@ internal static class MultiGameTests
             Test("A single overseas client can use CN downloads without installing CN", () => single.ClientsInOrder.Count == 1 && !File.Exists(new WorkspaceLayout(single).Manifest("cn")) && source.Requests.All(x => x.Contains("mihoyo.com")));
         }
         Test("Duplicate channels are rejected before resource operations", () => Reject(() => (single with { Clients = [single.Clients[0], single.Clients[0]] }).Validate()));
-        Test("Removed launch operations are rejected", () => Reject(() => ManagerActions.ExecuteAsync(single, "launch-bili", _ => { }).GetAwaiter().GetResult()));
+        Test("Invalid operation values are rejected", () => Reject(() => ManagerActions.ExecuteAsync(single, (ManagerAction)(-1), _ => { }).GetAwaiter().GetResult()));
 
         byte[] login = Encoding.UTF8.GetBytes("Star Rail Bilibili channel SDK fixture");
         using var archiveStream = new MemoryStream();

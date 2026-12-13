@@ -30,12 +30,15 @@ internal static class CommandLine
             var settings = Settings.Load(root);
             if (options.Game != null && settings.GameId != options.Game)
                 throw new IOException("资源目录与所选游戏不匹配。");
-            result = ManagerActions.ExecuteAsync(settings, options.Action!, Console.Error.WriteLine)
-                .GetAwaiter().GetResult() ?? new { success = true };
+            var operation = ManagerActions.ExecuteAsync(settings, options.Action!.Value, Console.Error.WriteLine)
+                .GetAwaiter().GetResult();
+            result = Output(operation);
         }
         Write(result, options.Output);
         return 0;
     }
+
+    internal static object Output(OperationResult result) => result is UpdateResult ? new { success = true } : result;
 
     public static int Error(Exception error, string? output)
     {

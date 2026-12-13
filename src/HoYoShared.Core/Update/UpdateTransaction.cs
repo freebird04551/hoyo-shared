@@ -10,7 +10,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
     void BeforeWrite(bool force = false) => context.BeforeWrite(force);
-    public async Task Run(Func<Task> execute)
+    public async Task<T> Run<T>(Func<Task<T>> execute)
     {
         c.Validate();
         using var guard = WorkspaceLease.Acquire(c);
@@ -22,7 +22,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             BeforeWrite(true);
             Recover();
             Preflight.Check(c, ct, message => progress.Report(message));
-            await execute();
+            return await execute();
         }
         catch (Exception error)
         {

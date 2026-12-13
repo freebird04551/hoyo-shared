@@ -19,6 +19,8 @@
 
 桌面窗口和命令行共用 `ManagerActions` 和 `Engine`。App 的 Presentation 负责进度、摘要、用户提示和窗口表现，CommandLine 负责参数与 JSON 输出。软件版本检查独立于游戏维护任务。
 
+命令行在入口把命令名解析为 `ManagerAction`。Core 返回强类型的 `OperationResult`，窗口直接读取摘要所需字段。更新成功后由命令行转换为原有的成功标志，其余结果沿用原有 JSON 字段。
+
 Core 按职责分目录，保持同一命名空间。修改功能时从以下入口查找。
 
 | 模块 | 职责和边界 |

@@ -44,7 +44,7 @@ internal static class ConfigurationTests
         Test("Null client lists fail validation before filesystem access", () => Reject(() => (current with { Clients = null! }).Validate()));
         Test("Null client entries fail before directory access", () => Reject(() => (current with { Clients = [null!] }).Validate()));
         Test("Incomplete client entries cannot start an operation", () => Reject(() => (current with { Clients = [new("", "")] }).Validate()));
-        Test("Only resource maintenance commands remain supported", () => ManagerActions.Supports("update") && ManagerActions.Supports("usage") && ManagerActions.Supports("clear-cache") && !ManagerActions.Supports("launch-cn"));
+        Test("Only resource maintenance commands remain supported", () => Enum.GetValues<ManagerAction>().SequenceEqual([ManagerAction.Check, ManagerAction.Verify, ManagerAction.Update, ManagerAction.Usage, ManagerAction.ClearCache]));
         foreach (string field in new[] { "layout_version", "game_id", "clients" })
         {
             var incomplete = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(current, Json.Options))!.AsObject();

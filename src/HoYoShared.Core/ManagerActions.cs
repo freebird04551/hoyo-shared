@@ -1,31 +1,22 @@
 namespace HoYoShared.Core;
 
-/// <summary>Operations shared by desktop and command-line entry points.</summary>
+public enum ManagerAction { Check, Verify, Update, Usage, ClearCache }
+
 public static class ManagerActions
 {
-    public static bool Supports(string action) => action is "check" or "verify" or "update" or "usage" or "clear-cache";
-
-    public static async Task<object?> ExecuteAsync(Settings settings, string action, Action<string> report, CancellationToken token = default)
+    public static async Task<OperationResult> ExecuteAsync(Settings settings, ManagerAction action, Action<string> report,
+        CancellationToken token = default)
     {
-        if (!Supports(action))
-            throw new ArgumentException("未知操作：" + action, nameof(action));
         token.ThrowIfCancellationRequested();
         using var engine = new Engine(settings, report, token);
-        switch (action)
+        return action switch
         {
-            case "update":
-                await engine.Update();
-                return null;
-            case "check":
-                return engine.Check();
-            case "verify":
-                return engine.Check(true);
-            case "usage":
-                return engine.Usage();
-            case "clear-cache":
-                return new { removed_bytes = engine.ClearCache() };
-            default:
-                throw new ArgumentException("未知操作：" + action, nameof(action));
-        }
+            ManagerAction.Update => await engine.Update(),
+            ManagerAction.Check => engine.Check(),
+            ManagerAction.Verify => engine.Check(true),
+            ManagerAction.Usage => engine.Usage(),
+            ManagerAction.ClearCache => new ClearCacheResult(engine.ClearCache()),
+            _ => throw new ArgumentOutOfRangeException(nameof(action), action, "未知操作")
+        };
     }
 }

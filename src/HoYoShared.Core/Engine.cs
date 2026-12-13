@@ -32,10 +32,10 @@ public sealed class Engine : IDisposable
     public Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index,
         Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
         => resources.Reconstruct(entry, target, index, providers, hashes);
-    public Task Update() => transactions.Run(UpdateCore);
+    public Task<UpdateResult> Update() => transactions.Run(UpdateCore);
     public void Recover() => transactions.Recover();
-    public object Check(bool full = false) => maintenance.Check(full);
-    public object Usage() => maintenance.Usage();
+    public CheckResult Check(bool full = false) => maintenance.Check(full);
+    public UsageResult Usage() => maintenance.Usage();
     public long ClearCache() => maintenance.ClearCache();
     public void Dispose() { transactions.Dispose(); resources.Dispose(); context.Official.Dispose(); }
 
@@ -46,7 +46,7 @@ public sealed class Engine : IDisposable
     IoScheduler io => resources.Scheduler;
     void BeforeWrite(bool force = false) => context.BeforeWrite(force);
     void Log(string message) => context.Log(message);
-    async Task UpdateCore()
+    async Task<UpdateResult> UpdateCore()
     {
         resources.ResetJobs();
         official.Progress = value => { if (value.Retry) io.Retry(); progress.Transfer(value); };
@@ -78,6 +78,7 @@ public sealed class Engine : IDisposable
         maintenance.SaveInstalled(metadata, hashes);
         if (transaction != null) transactions.Complete(transaction);
         maintenance.Complete(metadata, hashes, version, shared);
+        return new(version, shared.Files, shared.Bytes, shared.SavedBytes);
     }
     async Task<Dictionary<string, bool>> CheckReadiness(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, VerificationProgress verification)
     {

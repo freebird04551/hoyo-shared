@@ -38,7 +38,7 @@ public sealed class MainWindow : Window
     Settings? config;
     CancellationTokenSource? cancellation;
     CancellationTokenSource? softwareCancellation;
-    internal Func<Settings, string, Action<string>, CancellationToken, Task<object?>> OperationExecutor { get; init; } = ExecuteOperation;
+    internal Func<Settings, ManagerAction, Action<string>, CancellationToken, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
     internal Func<string?, string, CancellationToken, DiscoveryResult> DirectoryFinder { get; init; } = (root, game, token) => Discovery.Find(root, game, token);
     internal Func<string, string, ClientPath[], CancellationToken, Settings> SettingsSaver { get; init; } = (gameId, root, clients, token) => Discovery.Use(gameId, root, clients, token);
     internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
@@ -136,12 +136,12 @@ public sealed class MainWindow : Window
         setupFields.Children.Add(versions);
         Grid.SetRow(actions, 1);
         body.Children.Add(actions);
-        update = Button("检查并更新", () => Operate("update"), true);
+        update = Button("检查并更新", () => Operate(ManagerAction.Update), true);
         actions.Children.Add(update);
-        actions.Children.Add(Button("本地检查", () => Operate("check")));
-        actions.Children.Add(Button("完整校验", () => Operate("verify")));
-        actions.Children.Add(Button("实际磁盘占用", () => Operate("usage")));
-        actions.Children.Add(Button("清理下载缓存", () => Operate("clear-cache")));
+        actions.Children.Add(Button("本地检查", () => Operate(ManagerAction.Check)));
+        actions.Children.Add(Button("完整校验", () => Operate(ManagerAction.Verify)));
+        actions.Children.Add(Button("实际磁盘占用", () => Operate(ManagerAction.Usage)));
+        actions.Children.Add(Button("清理下载缓存", () => Operate(ManagerAction.ClearCache)));
         cancel.Margin = new Thickness(0, 0, 0, 6);
         cancel.Click += (_, _) => { cancellation?.Cancel(); status.Text = "正在取消…"; };
         actions.Children.Add(cancel);
@@ -480,7 +480,7 @@ public sealed class MainWindow : Window
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         MessageBox.Show(this, message + (logPath == null ? "" : Environment.NewLine + "详情已保存到错误日志。"), "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
     }
-    internal async Task Operate(string action)
+    internal async Task Operate(ManagerAction action)
     {
         if (busy)
             return;
@@ -499,10 +499,10 @@ public sealed class MainWindow : Window
             throw new IOException("目录已更改，请先点击“保存目录”。");
         string task = action switch
         {
-            "update" => "检查更新", "check" => "本地检查", "verify" => "完整校验",
-            "usage" => "统计占用", "clear-cache" => "清理缓存", _ => "处理"
+            ManagerAction.Update => "检查更新", ManagerAction.Check => "本地检查", ManagerAction.Verify => "完整校验",
+            ManagerAction.Usage => "统计占用", ManagerAction.ClearCache => "清理缓存", _ => "处理"
         };
-        object? result = null;
+        OperationResult? result = null;
         Append(selected.Game.Name + " · " + task + "…");
         await RunTask(task + "…", async (report, token) =>
         {
@@ -510,9 +510,7 @@ public sealed class MainWindow : Window
         }, () =>
         {
             status.Text = task + "完成";
-            if (result != null)
-                foreach (string line in ResultSummary.Format(selected, action, result)) Append(line);
-            else Append(task + "完成。");
+            foreach (string line in ResultSummary.Format(selected, result!)) Append(line);
         }, "已取消，可稍后重试。");
     }
     void SetBusy(bool busy)
@@ -528,10 +526,5 @@ public sealed class MainWindow : Window
             page.IsEnabled = !busy || ReferenceEquals(page, games.SelectedItem);
         foreach (var pair in clientPaths)
             pair.Value.IsEnabled = !busy;
-    }
-    static async Task<object?> ExecuteOperation(Settings selected, string action, Action<string> report, CancellationToken token)
-    {
-        object? result = await ManagerActions.ExecuteAsync(selected, action, report, token);
-        return action == "update" ? Json.Read<System.Text.Json.JsonElement?>(new WorkspaceLayout(selected).StateFile) : result;
     }
 }

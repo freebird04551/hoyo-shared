@@ -2,13 +2,14 @@ using HoYoShared.Core;
 
 namespace HoYoShared.App;
 
-internal sealed record AppOptions(string? Root, string? Output, string? Action, bool Detect, string? Game = null)
+internal sealed record AppOptions(string? Root, string? Output, ManagerAction? Action, bool Detect, string? Game = null)
 {
     public bool IsConsole => Detect || Action is not null;
 
     public static AppOptions Parse(string[] args)
     {
-        string? root = null, output = null, action = null, game = null;
+        string? root = null, output = null, game = null;
+        ManagerAction? action = null;
         bool detect = false;
         var options = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < args.Length; i++)
@@ -38,11 +39,18 @@ internal sealed record AppOptions(string? Root, string? Output, string? Action, 
                     detect = true;
                     break;
                 default:
-                    if (!ManagerActions.Supports(argument))
-                        throw new ArgumentException("未知参数或操作：" + argument);
+                    var command = argument switch
+                    {
+                        "check" => ManagerAction.Check,
+                        "verify" => ManagerAction.Verify,
+                        "update" => ManagerAction.Update,
+                        "usage" => ManagerAction.Usage,
+                        "clear-cache" => ManagerAction.ClearCache,
+                        _ => throw new ArgumentException("未知参数或操作：" + argument)
+                    };
                     if (action is not null)
                         throw new ArgumentException("每次只能执行一个操作。");
-                    action = argument;
+                    action = command;
                     break;
             }
         }

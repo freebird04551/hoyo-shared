@@ -82,14 +82,14 @@ internal static class SoftwareUpdateTests
                 ShowActivated = false, ShowInTaskbar = false, Left = -20000, WindowStartupLocation = WindowStartupLocation.Manual,
                 SoftwareUpdateChecker = token => { calls++; return check(token); }, OpenReleasePage = () => opened++,
                 SettingsSaver = (_, _, _, _) => throw new Exception("Software checks must not save game settings"),
-                OperationExecutor = async (_, _, report, token) => { report("维护进行中…"); await maintenance.Task.WaitAsync(token); return new { allocated_bytes = 0L }; }
+                OperationExecutor = async (_, _, report, token) => { report("维护进行中…"); await maintenance.Task.WaitAsync(token); return new UsageResult(0, 0, 0, 0, 0); }
             };
             window.Show();
             await Until(() => calls == 1);
             Assert("Opening the window starts one software update check without blocking maintenance", Button(window, "检查并更新两服").IsEnabled && !Button(window, "检查软件更新").IsEnabled);
             await window.CheckSoftwareUpdates();
             Assert("Concurrent software update checks share the pending request", calls == 1);
-            var running = window.Operate("usage");
+            var running = window.Operate(ManagerAction.Usage);
             initial.SetResult(new Version(SoftwareUpdates.CurrentVersion.Major + 1, 0, 0));
             await Until(() => Button(window, "前往 GitHub").Visibility == Visibility.Visible);
             Assert("Automatic results never overwrite active game-maintenance progress or open a browser", !Status(window).Contains("发现新版") && Button(window, "取消任务").IsEnabled && opened == 0);
