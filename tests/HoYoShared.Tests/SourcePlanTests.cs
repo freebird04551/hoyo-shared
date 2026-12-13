@@ -21,10 +21,13 @@ internal static class SourcePlanTests
         var items = settings.Clients.Select(client => new SwitchItem(client.Id, client.Directory, Path.Combine(root, "Stage", client.Id), Path.Combine(root, "Backup", client.Id), false)).ToList();
         var item = items.Single(x => x.Region == "global");
         using var hashes = new Hashes(settings.DataDir);
-        var sources = new PreparationSources(settings, new(Guid.NewGuid().ToString("N"), "building", items), metadata, hashes,
+        var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", items);
+        var sources = new PreparationSources(settings, transaction, metadata, hashes,
             entry => Paths.Safe(settings.SharedDir, entry.Md5 + ".asset"), (_, entry) => Paths.Safe(Path.Combine(root, "SDK"), entry.Name));
+        var plan = new UpdatePlan(metadata, transaction, sources, []);
         void Write(string path, byte[] content) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
         Test("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
+        plan.Assess(item, global, sources.Find(item, global).Path);
         var download = sources.DownloadEntry(item, global);
         Test("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
         Test("Prepared downloads use the real official-server chunk layout", download.Chunks.Single().Id == "cn-chunk");
@@ -34,8 +37,14 @@ internal static class SourcePlanTests
         string national = Paths.Safe(settings.ClientDirectory("cn"), cn.Name);
         Write(national, bytes);
         Test("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));
+        Test("Execution source lookups leave estimated rebuild targets unchanged", plan.RebuildTargets().Contains(global));
+        plan.Assess(item, global, sources.Find(item, global).Path);
+        Test("Re-estimation excludes a verified peer while retaining unresolved clients and SDK files",
+            plan.RebuildTargets().SequenceEqual([cn, login]));
         Write(national, [4, 5, 6]); File.SetLastWriteTimeUtc(national, DateTime.UtcNow.AddSeconds(1));
         Test("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
+        plan.Assess(item, global, sources.Find(item, global).Path);
+        Test("Fallback re-estimation restores the missing target in transaction order", plan.RebuildTargets().SequenceEqual([cn, global, login]));
         string own = Paths.Safe(item.Root, global.Name), staged = Paths.Safe(item.Stage, global.Name);
         Write(own, bytes); Write(staged, bytes);
         Test("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));

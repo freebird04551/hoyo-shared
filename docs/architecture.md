@@ -41,8 +41,17 @@ src/
     SophonCategories.cs       按官方分类选择资源与语音
     SdkPackageCache.cs        渠道 SDK 验证、隔离缓存与解压
     CacheMaintenance.cs       保留当前引用、回收已确认过期的缓存
-    PreparationSources.cs     暂存与空间估算共用的已验证文件来源
-    Engine.cs                 重建、硬链接、暂存、事务与恢复
+    Engine.cs                 稳定的操作入口与依赖组装
+    WorkspaceContext.cs       操作输入、进度和写入前保护
+    UpdateOperation.cs        清单、规划、准备、提交与收尾的编排
+    UpdatePlan.cs             本次事务的复用／重建决策
+    PreparationSources.cs     来源规则与实时验证，不隐式修改规划结果
+    ClientPreparation.cs      空间估算、客户端暂存与独立运行文件
+    ResourcePreparation.cs    资源重建、下载、读取计划与缓存生命周期
+    SharedPool.cs             对象池归属、发布、共享与回收
+    UpdateTransaction.cs      目录事务的验证、提交、恢复与清理
+    WorkspaceMaintenance.cs   本地检查、占用统计、缓存清理及维护收尾
+    WorkspaceState.cs         保持磁盘格式不变的事务与归属记录
     ChunkRequests.cs          合并正在读取的相同资源块与独立取消
     ChunkCache.cs             复用已有原始／官方压缩块缓存与校验
     RebuildStore.cs           有归属的部分文件、块级续做与可靠检查点
@@ -73,13 +82,21 @@ src/
     LocalChunkReader.cs       有上限的来源文件句柄复用与偏移读取
     StageProgress.cs          多阶段节流反馈、资源准备比例与文件／下载进度
     ProgressText.cs           节流之前跳过进度文字格式化
-    Storage.cs / Native.cs    原子写入、路径验证、校验缓存和 NTFS
+    Settings.cs               资源目录配置、创建与验证
+    Json.cs                   原子 JSON 写入及可重建缓存读取
+    Paths.cs                  路径与目录遍历保护
+    Hashes.cs                 内容验证、保护句柄与校验记录
+    Native.cs                 NTFS 文件身份、硬链接与文件操作
 tests/
   HoYoShared.Tests/           离线资源、真实硬链接和事务测试
   HoYoShared.UiTests/         窗口、参数、进度、取消与关闭测试
 ```
 
 目前适配器是随程序发布的数据和代码，不加载远程插件。新增游戏需要声明官方渠道、可执行文件、数据目录、共享规则及本地资源选择记录；采用不同下载协议时，需要新增下载实现并完成验证。
+
+更新由 `UpdateOperation` 顺序编排：读取清单与就绪检查 → `UpdatePlan` 记录来源判断 → 准备局部更新及客户端暂存 → `UpdateTransaction` 提交目录 → 整理共享池与维护记录。来源解析可以在执行时重新验证文件；空间估算和局部更新结果的判断由调用方显式写入计划，执行查询不会隐式改变重建目标。目录事务的磁盘阶段仍由事务记录负责，恢复时读取磁盘记录。
+
+`Engine` 保留原有调用入口，仅组装这些职责。重建缓存和读取句柄由资源准备服务管理，写入前保护由操作上下文统一提供；配置、路径、JSON 和摘要校验各自独立。此职责划分不改变配置、日志与数据库格式，也不迁移现有文件。
 
 ## 推荐磁盘结构
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.4
+
+- Separate update coordination, client preparation, resource reconstruction, shared-pool publication, transaction recovery and workspace maintenance behind the existing Engine entry points.
+- Record preparation decisions in an explicit update plan; source resolution revalidates files without implicitly changing reconstruction targets.
+- Separate settings, atomic JSON storage, path validation and content verification without changing configuration, journals, cache formats, resource locations or existing update policies.
+
 ## 0.12.3
 
 - Skip the ready-state content scan when a client's recorded version already differs from the target; keep complete validation during resource reuse, reconstruction and shared patching, and keep normal ready-state checks for matching versions.

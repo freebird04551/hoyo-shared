@@ -1,0 +1,145 @@
+namespace HoYoShared.Core;
+
+internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches patches) : IDisposable
+{
+    Settings c => context.Settings;
+    CancellationToken ct => context.Token;
+    StageProgress progress => context.Progress;
+    WorkspaceLayout layout => context.Layout;
+    void BeforeWrite(bool force = false) => context.BeforeWrite(force);
+    public void Validate(Transaction t)
+    {
+        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.Clients.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.Clients.Any(client => client.Id == x.Region)))
+            throw new IOException("更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。");
+        foreach (var x in t.Items)
+        {
+            string[] paths = [x.Root, x.Stage, x.Backup];
+            if (paths.Any(p => string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p)))
+                throw new IOException("更新记录中的路径无效，已保留现有文件。");
+            if (!Paths.Equal(x.Root, c.ClientDirectory(x.Region)) || !Paths.Equal(x.Stage, layout.Stage(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
+                throw new IOException("更新记录中的目录与当前设置不一致，请确认资源目录。");
+            foreach (var p in paths)
+                if (!Paths.Equal(p, Paths.Canonical(p)))
+                    throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");
+        }
+    }
+    bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, WorkspaceLayout.StageMarker)) is { } m && m.Tool == WorkspaceLayout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
+    public void Recover()
+    {
+        var t = Json.Read<Transaction>(layout.TransactionFile);
+        if (t is null)
+        { patches.Finish(null, false, () => context.IdleCheck()); return; }
+        Validate(t);
+        if (t.Phase == "committed")
+        {
+            patches.Finish(t.Id, true, () => context.IdleCheck(), context.TransactionBoundary);
+            Cleanup(t);
+            return;
+        }
+        if (t.Phase == "switching")
+        {
+            progress.Report("正在恢复上次未完成的更新，请稍候…", true);
+            // Roll back participating clients. Inspect per-directory transaction markers to
+            // handle a crash between rename and journal write, without guessing.
+            foreach (var x in t.Items.AsEnumerable().Reverse())
+            {
+                BeforeWrite(true);
+                progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
+                if (Directory.Exists(x.Root) && IsNew(x.Root, t, x.Region))
+                {
+                    if (Directory.Exists(x.Stage))
+                        throw new IOException("恢复更新时发现重复的游戏目录。请保留现有文件并提供错误日志。");
+                    Directory.Move(x.Root, x.Stage);
+                }
+                if (Directory.Exists(x.Backup))
+                {
+                    if (Directory.Exists(x.Root))
+                        throw new IOException("恢复更新时发现重复的备份目录。请保留现有文件并提供错误日志。");
+                    Directory.Move(x.Backup, x.Root);
+                }
+                if (x.Existed && !Directory.Exists(x.Root))
+                    throw new IOException("找不到原游戏目录，请保留更新备份并确认游戏位置。");
+            }
+            Json.Write(layout.TransactionFile, t with
+            {
+                Phase = "building"
+            }, durable: true);
+        }
+        else if (t.Phase != "building")
+            throw new IOException("无法识别上次更新的进度。请保留现有文件并提供错误日志。");
+        patches.Finish(t.Id, false, () => context.IdleCheck(), context.TransactionBoundary);
+    }
+    public void Cleanup(Transaction t)
+    {
+        BeforeWrite(true);
+        Validate(t);
+        progress.Report("清理本次更新备份…", true);
+        foreach (var x in t.Items)
+            if (!IsNew(x.Root, t, x.Region))
+                throw new IOException("无法确认更新后的游戏目录，备份已保留。请提供错误日志。");
+        foreach (var x in t.Items)
+        {
+            if (Directory.Exists(x.Backup))
+                Paths.DeleteTree(x.Backup, c.BackupDir, ct, message => { BeforeWrite(); progress.Report(message); });
+        }
+        File.Delete(layout.TransactionFile);
+        progress.Report("本次更新备份已清理。", true);
+    }
+    public void ValidateStage(SwitchItem item, Transaction transaction)
+    {
+        if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, transaction, item.Region))
+            throw new IOException("更新缓存中包含无法识别的文件，已停止操作以保护现有文件。");
+    }
+    public Transaction? Read() => Json.Read<Transaction>(layout.TransactionFile);
+    public Transaction Create(IReadOnlyDictionary<string, bool> readiness, Transaction? previous)
+    {
+        string id = previous?.Id ?? Guid.NewGuid().ToString("N");
+        var items = c.ClientsInOrder.Where(x => !readiness[x.Info.Id] || previous?.Items.Any(item => item.Region == x.Info.Id) == true)
+            .Select(x => new SwitchItem(x.Info.Id, x.Directory, layout.Stage(x.Info.Id), layout.Backup(id, x.Info.Id), Directory.Exists(x.Directory))).ToList();
+        return new(id, "building", items);
+    }
+    public void Begin(Transaction transaction)
+    {
+        Validate(transaction);
+        Json.Write(layout.TransactionFile, transaction, durable: true);
+        context.TransactionBoundary("building");
+        foreach (var item in transaction.Items) ValidateStage(item, transaction);
+    }
+    public Transaction Commit(Transaction transaction)
+    {
+        BeforeWrite(true);
+        var switching = transaction with { Phase = "switching" };
+        Json.Write(layout.TransactionFile, switching, durable: true);
+        Directory.CreateDirectory(c.BackupDir);
+        progress.Report("正在应用已校验的更新，请稍候…", true);
+        try
+        {
+            foreach (var item in switching.Items)
+            {
+                BeforeWrite(true);
+                progress.Report("切换目录：" + c.Game.Client(item.Region).Name, true);
+                Directory.CreateDirectory(Path.GetDirectoryName(item.Root)!);
+                if (Directory.Exists(item.Root)) Directory.Move(item.Root, item.Backup);
+                context.TransactionBoundary("backed-up");
+                Directory.Move(item.Stage, item.Root);
+                context.TransactionBoundary("switched");
+            }
+        }
+        catch { Recover(); throw; }
+        var committed = switching with { Phase = "committed" };
+        Json.Write(layout.TransactionFile, committed, durable: true);
+        context.TransactionBoundary("committed");
+        return committed;
+    }
+    public void FinishPatchesAfterFailure()
+    {
+        var transaction = Read();
+        patches.Finish(transaction?.Id, transaction?.Phase == "committed", () => context.IdleCheck(), context.TransactionBoundary);
+    }
+    public void Complete(Transaction transaction)
+    {
+        patches.Finish(transaction.Id, true, () => BeforeWrite(true), context.TransactionBoundary);
+        Cleanup(transaction);
+    }
+    public void Dispose() => patches.Dispose();
+}
