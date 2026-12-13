@@ -8,7 +8,7 @@ internal static class ReconstructionTests
         void Test(string name, Func<bool> check) { if (!check()) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
         string root = Path.Combine(temporaryRoot, "Reconstruction");
         var game = GameCatalog.Get("genshin");
-        Settings SettingsAt(string name)
+        Workspace SettingsAt(string name)
         {
             var settings = TestFixtures.Workspace(Path.Combine(root, name), game.Id, "cn");
             Directory.CreateDirectory(settings.ClientDirectory("cn"));
@@ -42,10 +42,10 @@ internal static class ReconstructionTests
             Test(mode + " preserves the first error while cancelling and draining sibling chunk reads", () => rejected && source.ActiveRequests == 0 && source.Cancelled > 0 && !timeout.IsCancellationRequested);
             Test(mode + " leaves the live client intact and removes every partial reconstructed output", () => Paths.Version(settings.ClientDirectory("cn")) == "0.0.0"
                 && Native.Stat(runtime).Id == identity && File.ReadAllText(runtime) == "original runtime data"
-                && !Paths.Files(new WorkspaceLayout(settings).Stage("cn")).Any(path => path.EndsWith(".hoyo-part")));
+                && !Paths.Files(settings.Layout.Stage("cn")).Any(path => path.EndsWith(".hoyo-part")));
             source.CurrentMode = Mode.Normal;
             using (var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
-            Test(mode + " can resume after cancellation without publishing corrupt resource data", () => !File.Exists(new WorkspaceLayout(settings).TransactionFile)
+            Test(mode + " can resume after cancellation without publishing corrupt resource data", () => !File.Exists(settings.Layout.TransactionFile)
                 && source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         }
 

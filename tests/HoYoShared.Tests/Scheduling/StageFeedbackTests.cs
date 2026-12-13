@@ -22,7 +22,7 @@ internal static class StageFeedbackTests
         var manifests = game.Clients.Where(client => client.Id is "cn" or "global").ToDictionary(client => client.Id,
             client => new Manifest { Version = "2.0.0", Entries = [Entry(client.Executable, "program " + client.Id),
                 Entry(client.DataDirectory + "/StreamingAssets/a.blk", "shared a"), Entry(client.DataDirectory + "/StreamingAssets/b.blk", "shared b")] });
-        Settings Setup(string name)
+        Workspace Setup(string name)
         {
             string directory = Path.Combine(root, name);
             var settings = TestFixtures.Workspace(directory, game.Id, "cn", "global");
@@ -36,7 +36,7 @@ internal static class StageFeedbackTests
                 }
                 File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=1.0.0\nchannel=1\n");
                 File.WriteAllText(Path.Combine(client.Directory, "prefs.txt"), "personal data");
-                Json.Write(new WorkspaceLayout(settings).Manifest(client.Id), manifests[client.Id] with { Version = "1.0.0" });
+                Json.Write(settings.Layout.Manifest(client.Id), manifests[client.Id] with { Version = "1.0.0" });
             }
             return settings;
         }
@@ -76,11 +76,11 @@ internal static class StageFeedbackTests
             string expectedVersion = stage == "整理共享资源" ? "2.0.0" : "1.0.0";
             Test(stage + " cancellation cannot report false completion or damage runtime data", () => stopped
                 && !captured.Any(message => message.StartsWith(stage + " 100.0%"))
-                && !File.Exists(new WorkspaceLayout(cancelled).StateFile)
+                && !File.Exists(cancelled.Layout.StateFile)
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
             using (var engine = new Engine(cancelled, _ => { }, source: new MultiGameOfficial(game, manifests, data)) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
-            Test(stage + " cancellation can resume through a complete update", () => !File.Exists(new WorkspaceLayout(cancelled).TransactionFile)
-                && Json.Read<System.Text.Json.JsonElement>(new WorkspaceLayout(cancelled).StateFile).GetProperty("ready").GetBoolean());
+            Test(stage + " cancellation can resume through a complete update", () => !File.Exists(cancelled.Layout.TransactionFile)
+                && Json.Read<System.Text.Json.JsonElement>(cancelled.Layout.StateFile).GetProperty("ready").GetBoolean());
         }
 
         string indexRoot = Path.Combine(root, "Index");

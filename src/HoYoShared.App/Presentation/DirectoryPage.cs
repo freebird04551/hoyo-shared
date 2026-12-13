@@ -8,25 +8,25 @@ internal sealed class ClientField(ClientInfo client, string directory)
     public string Title => client.Name + "客户端";
     public string Directory { get; set; } = directory;
 
-    public bool Changed(Settings settings)
+    public bool Changed(Workspace settings)
     {
         string saved = settings.Clients.FirstOrDefault(x => x.Id == Id)?.Directory ?? "";
         return saved.Length == 0 ? Directory.Length > 0 : Directory.Length == 0 || !Paths.Equal(saved, Directory);
     }
 }
 
-internal sealed record DirectoryPage(GameDefinition Game, Settings? Config, string Root, ClientField[] Fields,
+internal sealed record DirectoryPage(GameDefinition Game, Workspace? Config, string Root, ClientField[] Fields,
     string Versions, IReadOnlyList<string> Notes)
 {
     public static DirectoryPage Load(GameDefinition game, DiscoveryResult found, bool suggest)
     {
-        var saved = found.ExistingProfile ? Settings.Load(found.WorkRoot) : null;
+        var saved = found.ExistingProfile ? Workspace.Load(found.WorkRoot) : null;
         return Create(game, saved, found.WorkRoot, found.ClientDirectories, suggest, found.Notes);
     }
 
-    public static DirectoryPage Saved(Settings saved) => Create(saved.Game, saved, saved.Root, [], false, []);
+    public static DirectoryPage Saved(Workspace saved) => Create(saved.Game, saved, saved.Root, [], false, []);
 
-    static DirectoryPage Create(GameDefinition game, Settings? saved, string root, Dictionary<string, string> detected,
+    static DirectoryPage Create(GameDefinition game, Workspace? saved, string root, Dictionary<string, string> detected,
         bool suggest, IReadOnlyList<string> notes)
     {
         var installed = saved?.Clients.ToDictionary(x => x.Id, x => x.Directory) ?? detected;

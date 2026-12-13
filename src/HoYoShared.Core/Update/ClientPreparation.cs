@@ -6,7 +6,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
 {
     IoScheduler io => resources.Scheduler;
     RebuildStore Rebuilds => resources.Rebuilds;
-    Settings c => context.Settings;
+    Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
@@ -155,7 +155,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
         WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
-        c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Languages);
+        c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), latest.Files, c.Config.Languages.ToArray());
     }
     public UpdatePlan CreatePlan(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata,
         PreparationSources sources, IReadOnlySet<string> patchPaths)

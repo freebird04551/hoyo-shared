@@ -13,8 +13,9 @@ internal static class ReleaseSafetyTests
         var settings = TestFixtures.Workspace(root, "genshin", "cn", "global");
         foreach (var client in settings.Clients) Directory.CreateDirectory(client.Directory);
         foreach (string folder in new[] { settings.CacheDir, settings.DataDir, settings.SharedDir, settings.BackupDir }) Directory.CreateDirectory(folder);
-        foreach (var invalid in new[] { settings with { Languages = null! }, settings with { DataDir = null! }, settings with { GameId = null! }, settings with { SharedDir = "" } })
-            Test("Incomplete settings fail with a readable configuration error", () => Rejected(invalid.Validate));
+        foreach (var invalid in new[] { settings.Config with { Languages = null! }, settings.Config with { Clients = null! },
+            settings.Config with { GameId = null! }, settings.Config with { Languages = [] } })
+            Test("Incomplete settings fail with a readable configuration error", () => Rejected(() => new Workspace(root, invalid)));
         string index = Path.Combine(root, "BadLibrary", "library.json");
         foreach (string json in new[] { "null", "{\"workspaces\":null}", "{\"workspaces\":[null]}", "{\"workspaces\":[{\"root\":\"E:\\\\Game\"}]}", "{\"selected_game\":\"unknown\"}", "{broken" })
         {

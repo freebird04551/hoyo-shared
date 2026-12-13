@@ -4,8 +4,8 @@ namespace HoYoShared.Core;
 // patch finalization and failure recovery all use the same durable transaction.
 internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePreparation resources) : IDisposable
 {
-    readonly SharedPatches patches = new(context.Settings);
-    Settings c => context.Settings;
+    readonly SharedPatches patches = new(context.Workspace);
+    Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
@@ -13,7 +13,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     {
         c.Validate();
         using var guard = WorkspaceLease.Acquire(c);
-        Settings.EnsureCurrent(c);
+        c.EnsureCurrent();
         Library.ValidateOwnership(c);
         context.Updating = true;
         try

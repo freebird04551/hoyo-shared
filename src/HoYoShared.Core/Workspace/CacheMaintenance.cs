@@ -4,7 +4,7 @@ namespace HoYoShared.Core;
 
 internal static class CacheMaintenance
 {
-    public static long Run(Settings settings, IReadOnlyCollection<Manifest> manifests, bool clearChunks, CancellationToken token, Action<string> report)
+    public static long Run(Workspace settings, IReadOnlyCollection<Manifest> manifests, bool clearChunks, CancellationToken token, Action<string> report)
     {
         long removed = 0;
         void Delete(string path)
@@ -16,7 +16,7 @@ internal static class CacheMaintenance
             report($"清理下载缓存：已清理 {removed / 1048576.0:F1} MiB");
         }
         var currentChunks = manifests.SelectMany(x => x.Entries).SelectMany(x => x.Chunks).Select(x => x.Md5).ToHashSet(StringComparer.Ordinal);
-        string chunks = Paths.Safe(settings.CacheDir, "chunks");
+        string chunks = Paths.Safe(settings.CacheDir, WorkspaceLayout.ChunksFolder);
         if (Directory.Exists(chunks))
             foreach (string path in Directory.EnumerateFiles(chunks))
             {
@@ -30,7 +30,7 @@ internal static class CacheMaintenance
         var activeSdk = manifests.Where(x => x.Sdk != null).Select(x => x.Sdk!.Md5).ToHashSet(StringComparer.Ordinal);
         var owned = new HashSet<string>(StringComparer.Ordinal);
         var unknown = new HashSet<string>(StringComparer.Ordinal);
-        string packages = Paths.Safe(settings.CacheDir, "packages");
+        string packages = Paths.Safe(settings.CacheDir, WorkspaceLayout.SdkFolder);
         if (Directory.Exists(packages))
         {
             foreach (string path in Directory.EnumerateDirectories(packages))
@@ -60,7 +60,7 @@ internal static class CacheMaintenance
         // which remote-manifest caches are obsolete. Keep them until an update.
         if (manifests.Any(x => x.CachedManifests is not { Count: > 0 })) return removed;
         var retained = manifests.SelectMany(x => x.CachedManifests).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        string metadata = new WorkspaceLayout(settings).Manifests;
+        string metadata = settings.Layout.Manifests;
         if (Directory.Exists(metadata))
             foreach (string path in Directory.EnumerateFiles(metadata))
             {

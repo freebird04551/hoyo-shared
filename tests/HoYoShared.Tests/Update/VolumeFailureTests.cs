@@ -25,7 +25,7 @@ internal static class VolumeFailureTests
                 || Native.Stat(target).Id != Native.Stat(survivor).Id || Directory.EnumerateFiles(root, "*.copy").Any())
                 throw new IOException("Low-disk copying did not preserve the old data and clear its partial file.");
             Console.WriteLine("PASS Real NTFS disk-full copying preserves existing files and hardlinks and removes partial data.");
-            var settings = Settings.Create(Path.Combine(root, "Workspace"), "genshin", [new("cn", Path.Combine(root, "Client"))]);
+            var settings = Workspace.Create(Path.Combine(root, "Workspace"), "genshin", [new("cn", Path.Combine(root, "Client"))]);
             using var sourceClient = new Source(settings.Game);
             using var engine = new Engine(settings, _ => { }, source: sourceClient) { IdleCheck = () => { } };
             bool blocked = false;

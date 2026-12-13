@@ -3,8 +3,8 @@ using HoYoShared.Core;
 internal static class TestFixtures
 {
     // Preserve caller order. Some tests deliberately put the global client first.
-    public static Settings Workspace(string root, string game, params string[] regions) =>
-        Settings.Create(root, game, regions.Select(id => new ClientPath(id, Path.Combine(root, id switch
+    public static Workspace Workspace(string root, string game, params string[] regions) =>
+        HoYoShared.Core.Workspace.Create(root, game, regions.Select(id => new ClientPath(id, Path.Combine(root, id switch
         {
             "cn" => "CN", "global" => "Global", "bili" => "Bili",
             _ => throw new ArgumentOutOfRangeException(nameof(regions))

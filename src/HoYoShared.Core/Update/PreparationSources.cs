@@ -1,6 +1,6 @@
 namespace HoYoShared.Core;
 
-internal sealed class PreparationSources(Settings settings, Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata,
+internal sealed class PreparationSources(Workspace settings, Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata,
     Hashes hashes, Func<Entry, string> objectPath, Func<ChannelSdk, Entry, string> sdkPath)
 {
     readonly Dictionary<string, Dictionary<string, Entry>> catalogs = metadata.ToDictionary(x => x.Key,

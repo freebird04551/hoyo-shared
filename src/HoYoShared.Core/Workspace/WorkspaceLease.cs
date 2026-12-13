@@ -8,7 +8,7 @@ internal sealed class WorkspaceLease : IDisposable
     readonly List<FileStream> handles = [];
     internal static string DirectoryPath => Path.Combine(Library.DirectoryPath, "locks");
 
-    public static WorkspaceLease Acquire(Settings settings)
+    public static WorkspaceLease Acquire(Workspace settings)
     {
         var lease = new WorkspaceLease();
         try

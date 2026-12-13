@@ -130,8 +130,8 @@ public static class Program
         RejectArguments("Detection cannot replace a command", "--detect", "update");
         RejectArguments("GUI cannot silently ignore output", "--output", "ignored.json");
         string root = Path.Combine(Path.GetTempPath(), "HoYoSharedUiTests-" + Guid.NewGuid().ToString("N"));
-        var settings = Settings.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
-        Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
+        var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
+        Json.Write(settings.Layout.ConfigFile, settings.Config);
         MainWindow? window = null;
         string mode = "wait";
         Action<string>? late = null;
@@ -303,7 +303,7 @@ public static class Program
             var otherTab = Descendants<TabItem>(picker).Single(tab => System.Windows.Automation.AutomationProperties.GetName(tab) == GameCatalog.Get("zzz").Name);
             var appearance = new Control[] { saveButton, updateButton, bili, otherTab }.ToDictionary(control => control, ChromeOpacity);
             var normalPixels = new Control[] { saveButton, bili, otherTab }.ToDictionary(control => control, control => RenderPixels(control));
-            string savedSettings = File.ReadAllText(Path.Combine(settings.DataDir, "settings.json"));
+            string savedSettings = File.ReadAllText(settings.Layout.ConfigFile);
             ManagerAction? previousRequest = requested;
             picker.SelectedValue = GameCatalog.Get("honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -322,7 +322,7 @@ public static class Program
                 && Descendants<TabItem>(picker).Where(tab => !tab.IsSelected).All(tab => !tab.IsEnabled) && Button(window, "取消任务").IsEnabled);
             Click(saveButton);
             await window.Operate(ManagerAction.Usage);
-            Assert("Reentrant save and maintenance requests cannot run during a tab load", requested == previousRequest && File.ReadAllText(Path.Combine(settings.DataDir, "settings.json")) == savedSettings);
+            Assert("Reentrant save and maintenance requests cannot run during a tab load", requested == previousRequest && File.ReadAllText(settings.Layout.ConfigFile) == savedSettings);
             Assert("Pending game discovery retains the previous fields and task records", window.IsAncestorOf(bili) && bili.Text == settings.ClientDirectory("bili") && taskLog.Text.Contains("实际占用：1.00 GiB"));
             Assert("Changing selection keeps the page mounted and visible", contentScroll.IsVisible && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
             Click(Button(window, "取消任务"));
@@ -405,7 +405,7 @@ public static class Program
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
-                SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Settings.Load(root); }
+                SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Workspace.Load(root); }
             };
             window.Closed += (_, _) => closed = true;
             window.Show(); await Until(() => Footer(window).Text.Contains("就绪"));
@@ -446,7 +446,7 @@ public static class Program
         Assert("Permission errors explain folder access", UserMessages.Error(new UnauthorizedAccessException("Access denied")).Contains("权限"));
         Assert("File-in-use errors explain how to continue", UserMessages.Error(new System.ComponentModel.Win32Exception(32)).Contains("退出游戏"));
         Assert("Unexpected errors do not reveal stack traces or implementation details", !UserMessages.Error(new InvalidOperationException("System.Internal.DangerousMethod")).Contains("System.Internal"));
-        var settings = Settings.Create(Path.Combine(Path.GetTempPath(), "MessageFixture"), "genshin", [new("cn", Path.Combine(Path.GetTempPath(), "MessageFixture", "CN"))]);
+        var settings = Workspace.Create(Path.Combine(Path.GetTempPath(), "MessageFixture"), "genshin", [new("cn", Path.Combine(Path.GetTempPath(), "MessageFixture", "CN"))]);
         var checkedFiles = new CheckResult([new("cn", "1", ManifestVersion: "1", VerifiedFiles: 12,
             FailedFiles: ["a.blk", "b.blk", "c.blk", "d.blk"])], true,
             System.Text.Json.JsonSerializer.SerializeToElement(new { internal_detail = "not for the UI" }));

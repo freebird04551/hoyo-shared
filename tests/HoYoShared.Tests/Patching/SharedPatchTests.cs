@@ -98,29 +98,29 @@ internal static class SharedPatchTests
             throw new IOException("Unknown fixture request " + id);
         }
     }
-    static string Resource(Settings settings, string client) => Paths.Safe(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory + "/StreamingAssets/shared.blk");
-    static string Pool(Settings settings, bool updated) => Paths.Safe(settings.SharedDir, "objects/" + Hashes.Digest(Source.Bytes(updated))[..2] + "/" + Hashes.Digest(Source.Bytes(updated)) + ".asset");
-    static Settings Prepare(string root, bool second = false, bool bili = false)
+    static string Resource(Workspace settings, string client) => Paths.Safe(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory + "/StreamingAssets/shared.blk");
+    static string Pool(Workspace settings, bool updated) => Paths.Safe(settings.SharedDir, "objects/" + Hashes.Digest(Source.Bytes(updated))[..2] + "/" + Hashes.Digest(Source.Bytes(updated)) + ".asset");
+    static Workspace Prepare(string root, bool second = false, bool bili = false)
     {
         var clients = new List<ClientPath> { new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global")) };
         if (bili)
             clients.Add(new("bili", Path.Combine(root, "Bili")));
-        var settings = Settings.Create(root, "genshin", clients);
+        var settings = Workspace.Create(root, "genshin", clients);
         foreach (var client in settings.Clients)
         {
             Directory.CreateDirectory(client.Directory);
             File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=0.0.0\n");
         }
-        Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
+        Json.Write(settings.Layout.ConfigFile, settings.Config);
         using var source = new Source(false, second: second);
         using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
         engine.Update().GetAwaiter().GetResult();
         return settings;
     }
-    static bool Old(Settings settings, string identity) => settings.Clients.All(client =>
+    static bool Old(Workspace settings, string identity) => settings.Clients.All(client =>
         Native.Stat(Resource(settings, client.Id)).Id == identity && Hashes.Digest(Resource(settings, client.Id)) == Hashes.Digest(Source.Bytes(false))
         && Paths.Version(client.Directory) == "1.0.0");
-    static void Recover(Settings settings)
+    static void Recover(Workspace settings)
     { using var engine = new Engine(settings, _ => { }) { IdleCheck = () => { } }; engine.Recover(); }
     public static int Run(string temporaryRoot)
     {
@@ -253,7 +253,7 @@ internal static class SharedPatchTests
             using var resumed = new Engine(fixture, _ => { }, source: source) { IdleCheck = () => { } };
             resumed.Update().GetAwaiter().GetResult();
             Test("Killed patch at " + phase + " resumes without replacing the shared physical file", Native.Stat(Resource(fixture, "cn")).Id == original
-                && !File.Exists(new WorkspaceLayout(fixture).TransactionFile)
+                && !File.Exists(fixture.Layout.TransactionFile)
                 && !Directory.GetFiles(Path.Combine(fixture.DataDir, "patches"), "*.undo").Any());
         }
         foreach (string damage in new[] { "undo", "journal", "identity", "unknown-link" })
@@ -467,7 +467,7 @@ internal static class SharedPatchTests
             }
         }
         var saveFailure = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ManifestSaveFailure"));
-        var failureLayout = new WorkspaceLayout(saveFailure);
+        var failureLayout = saveFailure.Layout;
         string installedManifest = failureLayout.Manifest("cn"), savedManifest = installedManifest + ".test-backup";
         string committedIdentity = Native.Stat(Resource(saveFailure, "cn")).Id;
         bool saveRejected = false;
@@ -539,7 +539,7 @@ internal static class SharedPatchTests
     {
         if (!Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(root)).Split(Path.DirectorySeparatorChar)[0].StartsWith("HoYoSharedTests-", StringComparison.Ordinal))
             throw new IOException("Patch crash tests require an isolated temporary directory.");
-        var settings = Settings.Load(root);
+        var settings = Workspace.Load(root);
         using var source = new Source(true);
         using var engine = new Engine(settings, _ => { }, source: source)
         {
@@ -555,7 +555,7 @@ internal static class SharedPatchTests
         engine.Update().GetAwaiter().GetResult();
         return 1;
     }
-    static void Interrupt(Settings settings, string phase)
+    static void Interrupt(Workspace settings, string phase)
     {
         File.Delete(Path.Combine(settings.Root, "ready.json"));
         var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };

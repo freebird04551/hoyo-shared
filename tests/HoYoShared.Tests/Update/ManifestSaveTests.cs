@@ -84,7 +84,7 @@ internal static class ManifestSaveTests
         using var source = new Source(settings.Game, manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" }] });
         using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
         engine.Update().GetAwaiter().GetResult();
-        string installed = new WorkspaceLayout(settings).Manifest("cn");
+        string installed = settings.Layout.Manifest("cn");
         fingerprint = Native.Stat(installed).Fingerprint;
         engine.Update().GetAwaiter().GetResult();
         Test("A complete no-op update leaves the installed manifest untouched", Native.Stat(installed).Fingerprint == fingerprint && source.Downloads == 1);

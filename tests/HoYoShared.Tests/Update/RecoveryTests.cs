@@ -13,7 +13,7 @@ internal static class RecoveryTests
         {
             string root = Path.Combine(temporaryRoot, "Recovery", gameId);
             var settings = TestFixtures.Workspace(root, gameId, "cn", "global");
-            var layout = new WorkspaceLayout(settings);
+            var layout = settings.Layout;
             string id = Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(settings.DataDir);
             Directory.CreateDirectory(settings.BackupDir);

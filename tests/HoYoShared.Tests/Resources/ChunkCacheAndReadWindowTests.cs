@@ -10,7 +10,7 @@ internal static class ChunkCacheAndReadWindowTests
         int passed = 0;
         void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
         void Seed(string directory, string md5, byte[] content, bool compressed = false)
-        { string path = Paths.Safe(directory, "chunks/" + md5 + (compressed ? ".zchunk" : ".chunk")); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
+        { string path = Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk")); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
         string root = Path.Combine(temporaryRoot, "ChunkCacheAndReadWindow"); Directory.CreateDirectory(root);
         var messages = new List<string>();
         var progress = new StageProgress(messages.Add);

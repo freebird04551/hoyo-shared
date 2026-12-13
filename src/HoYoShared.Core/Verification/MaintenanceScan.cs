@@ -9,13 +9,13 @@ internal sealed record MaintenanceSnapshot(int Schema, string Signature, Journal
     Dictionary<string, string?> Roots, string[] Directories, string[] Ancestors, string[] Files);
 
 // Optional cleanup acceleration. Unknown coverage always performs the complete cleanup.
-internal sealed class MaintenanceScan(Settings settings, ResourceIndex index, IChangeJournal journal, CancellationToken token)
+internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, IChangeJournal journal, CancellationToken token)
 {
     internal const string Key = "$MAINTENANCE";
     const int Limit = 200000;
     readonly HashSet<string> files = new(StringComparer.Ordinal);
     readonly string[] roots = settings.Clients.Select(client => client.Directory)
-        .Concat([settings.SharedDir, settings.CacheDir, new WorkspaceLayout(settings).Manifests]).ToArray();
+        .Concat([settings.SharedDir, settings.CacheDir, settings.Layout.Manifests]).ToArray();
     JournalPoint? point;
     string signature = "";
     public bool CanSkip(IReadOnlyDictionary<string, Manifest> manifests)

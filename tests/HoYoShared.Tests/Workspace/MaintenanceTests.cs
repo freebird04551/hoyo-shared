@@ -16,9 +16,9 @@ internal static class MaintenanceTests
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException) { return true; }
         }
         string root = Path.Combine(temporaryRoot, "Maintenance");
-        Settings SettingsAt(string name) => Settings.Create(Path.Combine(root, name), "genshin",
+        Workspace SettingsAt(string name) => Workspace.Create(Path.Combine(root, name), "genshin",
             [new("cn", Path.Combine(root, name, "CN")), new("global", Path.Combine(root, name, "Global"))]);
-        void Update(Settings settings, Source source)
+        void Update(Workspace settings, Source source)
         {
             using var engine = new Engine(settings, _ => { }, source: source) { IdleCheck = () => { } };
             engine.Update().GetAwaiter().GetResult();
@@ -46,9 +46,9 @@ internal static class MaintenanceTests
             TransactionBoundary = phase => { if (phase == "prepared") active = true; }
         })
             Test("A launcher started while preparing an update prevents directory switching", () => Assert(Rejected(() => engine.Update().GetAwaiter().GetResult())
-                && upgrade.Clients.All(x => Paths.Version(x.Directory) == "1.0.0") && File.Exists(new WorkspaceLayout(upgrade).TransactionFile)));
+                && upgrade.Clients.All(x => Paths.Version(x.Directory) == "1.0.0") && File.Exists(upgrade.Layout.TransactionFile)));
 
-        var alternate = SettingsAt("OtherWorkspace") with { Clients = settings.Clients };
+        var alternate = new Workspace(Path.Combine(root, "OtherWorkspace"), settings.Config);
         using (WorkspaceLease.Acquire(settings))
         {
             Test("Different resource directories cannot process the same client concurrently", () => Assert(Rejected(() => { using var lease = WorkspaceLease.Acquire(alternate); })));
@@ -63,21 +63,21 @@ internal static class MaintenanceTests
         try
         {
             Test("Failure to register a new workspace never leaves an unregistered configuration", () => Assert(Rejected(() => Library.Save(first, index))
-                && !File.Exists(Path.Combine(first.DataDir, "settings.json")) && Json.Read<GameLibrary>(index)!.Workspaces.Count == 0));
+                && !File.Exists(first.Layout.ConfigFile) && Json.Read<GameLibrary>(index)!.Workspaces.Count == 0));
         }
         finally { File.SetAttributes(index, FileAttributes.Normal); }
         Library.Save(first, index);
-        string config = Path.Combine(first.DataDir, "settings.json"), savedIndex = File.ReadAllText(index), savedConfig = File.ReadAllText(config);
+        string config = first.Layout.ConfigFile, savedIndex = File.ReadAllText(index), savedConfig = File.ReadAllText(config);
         File.SetAttributes(config, FileAttributes.ReadOnly);
         try
         {
-            Test("A failed configuration replacement restores the previous index and settings", () => Assert(Rejected(() => Library.Save(first with { Languages = ["en-us"] }, index))
+            Test("A failed configuration replacement restores the previous index and settings", () => Assert(Rejected(() => Library.Save(new Workspace(first.Root, first.Config with { Languages = ["en-us"] }), index))
                 && File.ReadAllText(index) == savedIndex && File.ReadAllText(config) == savedConfig));
         }
         finally { File.SetAttributes(config, FileAttributes.Normal); }
-        var competing = SettingsAt("Competing") with { Clients = first.Clients };
+        var competing = new Workspace(Path.Combine(root, "Competing"), first.Config);
         Test("A second workspace cannot register clients already owned by another workspace", () => Assert(Rejected(() => Library.Save(competing, index))
-            && !File.Exists(Path.Combine(competing.DataDir, "settings.json"))));
+            && !File.Exists(competing.Layout.ConfigFile)));
 
         var reuse = SettingsAt("SpaceReuse");
         source.Install(reuse, "cn");
@@ -109,8 +109,8 @@ internal static class MaintenanceTests
         using (var engine = new Engine(resume, _ => { }, cancellation.Token, newer)
         { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } })
             Test("Cancelling preparation retains an owned resumable stage and the original client", () => Assert(Rejected(() => engine.Update().GetAwaiter().GetResult())
-                && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(new WorkspaceLayout(resume).TransactionFile)));
-        string stage = new WorkspaceLayout(resume).Stage("cn");
+                && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(resume.Layout.TransactionFile)));
+        string stage = resume.Layout.Stage("cn");
         string stagedExecutable = Paths.Safe(stage, newer.Manifest("cn").Entries[0].Name);
         string stageId = Native.Stat(stagedExecutable).Id;
         Write(runtime, "new preferences");
@@ -127,7 +127,7 @@ internal static class MaintenanceTests
         using (var engine = new Engine(damaged, _ => { }, cancellation.Token, source)
         { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } })
             Assert(Rejected(() => engine.Update().GetAwaiter().GetResult()));
-        string damagedExe = Paths.Safe(new WorkspaceLayout(damaged).Stage("cn"), source.Manifest("cn").Entries[0].Name);
+        string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), source.Manifest("cn").Entries[0].Name);
         File.WriteAllBytes(damagedExe, new byte[source.Manifest("cn").Entries[0].Size]);
         File.SetAttributes(damagedExe, FileAttributes.ReadOnly);
         Test("A corrupt read-only prepared file is rebuilt instead of blindly reused", () =>
@@ -168,16 +168,16 @@ internal static class MaintenanceTests
         foreach (ChannelSdk? damagedPackage in new ChannelSdk?[] { null, sdk with { Files = null! } })
         {
             string cache = Path.Combine(root, "SdkRepair", Guid.NewGuid().ToString("N"));
-            string sdkRoot = Path.Combine(cache, "packages", sdk.Md5);
+            string sdkRoot = Path.Combine(cache, "sdk", sdk.Md5);
             Json.Write(Path.Combine(sdkRoot, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", damagedPackage!, "genshin"));
             Test("An owned SDK marker with a missing package or file list is safely rebuilt", () =>
             {
                 var resolved = new SdkPackageCache(source, cache, GameCatalog.Get("genshin")).Resolve(new() { Sdk = sdk }, _ => { }, default).GetAwaiter().GetResult();
-                Assert(resolved.Sdk!.Files.Count == 2 && Hashes.Digest(Path.Combine(cache, "packages", sdk.Md5 + ".zip")) == sdk.Md5);
+                Assert(resolved.Sdk!.Files.Count == 2 && Hashes.Digest(Path.Combine(cache, "sdk", sdk.Md5 + ".zip")) == sdk.Md5);
             });
         }
         var cacheSettings = SettingsAt("CacheCleanup");
-        string packages = Path.Combine(cacheSettings.CacheDir, "packages");
+        string packages = Path.Combine(cacheSettings.CacheDir, "sdk");
         string oldHash = Hashes.Digest(Encoding.UTF8.GetBytes("old SDK")), foreignHash = Hashes.Digest(Encoding.UTF8.GetBytes("foreign SDK"));
         void Package(string hash, string game)
         {
@@ -239,7 +239,7 @@ internal static class MaintenanceTests
         }
         public Manifest Manifest(string region) => manifests[region];
         public Entry Asset(string region) => manifests[region].Entries[1];
-        public void Install(Settings settings, string region)
+        public void Install(Workspace settings, string region)
         {
             string root = settings.ClientDirectory(region);
             foreach (var entry in manifests[region].Entries)

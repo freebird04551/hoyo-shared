@@ -6,12 +6,12 @@ namespace HoYoShared.Core;
 
 // Undo data is durable before any live byte changes. Directory transactions decide
 // whether recovery restores old bytes or retires the undo after a successful switch.
-internal sealed class SharedPatches(Settings settings) : IDisposable
+internal sealed class SharedPatches(Workspace settings) : IDisposable
 {
     const string Marker = ".hoyo-patches.json";
     readonly Dictionary<string, Hashes.VerifiedFile> verifiedFiles = new(StringComparer.Ordinal);
-    readonly WorkspaceLayout layout = new(settings);
-    string Root => Paths.Safe(settings.DataDir, "patches");
+    readonly WorkspaceLayout layout = settings.Layout;
+    string Root => settings.Layout.Patches;
     string Journal => Paths.Safe(Root, "journal.json");
     string Records => Paths.Safe(Root, "journal.records");
     sealed record Record(string Previous, string Latest, long Size, string Identity, PatchReference[] References, PatchRange[] Ranges, string UndoDigest);

@@ -23,12 +23,12 @@ public sealed partial class MainWindow : Window
     bool busy, closeRequested, automaticSoftwareCheckStarted;
     bool heightFitQueued;
     readonly string? explicitRoot;
-    Settings? config;
+    Workspace? config;
     CancellationTokenSource? cancellation;
     CancellationTokenSource? softwareCancellation;
-    internal Func<Settings, ManagerAction, Action<string>, CancellationToken, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
+    internal Func<Workspace, ManagerAction, Action<string>, CancellationToken, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
     internal Func<string?, string, CancellationToken, DiscoveryResult> DirectoryFinder { get; init; } = (root, game, token) => Discovery.Find(root, game, token);
-    internal Func<string, string, ClientPath[], CancellationToken, Settings> SettingsSaver { get; init; } = (gameId, root, clients, token) => Discovery.Use(gameId, root, clients, token);
+    internal Func<string, string, ClientPath[], CancellationToken, Workspace> SettingsSaver { get; init; } = (gameId, root, clients, token) => Discovery.Use(gameId, root, clients, token);
     internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
     internal Action<Window, string> ShowError { get; init; } = (window, message) =>
         MessageBox.Show(window, message, "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -36,7 +36,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string? root = null, string? gameId = null)
     {
         explicitRoot = root;
-        string? configuredGame = root != null ? Json.Read<Settings>(WorkspaceLayout.SettingsFile(root))?.GameId : null;
+        string? configuredGame = root != null ? File.Exists(WorkspaceLayout.SettingsFile(root)) ? Workspace.Load(root).GameId : null : null;
         if (gameId != null && configuredGame != null && gameId != configuredGame)
             throw new IOException("资源目录与所选游戏不匹配。");
         game = GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id);

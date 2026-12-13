@@ -7,7 +7,7 @@ internal sealed class ChunkCache(string directory)
     // Bound retained buffers across caches; oversized requests are not retained.
     static readonly ArrayPool<byte> readBuffers = ArrayPool<byte>.Create(8 * 1024 * 1024, 2);
     internal ArrayPool<byte> Buffers { get; init; } = readBuffers;
-    string PathFor(string md5, bool compressed) => Paths.Safe(directory, "chunks/" + md5 + (compressed ? ".zchunk" : ".chunk"));
+    string PathFor(string md5, bool compressed) => Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk"));
     public async Task<bool> Stream(Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
     {
         foreach (bool compressed in new[] { true, false })

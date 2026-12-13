@@ -25,7 +25,7 @@ internal static class StagingAndPublicationTests
         }
         static void Write(string path, byte[] bytes) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, bytes); }
         var rebuilt = Entry("rebuilt.bin", Enumerable.Repeat((byte)71, 2 * 1024 * 1024 + 19).ToArray());
-        var reconstruction = Settings.Create(Path.Combine(root, "Reconstruction"), game.Id, [new("cn", Path.Combine(root, "UnusedClient"))]);
+        var reconstruction = Workspace.Create(Path.Combine(root, "Reconstruction"), game.Id, [new("cn", Path.Combine(root, "UnusedClient"))]);
         string destination = Path.Combine(reconstruction.Root, rebuilt.Name);
         int reads = 0;
         using (var hashes = new Hashes(reconstruction.DataDir, progress: (_, _) => reads++))
@@ -60,9 +60,9 @@ internal static class StagingAndPublicationTests
             Test("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));
         }
 
-        var settings = Settings.Create(Path.Combine(root, "Staging"), game.Id,
+        var settings = Workspace.Create(Path.Combine(root, "Staging"), game.Id,
             [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
-        var layout = new WorkspaceLayout(settings);
+        var layout = settings.Layout;
         byte[] program = Enumerable.Repeat((byte)21, 32768).ToArray(), plugin = Enumerable.Repeat((byte)22, 16384).ToArray();
         byte[] asset = [1, 2, 3], patch = [4, 5, 6, 7], coupled = [8, 9, 10];
         byte[] preferences = Encoding.UTF8.GetBytes("personal preferences");
@@ -119,7 +119,7 @@ internal static class StagingAndPublicationTests
             && !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
 
         // A manifest-listed config still needs a copy, because WriteConfig changes it.
-        var configSettings = Settings.Create(Path.Combine(root, "Config"), game.Id, [new("cn", Path.Combine(root, "ConfigClient"))]);
+        var configSettings = Workspace.Create(Path.Combine(root, "Config"), game.Id, [new("cn", Path.Combine(root, "ConfigClient"))]);
         string configPath = Path.Combine(configSettings.ClientDirectory("cn"), "config.ini");
         byte[] oldConfig = Encoding.UTF8.GetBytes("[General]\ngame_version=1.0.0\nchannel=1\n");
         Write(configPath, oldConfig);
@@ -129,7 +129,7 @@ internal static class StagingAndPublicationTests
         { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } })
             Test("Rewriting a manifest-listed staged config cannot alter the original configuration", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
-                && Native.Stat(configPath).Id != Native.Stat(Path.Combine(new WorkspaceLayout(configSettings).Stage("cn"), "config.ini")).Id);
+                && Native.Stat(configPath).Id != Native.Stat(Path.Combine(configSettings.Layout.Stage("cn"), "config.ini")).Id);
         return passed;
     }
 }

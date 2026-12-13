@@ -67,9 +67,9 @@ internal static class SoftwareUpdateTests
             Assert("An in-flight software HTTP request honors cancellation", cancelled);
         }
         string root = Path.Combine(Path.GetTempPath(), "HoYoSharedUpdateTests-" + Guid.NewGuid().ToString("N"));
-        var settings = Settings.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
-        Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
-        string originalConfig = File.ReadAllText(Path.Combine(settings.DataDir, "settings.json"));
+        var settings = Workspace.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
+        Json.Write(settings.Layout.ConfigFile, settings.Config);
+        string originalConfig = File.ReadAllText(settings.Layout.ConfigFile);
         MainWindow? window = null;
         try
         {
@@ -111,7 +111,7 @@ internal static class SoftwareUpdateTests
             check = _ => Task.FromException<Version>(new TaskCanceledException("fixture HTTP timeout")); await window.CheckSoftwareUpdates();
             Assert("Software network timeouts are not reported as user cancellation or success", Status(window) == "软件更新检查失败");
             Assert("Software update successes and failures preserve game task history", Find<TextBox>(window).Single(x => x.IsReadOnly).Text == taskHistory);
-            Assert("Software checks do not write game configuration", File.ReadAllText(Path.Combine(settings.DataDir, "settings.json")) == originalConfig);
+            Assert("Software checks do not write game configuration", File.ReadAllText(settings.Layout.ConfigFile) == originalConfig);
             window.Close();
             calls = 0;
             window = new MainWindow(root)

@@ -11,7 +11,7 @@ internal static class PerformanceTuningTests
         void Test(string name, bool ok)
         { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
         string root = Path.Combine(temporaryRoot, "PerformanceTuning");
-        Settings At(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn");
+        Workspace At(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn");
         byte[] bytes = new byte[2 << 20];
         new Random(507).NextBytes(bytes);
         var chunk = new Chunk { Id = "block", Size = bytes.Length, CompressedSize = bytes.Length, Md5 = Hashes.Digest(bytes) };

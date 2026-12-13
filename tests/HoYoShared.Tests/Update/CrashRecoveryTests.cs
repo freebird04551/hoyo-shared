@@ -9,7 +9,7 @@ internal static class CrashRecoveryTests
         string relative = Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(root));
         if (!relative.Split(Path.DirectorySeparatorChar)[0].StartsWith("HoYoSharedTests-", StringComparison.Ordinal))
             throw new IOException("Crash tests may only use an isolated test directory.");
-        var settings = Settings.Load(root);
+        var settings = Workspace.Load(root);
         if (settings.GameId != gameId) throw new IOException("Unexpected crash-test game.");
         using var engine = new Engine(settings, _ => { }, source: new Source(settings.Game))
         {
@@ -42,7 +42,7 @@ internal static class CrashRecoveryTests
                     : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id])
                     && settings.Clients.All(x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Id]));
                 using (var engine = new Engine(settings, _ => { }, source: new Source(game)) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
-                Test(game.Id + " resumes to a complete shared installation after " + boundary, () => !File.Exists(new WorkspaceLayout(settings).TransactionFile)
+                Test(game.Id + " resumes to a complete shared installation after " + boundary, () => !File.Exists(settings.Layout.TransactionFile)
                     && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0" && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data"
                         && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Info.Id]
                         && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Links == 1)
@@ -61,11 +61,11 @@ internal static class CrashRecoveryTests
                 catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == code) { failed = true; }
             Test("Injected I/O failure " + code + " leaves all original clients intact", () => failed && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"));
             using (var engine = new Engine(settings, _ => { }, source: new Source(settings.Game)) { IdleCheck = () => { } }) engine.Update().GetAwaiter().GetResult();
-            Test("An update resumes after injected I/O failure " + code, () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && !File.Exists(new WorkspaceLayout(settings).TransactionFile));
+            Test("An update resumes after injected I/O failure " + code, () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && !File.Exists(settings.Layout.TransactionFile));
         }
         return passed;
     }
-    static void Interrupt(Settings settings, string boundary)
+    static void Interrupt(Workspace settings, string boundary)
     {
         var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
         foreach (string argument in new[] { typeof(CrashRecoveryTests).Assembly.Location, "--crash-child", settings.Root, settings.GameId, boundary }) start.ArgumentList.Add(argument);
@@ -87,8 +87,8 @@ internal static class CrashRecoveryTests
         _ = output.GetAwaiter().GetResult();
         _ = error.GetAwaiter().GetResult();
     }
-    static string Resource(Settings settings, string client) => Path.Combine(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory, "StreamingAssets", "test.blk");
-    static Settings Prepare(string root, string gameId)
+    static string Resource(Workspace settings, string client) => Path.Combine(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory, "StreamingAssets", "test.blk");
+    static Workspace Prepare(string root, string gameId)
     {
         var settings = TestFixtures.Workspace(root, gameId, "cn", "global");
         foreach (var client in settings.ClientsInOrder)
@@ -99,7 +99,7 @@ internal static class CrashRecoveryTests
             File.WriteAllText(Path.Combine(client.Directory, "unchanged.dll"), "unchanged binary fixture");
             File.WriteAllText(Path.Combine(client.Directory, "keep.txt"), "personal data");
         }
-        Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings);
+        Json.Write(settings.Layout.ConfigFile, settings.Config);
         return settings;
     }
     sealed class Source(GameDefinition game) : Official(game)

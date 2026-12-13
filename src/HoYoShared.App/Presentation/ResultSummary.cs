@@ -11,7 +11,7 @@ internal static class ResultSummary
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 
-    public static IEnumerable<string> Format(Settings settings, OperationResult result)
+    public static IEnumerable<string> Format(Workspace settings, OperationResult result)
     {
         switch (result)
         {

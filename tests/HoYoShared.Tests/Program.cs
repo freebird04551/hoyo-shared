@@ -132,7 +132,7 @@ try
     foreach (var p in new[] { settings.ClientDirectory("global"), settings.ClientDirectory("cn"), settings.DataDir, settings.CacheDir, settings.SharedDir, settings.BackupDir })
         Directory.CreateDirectory(p);
     Test("Same NTFS volume configuration", settings.Validate);
-    Test("Reject overlapping configuration", () => Throws(() => (settings with { Clients = [new("cn", settings.ClientDirectory("global")), new("global", settings.ClientDirectory("global"))] }).Validate()));
+    Test("Reject overlapping configuration", () => Throws(() => new Workspace(settings.Root, settings.Config with { Clients = [new("cn", settings.ClientDirectory("global")), new("global", settings.ClientDirectory("global"))] }).Validate()));
     string source = Path.Combine(root, "source.dat"), linked = Path.Combine(root, "linked.dat");
     File.WriteAllBytes(source, bytes);
     Test("Native hardlink identity", () => { Native.Link(source, linked); Assert(Native.Stat(source).Id == Native.Stat(linked).Id && Native.Stat(source).Links == 2); });
@@ -174,7 +174,7 @@ try
         string id = Guid.NewGuid().ToString("N");
         var items = new List<SwitchItem>();
         foreach (var r in new[] { "global", "cn" })
-            items.Add(new(r, settings.ClientDirectory(r), new WorkspaceLayout(settings).Stage(r), new WorkspaceLayout(settings).Backup(id, r), true));
+            items.Add(new(r, settings.ClientDirectory(r), settings.Layout.Stage(r), settings.Layout.Backup(id, r), true));
         var tx = new Transaction(id, "switching", items);
         foreach (var item in items)
         {
@@ -263,7 +263,7 @@ try
         Test("Corrupt download aborts update", () => Throws(() => updater.Update().GetAwaiter().GetResult()));
         Test("Failed update retains both old versions and runtime", () => Assert(Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0" && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt"))));
     }
-    string obsolete = Path.Combine(new WorkspaceLayout(setup).Stage("global"), "obsolete.tmp");
+    string obsolete = Path.Combine(setup.Layout.Stage("global"), "obsolete.tmp");
     File.WriteAllText(obsolete, "obsolete content from an interrupted attempt");
     byte[] retryBytes = Encoding.UTF8.GetBytes("new invalid delivery");
     using (var retry = new Engine(setup, _ => { }, source: new FixtureOfficial(broken, brokenGlobal, new() { { Hashes.Digest(retryBytes), retryBytes } })) { IdleCheck = () => { } })
@@ -301,7 +301,7 @@ try
     var biliFiles = cnFiles with { Sdk = sdkInfo };
     var tripleData = new Dictionary<string, byte[]> { { md5, bytes }, { Hashes.Digest(executable), executable }, { sdkInfo.Md5 + ".zip", sdkBytes } };
     Test("Optional Bili directory validates on the shared volume", triple.Validate);
-    Test("Bili directory cannot overlap another client", () => Throws(() => (triple with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));
+    Test("Bili directory cannot overlap another client", () => Throws(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));
     Test("Partial Bili install is identified by its own channel", () => Assert(Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("bili"), true) && !Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("cn"))));
     string sdkPath = Path.Combine(triple.ClientDirectory("bili"), "YuanShen_Data", "Plugins", "PCGameSDK.dll");
     using (var updateThree = new Engine(triple, _ => { }, source: new FixtureOfficial(cnFiles, glFiles, tripleData, biliFiles)) { IdleCheck = () => { } })
@@ -331,7 +331,7 @@ try
         Test("Repairing Bili does not rebuild the ready official client", () => Assert(Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id == officialExecutableId));
 
         string tripleId = Guid.NewGuid().ToString("N");
-        var tripleItems = triple.ClientsInOrder.Select(x => new SwitchItem(x.Info.Id, x.Directory, new WorkspaceLayout(triple).Stage(x.Info.Id), new WorkspaceLayout(triple).Backup(tripleId, x.Info.Id), true)).ToList();
+        var tripleItems = triple.ClientsInOrder.Select(x => new SwitchItem(x.Info.Id, x.Directory, triple.Layout.Stage(x.Info.Id), triple.Layout.Backup(tripleId, x.Info.Id), true)).ToList();
         foreach (var item in tripleItems)
         { Directory.CreateDirectory(item.Stage); Json.Write(Path.Combine(item.Stage, ".hoyo-shared-stage.json"), new StageMarker("HoYoShared", tripleId, item.Region, "genshin")); }
         Directory.Move(tripleItems[0].Root, tripleItems[0].Backup);

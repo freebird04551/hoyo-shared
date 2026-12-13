@@ -7,7 +7,7 @@ public sealed record SdkCacheMarker(string Tool, ChannelSdk Package, string Game
 
 public sealed class SdkPackageCache(Official official, string cacheDirectory, GameDefinition game)
 {
-    string Root => Paths.Safe(cacheDirectory, "packages");
+    string Root => Paths.Safe(cacheDirectory, WorkspaceLayout.SdkFolder);
     public string FilePath(ChannelSdk sdk, Entry file) => Paths.Safe(Paths.Safe(Root, sdk.Md5), file.Name);
 
     public async Task<Manifest> Resolve(Manifest manifest, Action<string> report, CancellationToken token)

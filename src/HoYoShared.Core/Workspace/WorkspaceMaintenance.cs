@@ -4,7 +4,7 @@ namespace HoYoShared.Core;
 
 internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePreparation resources, SharedPool pool)
 {
-    Settings c => context.Settings;
+    Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
@@ -42,7 +42,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     public CheckResult Check(bool full = false)
     {
         using var guard = WorkspaceLease.Acquire(c);
-        Settings.EnsureCurrent(c);
+        c.EnsureCurrent();
         var verification = new VerificationProgress(context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         List<ClientCheck> results = [];
@@ -68,7 +68,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     public UsageResult Usage()
     {
         using var guard = WorkspaceLease.Acquire(c);
-        Settings.EnsureCurrent(c);
+        c.EnsureCurrent();
         var seen = new HashSet<string>();
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;
@@ -95,7 +95,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     public long ClearCache()
     {
         using var guard = WorkspaceLease.Acquire(c);
-        Settings.EnsureCurrent(c);
+        c.EnsureCurrent();
         Library.ValidateOwnership(c);
         if (File.Exists(layout.TransactionFile))
             throw new IOException("有未完成的更新，请先继续更新。");

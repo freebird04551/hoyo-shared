@@ -5,11 +5,11 @@ using System.Text.Json;
 
 namespace HoYoShared.Core;
 
-internal sealed class RebuildStore(Settings settings, BlockReuse reuse)
+internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
 {
     const string Marker = ".hoyo-rebuild-store.json";
     readonly object gate = new();
-    string Root => Paths.Safe(settings.CacheDir, "rebuild");
+    string Root => settings.Layout.Rebuild;
     bool ValidateRoot(bool create)
     {
         lock (gate)

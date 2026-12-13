@@ -14,7 +14,7 @@ internal static class RebuildCheckpointTests
         Chunks = blocks.Select((x, i) => new Chunk { Id = "b" + i, Md5 = Hashes.Digest(x), Size = x.Length, Offset = (long)i * x.Length, CompressedSize = x.Length }).ToList(),
         Download = new() { UrlPrefix = "https://fixture.mihoyo.com" }
     };
-    static Settings At(string root) => TestFixtures.Workspace(root, "genshin", "cn");
+    static Workspace At(string root) => TestFixtures.Workspace(root, "genshin", "cn");
     public static int Child(string root, bool removeRecord)
     {
         string relative = Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(root));

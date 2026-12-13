@@ -4,7 +4,7 @@ internal readonly record struct SharedSummary(int Files, long Bytes, long SavedB
 
 internal sealed class SharedPool(WorkspaceContext context)
 {
-    Settings c => context.Settings;
+    Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     public void Ensure()

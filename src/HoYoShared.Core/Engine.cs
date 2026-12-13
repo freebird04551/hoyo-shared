@@ -9,7 +9,7 @@ public sealed class Engine : IDisposable
     readonly SharedPool pool;
     readonly ClientPreparation clients;
     readonly WorkspaceMaintenance maintenance;
-    public Engine(Settings settings, Action<string> report, CancellationToken token = default, Official? source = null)
+    public Engine(Workspace settings, Action<string> report, CancellationToken token = default, Official? source = null)
     {
         context = new(settings, report, token, source);
         Resources = new(context);
@@ -30,7 +30,7 @@ public sealed class Engine : IDisposable
     public ClearCacheResult ClearCache() => new(maintenance.ClearCache());
     public void Dispose() { transactions.Dispose(); Resources.Dispose(); context.Official.Dispose(); }
 
-    Settings c => context.Settings;
+    Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     Official official => context.Official;
@@ -155,7 +155,7 @@ public sealed class Engine : IDisposable
         foreach (var client in c.ClientsInOrder.Select(x => x.Info).Append(c.Game.Client("cn")).DistinctBy(x => x.Id).OrderBy(x => x.Id == "cn" ? 0 : 1))
         {
             context.Log("获取正式资源清单：" + client.Name);
-            var manifest = await official.Metadata(client.Id, c.Languages, cache, ct);
+            var manifest = await official.Metadata(client.Id, c.Config.Languages.ToArray(), cache, ct);
             if (c.Clients.FirstOrDefault(x => x.Id == client.Id) is { } installed)
                 manifest = ResourceSelection.Apply(c.Game, client, installed.Directory, manifest);
             if (client.NeedsChannelSdk && manifest.Sdk == null)

@@ -6,7 +6,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
     readonly ChunkRequests<StreamedBlock> streamed = new(block => block.Dispose());
     Dictionary<(string, int), LocalReadPlan> taskWindows = [];
     readonly LocalChunkReader localChunks = new();
-    readonly ChunkCache chunkCache = new(context.Settings.CacheDir);
+    readonly ChunkCache chunkCache = new(context.Workspace.CacheDir);
     readonly BlockReuse reuse = new();
     readonly object cacheGate = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<(string, long), Lazy<Task<string>>> fileJobs = new();
@@ -24,7 +24,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
     { reuse.Plan(targets); RefreshReads(targets, index); }
     public void RefreshReads(Entry[] targets, Dictionary<(string, int), List<LocalChunk>> index)
         => taskWindows = TaskReadPlan.Create(targets, index, io.Policy.WindowBytes);
-    Settings c => context.Settings;
+    Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn, IReadOnlySet<(string, int)>? wanted = null)
@@ -120,7 +120,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
                 else
                 {
                     bool found = false;
-                    foreach (var candidate in reuse.Locations(chunk).Select(value => (Location: value, Partial: Paths.Inside(value.Path, Path.Combine(c.CacheDir, "rebuild")) && value.Path.EndsWith(".data", StringComparison.OrdinalIgnoreCase))).Concat((index.GetValueOrDefault((chunk.Md5, chunk.Size)) ?? []).Select(value => (Location: value, Partial: false))))
+                    foreach (var candidate in reuse.Locations(chunk).Select(value => (Location: value, Partial: Paths.Inside(value.Path, c.Layout.Rebuild) && value.Path.EndsWith(".data", StringComparison.OrdinalIgnoreCase))).Concat((index.GetValueOrDefault((chunk.Md5, chunk.Size)) ?? []).Select(value => (Location: value, Partial: false))))
                     {
                         try
                         {

@@ -27,7 +27,7 @@ internal static class CommandLine
             }
             if (root is null)
                 throw new IOException("请先在界面中保存配置，或传入 --root 资源目录。");
-            var settings = Settings.Load(root);
+            var settings = Workspace.Load(root);
             if (options.Game != null && settings.GameId != options.Game)
                 throw new IOException("资源目录与所选游戏不匹配。");
             var operation = ManagerActions.ExecuteAsync(settings, options.Action!.Value, Console.Error.WriteLine)

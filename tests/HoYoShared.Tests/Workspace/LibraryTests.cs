@@ -58,7 +58,7 @@ internal static class LibraryTests
         Test("Deleting the final workspace leaves an empty index with the default game", () => loaded.Workspaces.Count == 0 && loaded.SelectedGame == GameCatalog.All[0].Id && Json.Read<GameLibrary>(file)!.Workspaces.Count == 0);
 
         Json.Write(file, original with { Workspaces = [deleted] });
-        var settings = Settings.Create(existing, "starrail", [new("cn", Path.Combine(root, "Client"))]);
+        var settings = Workspace.Create(existing, "starrail", [new("cn", Path.Combine(root, "Client"))]);
         Library.Save(settings, file);
         loaded = Json.Read<GameLibrary>(file)!;
         Test("Saving directories also prunes deleted records without recursively taking the lock", () => loaded.Workspaces.SequenceEqual([live]) && loaded.SelectedGame == "starrail");

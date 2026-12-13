@@ -83,11 +83,11 @@ internal static class ProcessingTests
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { IdleCheck = () => { } })
-            Test("Completion state is not published before cancellable pool maintenance has finished", () => Cancelled(() => engine.Update().GetAwaiter().GetResult()) && !File.Exists(new WorkspaceLayout(settings).StateFile));
+            Test("Completion state is not published before cancellable pool maintenance has finished", () => Cancelled(() => engine.Update().GetAwaiter().GetResult()) && !File.Exists(settings.Layout.StateFile));
         using (var engine = new Engine(settings, messages.Add, source: fixture) { IdleCheck = () => { } })
         {
             engine.Update().GetAwaiter().GetResult();
-            Test("An update cancelled after commit can resume through sharing and cleanup", () => File.Exists(new WorkspaceLayout(settings).StateFile) && !File.Exists(new WorkspaceLayout(settings).TransactionFile)
+            Test("An update cancelled after commit can resume through sharing and cleanup", () => File.Exists(settings.Layout.StateFile) && !File.Exists(settings.Layout.TransactionFile)
                 && messages.Any(x => x.StartsWith("共享资源检查完成")) && messages.Any(x => x.StartsWith("保存已安装资源清单")));
             messages.Clear(); engine.Usage();
             Test("Disk usage scans have explicit start and completion feedback", () => messages[0].StartsWith("正在统计游戏") && messages[^1].StartsWith("占用统计完成"));
@@ -130,7 +130,7 @@ internal static class ProcessingTests
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
-    sealed class Source(Settings settings, byte[] data, Func<ClientInfo, Manifest> manifest) : Official(settings.Game)
+    sealed class Source(Workspace settings, byte[] data, Func<ClientInfo, Manifest> manifest) : Official(settings.Game)
     {
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifest(settings.Game.Client(region)));
         public override Task<byte[]> Get(string url, int limit, CancellationToken token) { token.ThrowIfCancellationRequested(); return Task.FromResult(data); }

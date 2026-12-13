@@ -35,18 +35,18 @@ public static class Discovery
         if (explicitRoot != null) explicitRoot = Paths.UserDirectory(explicitRoot);
         List<ClientPath> candidates = [];
         List<string> notes = [];
-        List<Settings> profiles = [];
+        List<Workspace> profiles = [];
         GameLibrary library;
         try { library = Library.Load(); }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         { library = new(); notes.Add("暂时无法读取保存的目录，将重新查找游戏。"); }
-        string? configuredGame = explicitRoot == null ? null : Json.Read<Settings>(WorkspaceLayout.SettingsFile(explicitRoot))?.GameId;
+        string? configuredGame = explicitRoot == null ? null : File.Exists(WorkspaceLayout.SettingsFile(explicitRoot)) ? Workspace.Load(explicitRoot).GameId : null;
         var game = GameCatalog.Get(gameId ?? configuredGame ?? library.SelectedGame);
         var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // An explicitly opened workspace must not be replaced with a fresh
         // discovery suggestion when its saved configuration is unreadable.
         if (explicitRoot != null && configuredGame == game.Id)
-            _ = Settings.Load(explicitRoot);
+            _ = Workspace.Load(explicitRoot);
         void Root(string? path)
         {
             token.ThrowIfCancellationRequested();
@@ -54,7 +54,7 @@ public static class Discovery
                 return;
             try
             {
-                var settings = Settings.Load(path);
+                var settings = Workspace.Load(path);
                 if (settings.GameId == game.Id && !profiles.Any(x => Paths.Equal(x.Root, settings.Root)))
                     profiles.Add(settings);
             }
@@ -187,7 +187,7 @@ public static class Discovery
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");
         return new(game.Id, work, config != null, paths, notes.Distinct().ToList());
     }
-    public static Settings Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
+    public static Workspace Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var game = GameCatalog.Get(gameId);
@@ -199,21 +199,21 @@ public static class Discovery
             string path = Paths.UserDirectory(x.Directory);
             return x with { Directory = path };
         }).ToList();
-        Settings settings;
+        Workspace settings;
         string file = WorkspaceLayout.SettingsFile(work);
-        var original = File.Exists(file) ? Settings.Load(work) : null;
+        var original = File.Exists(file) ? Workspace.Load(work) : null;
         if (original != null)
         {
             if (original.GameId != game.Id)
                 throw new IOException("此资源目录属于另一款游戏。");
             bool changed = !original.Clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id)
                 .SequenceEqual(clients.Select(x => (x.Id, x.Directory)).OrderBy(x => x.Id));
-            if (changed && File.Exists(new WorkspaceLayout(original).TransactionFile))
+            if (changed && File.Exists(original.Layout.TransactionFile))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
             foreach (var old in original.Clients)
                 if (clients.FirstOrDefault(x => x.Id == old.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
                     throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的资源目录。");
-            settings = original with { Clients = clients };
+            settings = new Workspace(work, original.Config with { Clients = clients });
         }
         else
         {
@@ -221,7 +221,7 @@ public static class Discovery
                 throw new IOException("请至少选择一个客户端。");
             if (!clients.Any(x => IsChannel(x.Directory, game.Client(x.Id))))
                 throw new IOException("至少需要一份已完整安装的游戏。");
-            settings = Settings.Create(work, game.Id, clients);
+            settings = Workspace.Create(work, game.Id, clients);
         }
         settings.Validate();
         token.ThrowIfCancellationRequested();
@@ -239,7 +239,7 @@ public static class Discovery
         using var guard = WorkspaceLease.Acquire(settings);
         if (original == null ? File.Exists(file) : !File.Exists(file))
             throw new IOException("目录配置已变化，请重新识别后重试。");
-        if (original != null) Settings.EnsureCurrent(original);
+        if (original != null) original.EnsureCurrent();
         Library.Save(settings);
         return settings;
     }

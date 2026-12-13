@@ -4,10 +4,10 @@ namespace HoYoShared.Core;
 
 // Shared operation inputs and write guard. Content caches and transaction state
 // belong to their services, not to this context.
-internal sealed class WorkspaceContext(Settings settings, Action<string> report, CancellationToken token, Official? source)
+internal sealed class WorkspaceContext(Workspace settings, Action<string> report, CancellationToken token, Official? source)
 {
-    public Settings Settings { get; } = settings;
-    public WorkspaceLayout Layout { get; } = new(settings);
+    public Workspace Workspace { get; } = settings;
+    public WorkspaceLayout Layout => Workspace.Layout;
     public Official Official { get; } = source ?? new StreamingOfficial(settings.Game);
     public CancellationToken Token { get; } = token;
     public StageProgress Progress { get; } = new(report);

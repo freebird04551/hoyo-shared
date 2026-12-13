@@ -4,7 +4,7 @@ internal static class Preflight
 {
     internal const long Reserve = 2L * 1024 * 1024 * 1024;
 
-    public static void Check(Settings settings, CancellationToken token, Action<string> report)
+    public static void Check(Workspace settings, CancellationToken token, Action<string> report)
     {
         token.ThrowIfCancellationRequested();
         if (new DriveInfo(Native.VolumeRoot(settings.CacheDir)).AvailableFreeSpace < Reserve)

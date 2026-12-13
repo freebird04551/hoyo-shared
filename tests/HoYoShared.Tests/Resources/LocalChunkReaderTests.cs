@@ -68,7 +68,7 @@ internal static class LocalChunkReaderTests
         var old = Entry("old.blk", 0, 1);
         string original = Paths.Safe(settings.ClientDirectory("cn"), old.Name);
         Directory.CreateDirectory(Path.GetDirectoryName(original)!); File.WriteAllBytes(original, parts[0].Concat(parts[1]).ToArray());
-        var layout = new WorkspaceLayout(settings);
+        var layout = settings.Layout;
         Json.Write(layout.Manifest("cn"), new Manifest { Version = "0.0.0", Entries = [old] });
         var latest = new Manifest { Version = "1.0.0", Entries = [Entry("new-a.blk", 1, 0), Entry("new-b.blk", 0, 0)] };
         using var source = new LocalOnly(game, latest);

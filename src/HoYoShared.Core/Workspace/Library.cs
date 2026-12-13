@@ -88,30 +88,30 @@ public static class Library
         return new FileStream(Path.ChangeExtension(file, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    public static void ValidateOwnership(Settings settings) => ValidateOwnership(settings, Load().Workspaces);
-    internal static void ValidateOwnership(Settings settings, IEnumerable<WorkspaceReference> workspaces)
+    public static void ValidateOwnership(Workspace settings) => ValidateOwnership(settings, Load().Workspaces);
+    internal static void ValidateOwnership(Workspace settings, IEnumerable<WorkspaceReference> workspaces)
     {
         var requested = settings.Clients.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]).ToArray();
         foreach (var entry in workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)))
         {
             if (!File.Exists(WorkspaceLayout.SettingsFile(entry.Root)))
                 continue;
-            var other = Settings.Load(entry.Root);
+            var other = Workspace.Load(entry.Root);
             var owned = other.Clients.Select(x => x.Directory).Concat([other.SharedDir, other.DataDir, other.CacheDir, other.BackupDir]).ToArray();
             if (requested.Any(path => owned.Any(existing => Paths.Inside(path, existing) || Paths.Inside(existing, path))))
                 throw new IOException("目录已经由另一游戏工作区管理，请选择独立目录。");
         }
     }
 
-    public static void Save(Settings settings) => Save(settings, FilePath);
-    internal static void Save(Settings settings, string file)
+    public static void Save(Workspace settings) => Save(settings, FilePath);
+    internal static void Save(Workspace settings, string file)
     {
         using var guard = Lock(file);
         var library = RemoveMissing(Read(file));
         ValidateOwnership(settings, library.Workspaces);
         var entries = library.Workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)).Append(new WorkspaceReference(settings.GameId, settings.Root)).ToList();
         Json.Write(file, library with { SelectedGame = settings.GameId, Workspaces = entries }, durable: true);
-        try { Json.Write(WorkspaceLayout.SettingsFile(settings.Root), settings, durable: true); }
+        try { Json.Write(settings.Layout.ConfigFile, settings.Config, durable: true); }
         catch (Exception saveError)
         {
             // Index first: a crash can leave a missing configuration, never an

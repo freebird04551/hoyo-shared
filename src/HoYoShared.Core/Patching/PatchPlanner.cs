@@ -10,10 +10,10 @@ internal sealed record PatchPlan(Entry Previous, Entry Latest, PatchReference[] 
 
 internal static class PatchPlanner
 {
-    public static IReadOnlyList<PatchPlan> Create(Settings settings,
+    public static IReadOnlyList<PatchPlan> Create(Workspace settings,
         IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Transaction transaction, CancellationToken token)
     {
-        var layout = new WorkspaceLayout(settings);
+        var layout = settings.Layout;
         var previous = settings.Clients.ToDictionary(client => client.Id, client =>
             Json.ReadCache<Manifest>(layout.Manifest(client.Id))?.Files.ToDictionary(entry => settings.Game.Normalize(entry.Name), StringComparer.OrdinalIgnoreCase));
         var plans = new List<PatchPlan>();

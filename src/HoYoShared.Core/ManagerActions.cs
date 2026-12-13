@@ -4,7 +4,7 @@ public enum ManagerAction { Check, Verify, Update, Usage, ClearCache }
 
 public static class ManagerActions
 {
-    public static async Task<OperationResult> ExecuteAsync(Settings settings, ManagerAction action, Action<string> report,
+    public static async Task<OperationResult> ExecuteAsync(Workspace settings, ManagerAction action, Action<string> report,
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
