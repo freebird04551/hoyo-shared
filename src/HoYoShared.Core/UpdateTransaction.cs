@@ -1,13 +1,13 @@
 namespace HoYoShared.Core;
 
-internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches patches) : IDisposable
+internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches patches)
 {
     Settings c => context.Settings;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
     void BeforeWrite(bool force = false) => context.BeforeWrite(force);
-    public void Validate(Transaction t)
+    void Validate(Transaction t)
     {
         if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.Clients.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.Clients.Any(client => client.Id == x.Region)))
             throw new IOException("更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。");
@@ -69,7 +69,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches 
             throw new IOException("无法识别上次更新的进度。请保留现有文件并提供错误日志。");
         patches.Finish(t.Id, false, () => context.IdleCheck(), context.TransactionBoundary);
     }
-    public void Cleanup(Transaction t)
+    void Cleanup(Transaction t)
     {
         BeforeWrite(true);
         Validate(t);
@@ -141,5 +141,4 @@ internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches 
         patches.Finish(transaction.Id, true, () => BeforeWrite(true), context.TransactionBoundary);
         Cleanup(transaction);
     }
-    public void Dispose() => patches.Dispose();
 }

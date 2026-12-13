@@ -5,16 +5,18 @@ namespace HoYoShared.Core;
 internal sealed class UpdatePlan(IReadOnlyDictionary<string, Manifest> metadata, Transaction transaction,
     PreparationSources sources, IReadOnlyList<SharedPatches.Plan> patches)
 {
-    enum Preparation { Unresolved, Reuse, Rebuild }
-    readonly Dictionary<(string Client, Entry Entry), Preparation> decisions = [];
+    readonly HashSet<(string Client, Entry Entry)> reusable = [];
     public IReadOnlyDictionary<string, Manifest> Metadata { get; } = metadata;
     public Transaction Transaction { get; } = transaction;
     public PreparationSources Sources { get; } = sources;
     public IReadOnlyList<SharedPatches.Plan> Patches { get; } = patches;
     public void Assess(SwitchItem item, Entry entry, string? source)
-        => decisions[(item.Region, entry)] = source == null ? Preparation.Rebuild : Preparation.Reuse;
+    {
+        if (source == null) reusable.Remove((item.Region, entry));
+        else reusable.Add((item.Region, entry));
+    }
     public Entry[] RebuildTargets() => Transaction.Items.SelectMany(item => Metadata[item.Region].Files
-        .Where(entry => decisions.GetValueOrDefault((item.Region, entry)) != Preparation.Reuse)).ToArray();
+        .Where(entry => !reusable.Contains((item.Region, entry)))).ToArray();
     public static HashSet<string> PatchPaths(Settings settings, IEnumerable<SharedPatches.Plan> patches)
         => patches.SelectMany(plan => plan.References.Select(reference => Paths.Safe(settings.ClientDirectory(reference.Client), reference.Name)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);

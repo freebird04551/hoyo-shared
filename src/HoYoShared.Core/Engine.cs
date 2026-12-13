@@ -5,6 +5,7 @@ public sealed class Engine : IDisposable
 {
     readonly WorkspaceContext context;
     readonly ResourcePreparation resources;
+    readonly SharedPatches patches;
     readonly UpdateTransaction transactions;
     readonly UpdateOperation updates;
     readonly WorkspaceMaintenance maintenance;
@@ -13,7 +14,7 @@ public sealed class Engine : IDisposable
         context = new(settings, report, token, source);
         resources = new(context);
         var pool = new SharedPool(context);
-        var patches = new SharedPatches(settings);
+        patches = new(settings);
         transactions = new(context, patches);
         var clients = new ClientPreparation(context, resources, pool, transactions);
         maintenance = new(context, resources, pool, transactions);
@@ -38,5 +39,5 @@ public sealed class Engine : IDisposable
     public object Check(bool full = false) => maintenance.Check(full);
     public object Usage() => maintenance.Usage();
     public long ClearCache() => maintenance.ClearCache();
-    public void Dispose() { transactions.Dispose(); resources.Dispose(); context.Official.Dispose(); }
+    public void Dispose() { patches.Dispose(); resources.Dispose(); context.Official.Dispose(); }
 }
