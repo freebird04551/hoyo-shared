@@ -45,6 +45,23 @@ public static class Program
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    static double ChromeOpacity(Control control)
+    {
+        control.ApplyTemplate();
+        return ((Border)control.Template.FindName("Chrome", control)).Opacity;
+    }
+    static byte[] RenderPixels(FrameworkElement element)
+    {
+        int width = (int)Math.Ceiling(element.ActualWidth), height = (int)Math.Ceiling(element.ActualHeight);
+        var visual = new DrawingVisual();
+        using (var drawing = visual.RenderOpen())
+            drawing.DrawRectangle(new VisualBrush(element), null, new Rect(0, 0, width, height));
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        byte[] pixels = new byte[width * height * 4];
+        bitmap.CopyPixels(pixels, width * 4, 0);
+        return pixels;
+    }
     static void AssertActionRow(Window window)
     {
         window.UpdateLayout();
@@ -219,6 +236,7 @@ public static class Program
             Click(Button(window, "检查并更新三服"));
             await Until(() => Footer(window).Text.Contains("核对官服"));
             Assert("Maintenance remains busy while work is pending", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新三服").IsEnabled);
+            Assert("Game maintenance retains its disabled control appearance", ChromeOpacity(Button(window, "保存目录")) == 0.38 && ChromeOpacity(bili) == 0.45);
             Assert("Running tasks block other game pages without disabling cancellation", Descendants<TabControl>(window).Single().Items.OfType<TabItem>().Where(x => !x.IsSelected).All(x => !x.IsEnabled) && Button(window, "取消任务").IsEnabled);
             gate.SetResult();
             await Until(() => !Button(window, "取消任务").IsEnabled);
@@ -263,20 +281,49 @@ public static class Program
             Assert("Oversized progress messages have bounded layout cost", oversized.Drain(true)!.Length <= ProgressBuffer.MaxLineLength + 1);
             var picker = Descendants<TabControl>(window).Single();
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
+            Locations(window).IsExpanded = true;
+            taskLog.Focus();
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             var pageParent = VisualTreeHelper.GetParent(contentScroll);
             int hiddenTransitions = 0, resizeTransitions = 0;
             contentScroll.IsVisibleChanged += (_, e) => { if (Equals(e.NewValue, false)) hiddenTransitions++; };
             SizeChangedEventHandler countResize = (_, _) => resizeTransitions++;
             window.SizeChanged += countResize;
             delayGameDiscovery = true;
+            var saveButton = Button(window, "保存目录");
+            var updateButton = Button(window, "检查并更新三服");
+            var otherTab = picker.Items.OfType<TabItem>().Single(tab => ((GameDefinition)tab.Tag).Id == "zzz");
+            var appearance = new Control[] { saveButton, updateButton, bili, otherTab }.ToDictionary(control => control, ChromeOpacity);
+            var normalPixels = new Control[] { saveButton, bili, otherTab }.ToDictionary(control => control, control => RenderPixels(control));
+            string savedSettings = File.ReadAllText(Path.Combine(settings.DataDir, "settings.json"));
+            string? previousRequest = requested;
             picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            bool brightnessStable = appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value);
+            for (int frame = 0; frame < 3; frame++)
+            {
+                await Task.Delay(20);
+                brightnessStable &= appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value);
+            }
+            Assert("Tab loading keeps buttons, fields and other tabs at their normal opacity", brightnessStable);
+            Assert("Rendered buttons, fields and tabs do not darken while loading", normalPixels.All(pair => RenderPixels(pair.Key).SequenceEqual(pair.Value)));
+            if (Environment.GetEnvironmentVariable("HOYO_SHARED_LOADING_PREVIEW") is { Length: > 0 } loadingPreview)
+                SavePreview(window, loadingPreview);
+            Assert("Tab loading still disables maintenance, directory edits and repeat switching", !saveButton.IsEnabled && !updateButton.IsEnabled && !bili.IsEnabled
+                && picker.Items.OfType<TabItem>().Where(tab => !tab.IsSelected).All(tab => !tab.IsEnabled) && Button(window, "取消任务").IsEnabled);
+            Click(saveButton);
+            await window.Operate("usage");
+            Assert("Reentrant save and maintenance requests cannot run during a tab load", requested == previousRequest && File.ReadAllText(Path.Combine(settings.DataDir, "settings.json")) == savedSettings);
             Assert("Pending game discovery retains the previous fields and task records", window.IsAncestorOf(bili) && bili.Text == settings.ClientDirectory("bili") && taskLog.Text.Contains("实际占用：1.00 GiB"));
             Assert("Changing selection keeps the page mounted and visible", contentScroll.IsVisible && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
             Click(Button(window, "取消任务"));
             await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled) && ((GameDefinition)((TabItem)picker.SelectedItem).Tag).Id == "genshin");
             Assert("Cancelling game discovery restores selection and preserves the current page", window.IsAncestorOf(bili)
                 && taskLog.Text.Contains("实际占用：1.00 GiB") && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Assert("Cancelled tab loads restore enabled controls and the idle cancel appearance", appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value)
+                && saveButton.IsEnabled && bili.IsEnabled && ChromeOpacity(Button(window, "取消任务")) == 0.38);
             discoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             discoveryContinue = new(TaskCreationOptions.RunContinuationsAsynchronously);
             picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "honkai3");
@@ -286,6 +333,8 @@ public static class Program
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.SizeChanged -= countResize;
             Assert("Completed game switches keep the same visible content host", ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
+            Assert("Completed tab loads leave new fields and actions at full opacity", ChromeOpacity(saveButton) == 1 && saveButton.IsEnabled
+                && Descendants<TextBox>(Locations(window)).All(field => field.IsEnabled && ChromeOpacity(field) == 1) && ChromeOpacity(Button(window, "取消任务")) == 0.38);
             Assert($"Game switches fit the native window without repeated resizing ({resizeTransitions} changes)", resizeTransitions <= 2);
             Assert("Longer client lists grow the window or scroll within the available screen", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             double longerPageHeight = window.Height;

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.7
+
+- Keep normal button, input and tab opacity throughout game-page loading while retaining disabled controls and guards against conflicting saves, maintenance and repeated switching.
+- Scope the loading appearance to the active tab-discovery task and restore ordinary disabled styling on completion, cancellation or failure; game maintenance keeps its existing busy appearance.
+- Cover rendered control pixels, loading opacity, cancellation, completion and rejected concurrent operations locally.
+
 ## 0.12.6
 
 - Keep selected game titles gold regardless of keyboard focus.

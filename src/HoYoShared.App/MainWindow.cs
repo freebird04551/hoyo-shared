@@ -10,6 +10,12 @@ namespace HoYoShared.App;
 
 public sealed class MainWindow : Window
 {
+    // Presentation only: page loads retain normal opacity while IsEnabled
+    // continues to prevent conflicting input and operations.
+    static readonly DependencyPropertyKey PageLoadingKey = DependencyProperty.RegisterReadOnly(
+        nameof(IsPageLoading), typeof(bool), typeof(MainWindow), new PropertyMetadata(false));
+    public static readonly DependencyProperty IsPageLoadingProperty = PageLoadingKey.DependencyProperty;
+    public bool IsPageLoading => (bool)GetValue(IsPageLoadingProperty);
     internal const int LogLineLimit = 80, LogCharacterLimit = 16000;
     readonly TextBox work = new(), log = new(); readonly TextBlock status = new() { Name = "StatusText" }, versions = new();
     readonly Queue<string> logLines = [];
@@ -293,7 +299,7 @@ public sealed class MainWindow : Window
                 if (config == null) Append("请选择游戏目录并保存。");
                 status.Text = config != null ? "就绪" : "请设置目录";
                 QueueHeightFit();
-            });
+            }, pageSwitch: target.Id != game.Id);
         }
         finally
         {
@@ -407,10 +413,12 @@ public sealed class MainWindow : Window
             if (!closeRequested) softwareUpdate.IsEnabled = !busy;
         }
     }
-    async Task RunTask(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete, string cancelledMessage = "已取消。")
+    async Task RunTask(string initial, Func<Action<string>, CancellationToken, Task> execute, Action complete,
+        string cancelledMessage = "已取消。", bool pageSwitch = false)
     {
         if (busy) return;
         var operation = cancellation = new CancellationTokenSource();
+        SetValue(PageLoadingKey, pageSwitch);
         SetBusy(true);
         status.Text = initial;
         using var progress = new UiProgressSession(Dispatcher, initial, value => status.Text = value,
@@ -429,6 +437,7 @@ public sealed class MainWindow : Window
             cancellation = null;
             operation.Dispose();
             SetBusy(false);
+            SetValue(PageLoadingKey, false);
             if (heightFitQueued) FitHeightToContent();
             if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
         }
