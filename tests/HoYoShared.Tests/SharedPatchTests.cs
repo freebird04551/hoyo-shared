@@ -380,15 +380,10 @@ internal static class SharedPatchTests
         {
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
             var plans = patches.PlanUpdate(coldBad.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id)), hashes, transaction, default);
-            bool rejected = false;
-            try
-            {
-                patches.Apply(plans, transaction.Id, hashes, new IoScheduler(), (_, chunk, write, token) =>
-                    write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult();
-            }
-            catch (IOException) { rejected = true; }
+            var applied = patches.Apply(plans, transaction.Id, hashes, new IoScheduler(), (_, chunk, write, token) =>
+                write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult();
             patches.Finish(transaction.Id, false, () => { });
-            Test("A cold metadata-only plan never writes a corrupt unverified source", plans.Count == 1 && rejected
+            Test("A cold metadata-only plan never writes a corrupt unverified source", plans.Count == 1 && applied.Count == 0
                 && Hashes.Digest(Resource(coldBad, "cn")) == Hashes.Digest(badBytes));
         }
         string tornIdentity = Native.Stat(Resource(torn, "cn")).Id;
@@ -425,6 +420,53 @@ internal static class SharedPatchTests
         File.Delete(legacyRecords);
         Recover(legacy);
         Test("An existing snapshot-only recovery journal remains recoverable", Old(legacy, legacyIdentity));
+        foreach (bool limitedSpace in new[] { false, true })
+        {
+            var repair = Prepare(Path.Combine(temporaryRoot, "SharedPatch", limitedSpace ? "ColdRepairSpace" : "ColdRepair"), second: true);
+            string firstIdentity = Native.Stat(Resource(repair, "cn")).Id;
+            string Second(string client) => Paths.Safe(repair.ClientDirectory(client), repair.Game.Client(client).DataDirectory + "/StreamingAssets/second.blk");
+            byte[] damaged = Source.Bytes(false);
+            damaged[0] ^= 71;
+            damaged[BlockSize] ^= 39;
+            File.WriteAllBytes(Second("cn"), damaged);
+            File.Delete(Path.Combine(repair.DataDir, "verification.db"));
+            long allowance = long.MaxValue;
+            var estimates = new List<long>();
+            bool spaceRejected = false;
+            using (var source = new Source(true, second: true))
+            using (var engine = new Engine(repair, _ => { }, source: source)
+            {
+                IdleCheck = () => { },
+                AvailableSpace = () => allowance,
+                SpaceEstimate = bytes => { estimates.Add(bytes); if (limitedSpace && estimates.Count == 1) allowance = checked(Preflight.Reserve + bytes); }
+            })
+                try
+                { engine.Update().GetAwaiter().GetResult(); }
+                catch (IOException error) when (limitedSpace && error.Message.Contains("暂存空间不足", StringComparison.Ordinal)) { spaceRejected = true; }
+            if (limitedSpace)
+            {
+                Test("Cold-source repair rechecks space and rolls back earlier successful patches", spaceRejected && estimates.Count == 2 && estimates[1] > estimates[0]
+                    && Old(repair, firstIdentity) && Hashes.Digest(Second("cn")) == Hashes.Digest(damaged));
+                using var source = new Source(true, second: true);
+                using var retry = new Engine(repair, _ => { }, source: source) { IdleCheck = () => { } };
+                retry.Update().GetAwaiter().GetResult();
+            }
+            byte[] expectedSecond = Source.Bytes(true);
+            expectedSecond[0] ^= 71;
+            Test((limitedSpace ? "A rolled-back cold repair retries successfully" : "An older-version cold update repairs a damaged source without a second click"), repair.Clients.All(client =>
+                Paths.Version(client.Directory) == "2.0.0" && Native.Stat(Resource(repair, client.Id)).Id == firstIdentity
+                && Hashes.Digest(Resource(repair, client.Id)) == Hashes.Digest(Source.Bytes(true))
+                && Hashes.Digest(Second(client.Id)) == Hashes.Digest(expectedSecond)));
+            using (var source = new Source(true, second: true))
+            using (var engine = new Engine(repair, _ => { }, source: source) { IdleCheck = () => { } })
+            {
+                byte[] corruptCurrent = Source.Bytes(true);
+                corruptCurrent[BlockSize] ^= 57;
+                File.WriteAllBytes(Resource(repair, "cn"), corruptCurrent);
+                engine.Update().GetAwaiter().GetResult();
+                Test("Matching client versions still detect and repair corrupted contents", repair.Clients.All(client => Hashes.Digest(Resource(repair, client.Id)) == Hashes.Digest(Source.Bytes(true))));
+            }
+        }
         var changedSource = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ChangedSource"));
         using (var source = new Source(true))
         using (var hashes = new Hashes(changedSource.DataDir))

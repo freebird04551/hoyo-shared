@@ -207,12 +207,13 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
             done += count;
         }
     }
-    public async Task Apply(IReadOnlyList<Plan> plans, string transaction, Hashes hashes, IoScheduler io,
+    public async Task<IReadOnlyList<Plan>> Apply(IReadOnlyList<Plan> plans, string transaction, Hashes hashes, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer,
         Action beforeWrite, Action<string> boundary, StageProgress progress, CancellationToken token)
     {
         if (plans.Count == 0)
-            return;
+            return [];
+        var applied = new List<Plan>();
         Owned(true);
         if (File.Exists(Journal))
             throw new IOException("请先恢复上次局部更新。");
@@ -250,6 +251,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                 progress.Bytes("校验局部更新来源 " + plan.Latest.Name, 0, plan.Previous.Size, true);
                 bool trusted = plan.SourceKey != null && tracker.Probe(file.SafeFileHandle, path).Key == plan.SourceKey;
                 string undoPath = Undo(transaction, state.Records.Count);
+                bool sourceValid = true;
                 using (var backup = new FileStream(undoPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
                 {
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -301,22 +303,29 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                         if (original != null && Convert.ToHexStringLower(original.GetHashAndReset()) != plan.Previous.Md5)
                         {
                             file.Dispose();
-                            // Refresh a timestamp-only cache as well, so the next attempt
-                            // can choose normal repair instead of repeating this plan.
+                            // Refresh the actual content digest before normal rebuilding.
                             hashes.Matches(path, plan.Previous, true, token);
-                            throw new IOException("共享文件原始内容不匹配，已停止局部更新。");
+                            sourceValid = false;
                         }
-                        if (targetHash != null)
+                        if (sourceValid)
                         {
-                            targetDigest = Convert.ToHexStringLower(targetHash.GetHashAndReset());
-                            if (targetDigest != plan.Latest.Md5)
-                                throw new InvalidDataException("局部更新文件校验失败。");
+                            if (targetHash != null)
+                            {
+                                targetDigest = Convert.ToHexStringLower(targetHash.GetHashAndReset());
+                                if (targetDigest != plan.Latest.Md5)
+                                    throw new InvalidDataException("局部更新文件校验失败。");
+                            }
+                            backup.Flush(true);
+                            string digest = Convert.ToHexStringLower(hash.GetHashAndReset());
+                            state.Records.Add(new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest));
                         }
-                        backup.Flush(true);
-                        string digest = Convert.ToHexStringLower(hash.GetHashAndReset());
-                        state.Records.Add(new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest));
                     }
                     finally { ArrayPool<byte>.Shared.Return(buffer); }
+                }
+                if (!sourceValid)
+                {
+                    Native.DeleteName(undoPath);
+                    continue;
                 }
                 journal.Append(state.Records[^1]);
                 boundary("patch-backed-up");
@@ -362,10 +371,12 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
                 if (pin.Identity != plan.Identity)
                 { pin.Dispose(); throw new IOException("共享文件在校验期间被替换。"); }
                 verifiedFiles.Add(plan.Identity, pin);
+                applied.Add(plan);
                 boundary("patch-verified");
             }
             finally { owned?.Dispose(); }
         }
+        return applied;
     }
     public void Finish(string? transaction, bool committed, Action beforeWrite, Action<string>? boundary = null)
     {

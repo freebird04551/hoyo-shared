@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.3
+
+- Skip the ready-state content scan when a client's recorded version already differs from the target; keep complete validation during resource reuse, reconstruction and shared patching, and keep normal ready-state checks for matching versions.
+- Fall back to reconstruction in the same operation when exclusive source verification rejects a cold-cache patch candidate, without writing that candidate's live bytes.
+- Recompute remaining space after fallback and roll back earlier shared patches if reconstruction cannot fit; retain existing whole-file digests, memory limits, journaling and interrupted-update recovery.
+
 ## 0.12.2
 
 - Plan shared patches from protected metadata and cached verification only; defer missing whole-source verification to the exclusive update scan.

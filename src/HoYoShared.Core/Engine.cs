@@ -688,6 +688,8 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
         async Task<bool> Valid(ClientInstall client)
         {
             var manifest = metadata[client.Info.Id];
+            if (Paths.Version(client.Directory) != manifest.Version)
+                return false;
             var files = manifest.Files.ToList();
             var checkedFiles = await scanner.Run(client.Directory, files, "核对" + client.Info.Name, false, true, ct);
             int failed = Array.FindIndex(checkedFiles, ok => !ok);
@@ -728,7 +730,7 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
             var patchWanted = patchPlans.SelectMany(plan => plan.Changes).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
             var patchProviders = Providers(metadata["cn"], patchWanted);
             var patchIndex = new Dictionary<(string, int), List<LocalChunk>>();
-            await patches.Apply(patchPlans, id, hashes, io, async (entry, chunk, write, token) =>
+            var applied = await patches.Apply(patchPlans, id, hashes, io, async (entry, chunk, write, token) =>
             {
                 var (provider, part) = patchProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
                 bool streaming = chunk.Size >= 4 * 1024 * 1024;
@@ -741,7 +743,16 @@ public sealed class Engine(Settings settings, Action<string> report, Cancellatio
                 else if (!await chunkCache.Stream(chunk, write, io, token))
                     await io.Network(async () => { await official.StreamChunk(provider, part, write, io, token); return true; }, token, part.CompressedSize);
             }, () => BeforeWrite(true), TransactionBoundary, progress, ct);
-            foreach (var plan in patchPlans)
+            if (applied.Count != patchPlans.Count)
+            {
+                patchPaths = applied.SelectMany(plan => plan.References.Select(reference => Paths.Safe(c.ClientDirectory(reference.Client), reference.Name)))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                long remaining = RequiredSpace(tx, metadata, sources, patchPaths);
+                SpaceEstimate(remaining);
+                if (AvailableSpace() < checked(remaining + Preflight.Reserve))
+                    throw new IOException($"暂存空间不足，建议至少留出 {remaining / 1073741824.0 + 2:F1} GiB。");
+            }
+            foreach (var plan in applied)
                 foreach (var reference in plan.References)
                 {
                     var item = items.SingleOrDefault(item => item.Region == reference.Client);
