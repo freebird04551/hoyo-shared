@@ -69,7 +69,7 @@ internal static class CrashRecoveryTests
         }
         return passed;
     }
-    static void Interrupt(Workspace settings, string boundary)
+    internal static void Interrupt(Workspace settings, string boundary)
     {
         var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
         foreach (string argument in new[] { typeof(CrashRecoveryTests).Assembly.Location, "--crash-child", settings.Root, settings.GameId, boundary }) start.ArgumentList.Add(argument);
@@ -92,7 +92,7 @@ internal static class CrashRecoveryTests
         _ = error.GetAwaiter().GetResult();
     }
     static string Resource(Workspace settings, string client) => Path.Combine(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory, "StreamingAssets", "test.blk");
-    static Workspace Prepare(string root, string gameId)
+    internal static Workspace Prepare(string root, string gameId)
     {
         var settings = TestFixtures.Workspace(root, gameId, "cn", "global");
         foreach (var client in settings.ClientsInOrder)

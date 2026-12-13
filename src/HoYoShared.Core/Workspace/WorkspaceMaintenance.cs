@@ -40,6 +40,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         c.EnsureCurrent();
         var pending = Transaction.Read(layout);
         using (var patches = new SharedPatches(c)) patches.ValidateJournal(pending?.Id);
+        OperationMetrics.Active.Value?.Next("check");
         var verification = new VerificationProgress(context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         List<ClientCheck> results = [];
@@ -52,7 +53,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 continue;
             }
             var files = meta.Files.ToList();
-            var checkedFiles = await new VerificationScan(hashes, resources.Scheduler, verification, resources.Index).Run(client.Directory, files,
+            var checkedFiles = await new VerificationScan(hashes, resources.Scheduler, verification, resources.Index, context.Journal).Run(client.Directory, files,
                 (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct);
             int ok = checkedFiles.Count(value => value);
             List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();

@@ -267,6 +267,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     Native.DeleteName(undoPath);
                     continue;
                 }
+                if (OperationMetrics.Active.Value is { } metrics) metrics.UndoBytes += plan.UndoBytes;
                 journal.Append(record);
                 boundary("patch-backed-up");
                 long written = 0;

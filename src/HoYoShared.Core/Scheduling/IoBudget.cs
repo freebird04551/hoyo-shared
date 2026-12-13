@@ -7,6 +7,12 @@ internal sealed class IoBudget(int capacity)
     readonly int maximum = capacity;
     readonly LinkedList<Waiter> waiting = new();
     int used, limit = capacity;
+    internal int Used { get { lock (gate) return used; } }
+    void Granted(int weight)
+    {
+        used += weight;
+        if (maximum == 512 * 1024 * 1024) OperationMetrics.Active.Value?.Payload(used);
+    }
     sealed record Waiter(int Weight, TaskCompletionSource<IDisposable> Result);
     public IDisposable? TryAcquire(int weight)
     {
@@ -16,7 +22,7 @@ internal sealed class IoBudget(int capacity)
         {
             if (waiting.Count != 0 || used + weight > limit)
                 return null;
-            used += weight;
+            Granted(weight);
             return new Lease(this, weight);
         }
     }
@@ -29,8 +35,9 @@ internal sealed class IoBudget(int capacity)
         lock (gate)
         {
             if (waiting.Count == 0 && used + weight <= limit)
-            { used += weight; return new Lease(this, weight); }
+            { Granted(weight); return new Lease(this, weight); }
             node = waiting.AddLast(new Waiter(weight, new(TaskCreationOptions.RunContinuationsAsynchronously)));
+            OperationMetrics.Active.Value?.Queue(waiting.Count);
         }
         using var cancel = token.Register(() =>
         {
@@ -61,7 +68,7 @@ internal sealed class IoBudget(int capacity)
         while (waiting.First is { } first && used + first.Value.Weight <= limit)
         {
             waiting.RemoveFirst();
-            used += first.Value.Weight;
+            Granted(first.Value.Weight);
             first.Value.Result.SetResult(new Lease(this, first.Value.Weight));
         }
     }
@@ -84,9 +91,10 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, Device> devices = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, Device> directories = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Id, bool? Seeks)> volumes = new(StringComparer.OrdinalIgnoreCase);
-    internal MemoryPolicy Policy { get; init; } = new();
+    internal MemoryPolicy Policy { get; set; } = new();
     readonly IoBudget memory = new(512 * 1024 * 1024);
     readonly Lane network = new(16, 8, 180), cpu = new(Math.Clamp(Environment.ProcessorCount, 1, 8), Math.Clamp(Environment.ProcessorCount / 2, 1, 4), 80);
+    internal int ReservedBytes => memory.Used;
     public void Retry() => network.Backoff();
     public int ParallelFiles => Policy.Files;
     public int Prefetch => Policy.Available < (1L << 30) ? 2 : 4;
@@ -105,6 +113,7 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
             lock (gate)
                 slots.Resize(feedback.Constrain(ceiling()));
             using var lease = await slots.Acquire(1, token);
+            OperationMetrics.Active.Value?.StartTask();
             feedback.Started();
             var timer = System.Diagnostics.Stopwatch.StartNew();
             bool ok = false;
@@ -112,6 +121,7 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
             { var result = await operation(); bytes = measured?.Invoke(result) ?? bytes; ok = true; return result; }
             finally
             {
+                OperationMetrics.Active.Value?.EndTask();
                 lock (gate)
                     slots.Resize(feedback.Completed(bytes, timer.Elapsed.TotalMilliseconds, ok));
             }
@@ -136,12 +146,13 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     {
         using var lease = await device.Slots.Acquire(1, token);
         token.ThrowIfCancellationRequested();
+        OperationMetrics.Active.Value?.StartTask();
         device.Feedback.Started();
         var timer = System.Diagnostics.Stopwatch.StartNew();
         bool ok = false;
         try
         { var result = await operation(); bytes = measured?.Invoke(result) ?? bytes; ok = true; return result; }
-        finally { device.Completed(bytes, timer.Elapsed.TotalMilliseconds, ok); }
+        finally { OperationMetrics.Active.Value?.EndTask(); device.Completed(bytes, timer.Elapsed.TotalMilliseconds, ok); }
     }
     sealed class OrderedReads
     {

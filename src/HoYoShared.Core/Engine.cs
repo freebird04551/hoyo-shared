@@ -34,6 +34,7 @@ public sealed class Engine : IDisposable
         Resources.ResetJobs();
         official.Progress = value => { if (value.Retry) io.Retry(); progress.Transfer(value); };
         Context.Log($"获取{c.ScopeName}资源清单…");
+        OperationMetrics.Active.Value?.Next("manifest");
         var metadata = await ReadManifests();
         var sdkCache = new SdkPackageCache(official, c.CacheDir, c.Game);
         foreach (string id in metadata.Keys.ToArray())
@@ -43,23 +44,29 @@ public sealed class Engine : IDisposable
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         Context.BeforeWrite(true);
         pool.Ensure();
+        OperationMetrics.Active.Value?.Next("verify");
         var readiness = await CheckReadiness(metadata, hashes, verification);
         var transaction = Transactions.Read();
         if (!readiness.Values.All(value => value) || transaction != null)
         {
+            OperationMetrics.Active.Value?.Next("plan");
             transaction = Transactions.Create(readiness, transaction);
             Transactions.Begin(transaction);
             var sources = new PreparationSources(c, transaction, metadata, hashes, pool.ObjectPath, sdkCache.FilePath);
             progress.Report("规划共享资源局部更新…", true);
             var patches = PatchPlanner.Create(c, metadata, hashes, transaction, ct);
             await Prepare(transaction, metadata, sources, patches, hashes);
+            OperationMetrics.Active.Value?.Next("commit");
             transaction = Transactions.Commit(transaction);
         }
         foreach (var client in c.ClientsInOrder.Where(client => transaction == null || !transaction.Items.Any(item => item.Region == client.Info.Id)))
             Resources.Index.Add([], metadata[client.Info.Id], client.Directory, [], ct, message => progress.Report(message, true), "更新资源索引·" + client.Info.Name);
+        OperationMetrics.Active.Value?.Next("share");
         var result = pool.Share(metadata, hashes, version);
+        OperationMetrics.Active.Value?.Next("save");
         maintenance.SaveInstalled(metadata, hashes);
         if (transaction != null) Transactions.Complete(transaction);
+        OperationMetrics.Active.Value?.Next("cleanup");
         maintenance.Complete(metadata, hashes, result);
         return result;
     }
@@ -94,6 +101,7 @@ public sealed class Engine : IDisposable
         progress.Report("检查更新所需空间…", true);
         var plan = clients.CreatePlan(transaction, metadata, sources, PatchPaths(patches));
         Transactions.CheckSpace(checked(plan.RequiredBytes + patches.Sum(patch => patch.UndoBytes)));
+        OperationMetrics.Active.Value?.Next("patch");
         var applied = await Transactions.ApplyPatches(transaction, patches, hashes, metadata["cn"]);
         if (applied.Count != patches.Count)
         {
@@ -115,6 +123,7 @@ public sealed class Engine : IDisposable
                 }
             }
         plan = plan.WithVerifiedPatches(verified);
+        OperationMetrics.Active.Value?.Next("sources");
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         var targets = plan.RebuildTargets();
         var wanted = targets.SelectMany(entry => entry.Chunks).Select(chunk => (chunk.Md5, chunk.Size)).Distinct().ToArray();
@@ -128,6 +137,7 @@ public sealed class Engine : IDisposable
         }
         Resources.PlanReads(targets, index);
         var providers = ResourcePreparation.Providers(metadata["cn"], wanted.ToHashSet());
+        OperationMetrics.Active.Value?.Next("build");
         foreach (var client in plan.Clients)
         {
             var item = client.Item;

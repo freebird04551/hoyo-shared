@@ -10,6 +10,7 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var incremental = resources == null ? null : new IncrementalScan(root, resources, journal ?? new ChangeJournal());
         var skipped = incremental?.Prepare(entries, full, cancellation.Token) ?? [];
+        if (OperationMetrics.Active.Value is { } metrics) metrics.Skipped += skipped.Count;
         progress.Start(label, entries);
         try
         {

@@ -173,6 +173,7 @@ internal sealed class ResourcePreparation(WorkspaceContext context) : IDisposabl
         token.ThrowIfCancellationRequested();
         using var ownedHashes = hashes == null ? new Hashes(c.DataDir, token, (e, read) => progress.Bytes($"校验重建文件 {e.Name}", read, e.Size)) : null;
         official.Progress = value => { if (value.Retry) io.Retry(); progress.Transfer(value); };
+        if (OperationMetrics.Active.Value is { } metrics) Interlocked.Add(ref metrics.RebuildBytes, entry.Size);
         var readPlans = LocalReadPlan.Create(entry, index, io.Policy.WindowBytes);
         progress.Bytes("重建 " + entry.Name, 0, entry.Size, true);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);

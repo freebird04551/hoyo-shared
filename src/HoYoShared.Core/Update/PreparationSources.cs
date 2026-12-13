@@ -43,6 +43,7 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
 
     public (string? Path, bool Common) Find(SwitchItem item, Entry entry)
     {
+        if (OperationMetrics.Active.Value is { } metrics) metrics.Lookups++;
         var plan = Prepare(item, entry);
         bool common = plan.Common;
         string stage = Paths.Safe(item.Stage, entry.Name);

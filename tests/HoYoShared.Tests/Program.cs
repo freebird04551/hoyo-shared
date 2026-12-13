@@ -4,6 +4,8 @@ using System.Text;
 using HoYoShared.Core;
 using ZstdSharp;
 
+if (args is ["--benchmark", .. var options]) return Benchmark.Run(options);
+if (args is ["--benchmark-worker", var benchmarkCase]) return Benchmark.Worker(benchmarkCase);
 if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
 if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
 if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return RebuildCheckpointTests.Child(rebuildRoot, bool.Parse(removeRecord));
