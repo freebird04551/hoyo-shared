@@ -60,7 +60,7 @@ internal static class CacheMaintenance
         // which remote-manifest caches are obsolete. Keep them until an update.
         if (manifests.Any(x => x.CachedManifests is not { Count: > 0 })) return removed;
         var retained = manifests.SelectMany(x => x.CachedManifests).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        string metadata = Paths.Safe(settings.DataDir, "manifests");
+        string metadata = new WorkspaceLayout(settings).Manifests;
         if (Directory.Exists(metadata))
             foreach (string path in Directory.EnumerateFiles(metadata))
             {

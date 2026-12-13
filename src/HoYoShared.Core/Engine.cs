@@ -162,7 +162,7 @@ public sealed class Engine : IDisposable
     async Task<Dictionary<string, Manifest>> ReadManifests()
     {
         var result = new Dictionary<string, Manifest>();
-        string cache = Path.Combine(c.DataDir, "manifests");
+        string cache = context.Layout.Manifests;
         foreach (var client in c.ClientsInOrder.Select(x => x.Info).Append(c.Game.Client("cn")).DistinctBy(x => x.Id).OrderBy(x => x.Id == "cn" ? 0 : 1))
         {
             Log("获取正式资源清单：" + client.Name);

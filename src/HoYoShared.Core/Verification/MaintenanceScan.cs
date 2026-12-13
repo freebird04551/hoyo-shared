@@ -15,7 +15,7 @@ internal sealed class MaintenanceScan(Settings settings, ResourceIndex index, IC
     const int Limit = 200000;
     readonly HashSet<string> files = new(StringComparer.Ordinal);
     readonly string[] roots = settings.Clients.Select(client => client.Directory)
-        .Concat([settings.SharedDir, settings.CacheDir, Path.Combine(settings.DataDir, "manifests")]).ToArray();
+        .Concat([settings.SharedDir, settings.CacheDir, new WorkspaceLayout(settings).Manifests]).ToArray();
     JournalPoint? point;
     string signature = "";
     public bool CanSkip(IReadOnlyDictionary<string, Manifest> manifests)

@@ -10,6 +10,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
 {
     const string Marker = ".hoyo-patches.json";
     readonly Dictionary<string, Hashes.VerifiedFile> verifiedFiles = new(StringComparer.Ordinal);
+    readonly WorkspaceLayout layout = new(settings);
     string Root => Paths.Safe(settings.DataDir, "patches");
     string Journal => Paths.Safe(Root, "journal.json");
     string Records => Paths.Safe(Root, "journal.records");
@@ -22,7 +23,7 @@ internal sealed class SharedPatches(Settings settings) : IDisposable
     sealed record Record(string Previous, string Latest, long Size, string Identity, Reference[] References, Range[] Ranges, string UndoDigest);
     sealed record State(string Tool, int Schema, string Game, string Transaction, List<Record> Records);
     sealed record Envelope(string Payload, string Digest);
-    string Pool(string digest) => Paths.Safe(settings.SharedDir, "objects/" + digest[..2] + "/" + digest + ".asset");
+    string Pool(string digest) => layout.ObjectPath(digest);
     string Undo(string transaction, int index) => Paths.Safe(Root, transaction + "-" + index + ".undo");
     string ClientPath(Reference reference) => Paths.Safe(settings.ClientDirectory(reference.Client), reference.Name);
     void KnownLinks(Record record, Native.FileInfo info, string transaction)

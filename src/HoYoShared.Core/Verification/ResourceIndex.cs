@@ -9,44 +9,28 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     const int ApplicationId = 0x48595249;
     SqliteConnection? connection;
     bool empty;
-    string PathForDatabase => Paths.Safe(directory, "resources.db");
-    static ResourceIndex() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
-    void Validate()
-    {
-        foreach (string suffix in new[] { "", "-journal", "-wal", "-shm" })
-            if (Native.TryStat(Paths.Safe(directory, "resources.db" + suffix)) is { Links: not 1 })
-                throw new IOException("资源索引不能使用硬链接。");
-    }
+    readonly SqliteIndex files = new(directory, WorkspaceLayout.ResourceIndex, "资源索引", ApplicationId);
+
     SqliteConnection Open()
     {
-        if (connection != null)
-            return connection;
-        Directory.CreateDirectory(directory);
-        Validate();
-        var database = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = PathForDatabase, Pooling = false, DefaultTimeout = 5 }.ToString());
+        if (connection != null) return connection;
+        SqliteConnection? database = null;
         try
         {
-            database.Open();
-            using var command = database.CreateCommand();
-            command.CommandText = "PRAGMA application_id";
-            long owner = (long)command.ExecuteScalar()!;
-            command.CommandText = "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'";
-            long objects = (long)command.ExecuteScalar()!;
-            command.CommandText = "PRAGMA user_version";
-            long version = (long)command.ExecuteScalar()!;
-            if (owner == ApplicationId && version == 1)
-            { database.Dispose(); Reset(); return Open(); }
-            if (owner != 0 && owner != ApplicationId || owner == 0 && objects != 0 || version is not (0 or 2))
-                throw new IOException("资源索引格式或归属不匹配。");
-            command.CommandText = "PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096";
-            command.ExecuteNonQuery();
-            empty = objects == 0;
-            connection = database;
-            return database;
+            database = files.Open(out empty, out long version, out bool owned);
+            if (owned && version == 1)
+            {
+                database.Dispose();
+                Reset();
+                return Open();
+            }
+            if (version is not (0 or 2)) throw new IOException("资源索引格式或归属不匹配。");
+            SqliteIndex.Configure(database, 4096);
+            return connection = database;
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26)
-        { database.Dispose(); Reset(); return Open(); }
-        catch { database.Dispose(); throw; }
+        { database?.Dispose(); Reset(); return Open(); }
+        catch { database?.Dispose(); throw; }
     }
     void Schema(SqliteCommand command)
     {
@@ -59,9 +43,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     {
         connection?.Dispose();
         connection = null;
-        Validate();
-        foreach (string suffix in new[] { "", "-journal", "-wal", "-shm" })
-            File.Delete(PathForDatabase + suffix);
+        files.DeleteFiles();
         empty = false;
     }
     public T? Snapshot<T>(string root) where T : class => Snapshot<T>(root, out _);
@@ -74,7 +56,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     T? ReadSnapshot<T>(string root, out bool present) where T : class
     {
         present = false;
-        if (!File.Exists(PathForDatabase))
+        if (!File.Exists(files.FilePath))
             return null;
         using var command = Open().CreateCommand();
         if (empty)
@@ -259,7 +241,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     }
     public void ForgetSnapshots(IReadOnlyCollection<string> keys)
     {
-        if (!File.Exists(PathForDatabase))
+        if (!File.Exists(files.FilePath))
             return;
         var database = Open();
         if (empty)
@@ -278,7 +260,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     }
     public void Prune(IReadOnlyCollection<string> roots)
     {
-        if (!File.Exists(PathForDatabase))
+        if (!File.Exists(files.FilePath))
             return;
         var database = Open();
         if (empty)

@@ -17,54 +17,32 @@ internal sealed class HashIndex(string directory) : IDisposable
     SqliteCommand? lookup;
     bool? exists;
     bool needsSchema;
-    string PathForDatabase => Paths.Safe(directory, "verification.db");
-    static HashIndex() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
-    void ValidateFiles()
-    {
-        foreach (string suffix in new[] { "", "-journal", "-wal", "-shm" })
-        {
-            string path = Paths.Safe(directory, "verification.db" + suffix);
-            if (Native.TryStat(path) is { Links: not 1 }) throw new IOException("校验索引不能使用硬链接。");
-        }
-    }
+    readonly SqliteIndex files = new(directory, WorkspaceLayout.VerificationIndex, "校验索引", ApplicationId);
+
     SqliteConnection Open()
     {
         if (connection != null) return connection;
-        Directory.CreateDirectory(directory);
-        ValidateFiles();
-        connection = new(new SqliteConnectionStringBuilder { DataSource = PathForDatabase, Pooling = false, DefaultTimeout = 5 }.ToString());
+        var database = files.Open(out bool empty, out long version, out _);
         try
         {
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA application_id";
-            long owner = (long)command.ExecuteScalar()!;
-            if (owner != 0 && owner != ApplicationId) throw new IOException("校验索引归属不匹配。");
-            command.CommandText = "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'";
-            long objects = (long)command.ExecuteScalar()!;
-            if (owner == 0 && objects != 0) throw new IOException("校验索引包含无法识别的数据。");
-            command.CommandText = "PRAGMA user_version";
-            long schema = (long)command.ExecuteScalar()!;
-            if (schema != 0 && schema != 1) throw new IOException("校验索引版本不支持。");
-            command.CommandText = "PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8192;";
-            command.ExecuteNonQuery();
-            needsSchema = objects == 0;
+            if (version is not (0 or 1)) throw new IOException("校验索引版本不支持。");
+            SqliteIndex.Configure(database, 8192);
+            needsSchema = empty;
             exists = true;
-            return connection;
+            return connection = database;
         }
-        catch { connection.Dispose(); connection = null; throw; }
+        catch { database.Dispose(); throw; }
     }
     void DiscardCorruptCache()
     {
         lookup?.Dispose(); lookup = null;
         connection?.Dispose(); connection = null;
-        ValidateFiles();
-        foreach (string suffix in new[] { "", "-journal", "-wal", "-shm" }) File.Delete(PathForDatabase + suffix);
+        files.DeleteFiles();
         exists = false; needsSchema = false; lookups.Clear(); lookupOrder.Clear();
     }
     public void Prepare(IEnumerable<string> keys)
     {
-        if (!(exists ??= File.Exists(PathForDatabase))) return;
+        if (!(exists ??= File.Exists(files.FilePath))) return;
         var wanted = keys.Distinct(StringComparer.Ordinal).Where(key => !pending.ContainsKey(key) && !lookups.ContainsKey(key)).Take(LookupLimit).ToArray();
         if (wanted.Length == 0) return;
         try
@@ -91,7 +69,7 @@ internal sealed class HashIndex(string directory) : IDisposable
     {
         if (pending.TryGetValue(key, out var value)) return value;
         if (lookups.TryGetValue(key, out var cached)) return cached;
-        if (!(exists ??= File.Exists(PathForDatabase))) return null;
+        if (!(exists ??= File.Exists(files.FilePath))) return null;
         try
         {
             if (lookup == null)
@@ -139,8 +117,8 @@ internal sealed class HashIndex(string directory) : IDisposable
     public void Save()
     {
         if (pending.Count == 0 && retained == null) return;
-        if (pending.Count == 0 && !File.Exists(PathForDatabase)) { retained = null; return; }
-        ValidateFiles();
+        if (pending.Count == 0 && !File.Exists(files.FilePath)) { retained = null; return; }
+        files.ValidateFiles();
         var database = Open();
         using var transaction = database.BeginTransaction();
         using var command = database.CreateCommand();

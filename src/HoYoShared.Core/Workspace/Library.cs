@@ -94,7 +94,7 @@ public static class Library
         var requested = settings.Clients.Select(x => x.Directory).Concat([settings.SharedDir, settings.DataDir, settings.CacheDir, settings.BackupDir]).ToArray();
         foreach (var entry in workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)))
         {
-            if (!File.Exists(Path.Combine(entry.Root, "Data", "settings.json")))
+            if (!File.Exists(WorkspaceLayout.SettingsFile(entry.Root)))
                 continue;
             var other = Settings.Load(entry.Root);
             var owned = other.Clients.Select(x => x.Directory).Concat([other.SharedDir, other.DataDir, other.CacheDir, other.BackupDir]).ToArray();
@@ -111,7 +111,7 @@ public static class Library
         ValidateOwnership(settings, library.Workspaces);
         var entries = library.Workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)).Append(new WorkspaceReference(settings.GameId, settings.Root)).ToList();
         Json.Write(file, library with { SelectedGame = settings.GameId, Workspaces = entries }, durable: true);
-        try { Json.Write(Path.Combine(settings.DataDir, "settings.json"), settings, durable: true); }
+        try { Json.Write(WorkspaceLayout.SettingsFile(settings.Root), settings, durable: true); }
         catch (Exception saveError)
         {
             // Index first: a crash can leave a missing configuration, never an

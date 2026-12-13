@@ -69,6 +69,23 @@ internal static class HashIndexTests
         using (var index = new HashIndex(foreignData))
             try { _ = index.Get("any"); } catch (IOException) { rejected = true; }
         Test("A foreign database containing only views is also left untouched", rejected && Hashes.Digest(foreign) == original);
+        string resources = Path.Combine(foreignData, "resources.db");
+        File.Copy(foreign, resources);
+        rejected = false;
+        using (var index = new ResourceIndex(foreignData))
+            try { _ = index.Snapshot<string>("missing"); } catch (IOException) { rejected = true; }
+        Test("Resource indexing preserves unowned views too", rejected && Hashes.Digest(resources) == original);
+
+        foreach (string suffix in new[] { "-journal", "-wal", "-shm" })
+        {
+            string sidecar = path + suffix;
+            Native.Link(foreign, sidecar);
+            rejected = false;
+            using (var index = new HashIndex(data))
+                try { _ = index.Get("second"); } catch (IOException) { rejected = true; }
+            Test("SQLite refuses hardlinked auxiliary files " + suffix, rejected && Hashes.Digest(foreign) == original);
+            File.Delete(sidecar);
+        }
         byte[] record = new byte[76]; BitConverter.TryWriteBytes(record.AsSpan(), record.Length); BitConverter.TryWriteBytes(record.AsSpan(4), (ushort)3);
         BitConverter.TryWriteBytes(record.AsSpan(8), 7UL); BitConverter.TryWriteBytes(record.AsSpan(16), 9UL); BitConverter.TryWriteBytes(record.AsSpan(40), 123L);
         Test("USN version three preserves the complete 128-bit physical identity", Native.ParseFileUsn(record) == (((UInt128)9 << 64) | 7, 123));

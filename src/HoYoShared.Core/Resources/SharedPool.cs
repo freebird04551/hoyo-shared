@@ -24,7 +24,7 @@ internal sealed class SharedPool(WorkspaceContext context)
             Json.Write(marker, new PoolMarker("HoYoSharedPool", 1, c.GameId));
         }
     }
-    public string ObjectPath(Entry e) => Paths.Safe(c.SharedDir, "objects/" + e.Md5[..2] + "/" + e.Md5 + ".asset");
+    public string ObjectPath(Entry e) => context.Layout.ObjectPath(e.Md5);
     public string Publish(string source, Entry e, Hashes hashes)
     {
         BeforeWrite();
@@ -77,7 +77,7 @@ internal sealed class SharedPool(WorkspaceContext context)
     }
     public void Collect()
     {
-        string root = Path.Combine(c.SharedDir, "objects");
+        string root = context.Layout.Objects;
         if (!Directory.Exists(root))
             return;
         progress.Report("检查可清理的共享资源…", true);

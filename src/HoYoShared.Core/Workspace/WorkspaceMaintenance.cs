@@ -114,7 +114,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         size += Rebuilds.Clear(ct, message => progress.Report(message));
         if (complete)
         {
-            string path = Path.Combine(c.DataDir, "verification.db");
+            string path = layout.VerificationDatabase;
             long before = File.Exists(path) ? new FileInfo(path).Length : 0;
             using var hashes = new Hashes(c.DataDir, ct);
             hashes.Keep(CurrentHashFiles(metadata));
@@ -132,7 +132,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 BeforeWrite();
                 yield return Paths.Safe(client.Directory, file.Name);
             }
-        foreach (string file in Paths.Files(Path.Combine(c.SharedDir, "objects"), ct))
+        foreach (string file in Paths.Files(context.Layout.Objects, ct))
         {
             BeforeWrite();
             yield return file;

@@ -26,7 +26,7 @@ public sealed record Settings
     {
         Settings c;
         try
-        { c = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json")) ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。"); }
+        { c = Json.Read<Settings>(WorkspaceLayout.SettingsFile(root)) ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。"); }
         catch (JsonException error) { throw new IOException("目录配置无法读取，请保留现有资源并按使用说明恢复配置。", error); }
         c.Validate();
         if (!Paths.Equal(c.DataDir, Path.Combine(root, "Data")))
@@ -35,7 +35,7 @@ public sealed record Settings
     }
     public static void EnsureCurrent(Settings settings)
     {
-        if (File.Exists(Path.Combine(settings.DataDir, "settings.json")) && JsonSerializer.Serialize(Load(settings.Root), Json.Options) != JsonSerializer.Serialize(settings, Json.Options))
+        if (File.Exists(WorkspaceLayout.SettingsFile(settings.Root)) && JsonSerializer.Serialize(Load(settings.Root), Json.Options) != JsonSerializer.Serialize(settings, Json.Options))
             throw new IOException("工作区配置已变化，请重新识别后重试。");
     }
     public static Settings Create(string root, string game, IEnumerable<ClientPath> clients) => new()

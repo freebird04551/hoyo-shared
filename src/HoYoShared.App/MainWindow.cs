@@ -46,7 +46,7 @@ public sealed class MainWindow : Window
     public MainWindow(string? root = null, string? gameId = null)
     {
         explicitRoot = root;
-        string? configuredGame = root != null ? Json.Read<Settings>(Path.Combine(root, "Data", "settings.json"))?.GameId : null;
+        string? configuredGame = root != null ? Json.Read<Settings>(WorkspaceLayout.SettingsFile(root))?.GameId : null;
         if (gameId != null && configuredGame != null && gameId != configuredGame)
             throw new IOException("资源目录与所选游戏不匹配。");
         game = GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id);

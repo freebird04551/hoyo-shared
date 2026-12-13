@@ -16,7 +16,7 @@ public sealed class WorkspaceLayout(Settings settings)
         while (File.Exists(root) || Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
         {
             token.ThrowIfCancellationRequested();
-            var saved = Json.Read<Settings>(Path.Combine(root, "Data", "settings.json"));
+            var saved = Json.Read<Settings>(WorkspaceLayout.SettingsFile(root));
             if (saved?.GameId == gameId)
                 return Settings.Load(root).Root;
             root = proposed + "-" + number++;
@@ -24,12 +24,19 @@ public sealed class WorkspaceLayout(Settings settings)
         token.ThrowIfCancellationRequested();
         return root;
     }
+    public static string SettingsFile(string root) => Path.Combine(root, "Data", "settings.json");
+    internal const string VerificationIndex = "verification.db";
+    internal const string ResourceIndex = "resources.db";
+    internal string VerificationDatabase => Paths.Safe(settings.DataDir, VerificationIndex);
+    internal string Manifests => Paths.Safe(settings.DataDir, "manifests");
+    internal string Objects => Paths.Safe(settings.SharedDir, "objects");
+    internal string ObjectPath(string digest) => Paths.Safe(settings.SharedDir, $"objects/{digest[..2]}/{digest}.asset");
     public string TransactionFile => Path.Combine(settings.DataDir, "transaction.json");
     public string StateFile => Path.Combine(settings.DataDir, "state.json");
     public const string StageMarker = ".hoyo-shared-stage.json";
     public const string MarkerTool = "HoYoShared";
     public const string PoolMarker = ".hoyo-pool.json";
-    public string Manifest(string client) => Path.Combine(settings.DataDir, "manifests", "installed-" + client + "-manifest.json");
+    public string Manifest(string client) => Path.Combine(Manifests, "installed-" + client + "-manifest.json");
     public string Stage(string client)
     {
         _ = settings.Game.Client(client);

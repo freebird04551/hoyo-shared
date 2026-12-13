@@ -123,18 +123,18 @@ public static class Discovery
         try { library = Library.Load(); }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         { library = new(); notes.Add("暂时无法读取保存的目录，将重新查找游戏。"); }
-        if (gameId == null && explicitRoot != null && File.Exists(Path.Combine(explicitRoot, "Data", "settings.json")))
-            gameId = Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId;
+        if (gameId == null && explicitRoot != null && File.Exists(WorkspaceLayout.SettingsFile(explicitRoot)))
+            gameId = Json.Read<Settings>(WorkspaceLayout.SettingsFile(explicitRoot))?.GameId;
         var game = GameCatalog.Get(gameId ?? library.SelectedGame);
         var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // An explicitly opened workspace must not be replaced with a fresh
         // discovery suggestion when its saved configuration is unreadable.
-        if (explicitRoot != null && Json.Read<Settings>(Path.Combine(explicitRoot, "Data", "settings.json"))?.GameId == game.Id)
+        if (explicitRoot != null && Json.Read<Settings>(WorkspaceLayout.SettingsFile(explicitRoot))?.GameId == game.Id)
             _ = Settings.Load(explicitRoot);
         void Root(string? path)
         {
             token.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(Path.Combine(path, "Data", "settings.json")))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(WorkspaceLayout.SettingsFile(path)))
                 return;
             try
             {
@@ -284,7 +284,7 @@ public static class Discovery
             return x with { Directory = path };
         }).ToList();
         Settings settings;
-        string file = Path.Combine(work, "Data", "settings.json");
+        string file = WorkspaceLayout.SettingsFile(work);
         var original = File.Exists(file) ? Settings.Load(work) : null;
         if (original != null)
         {
