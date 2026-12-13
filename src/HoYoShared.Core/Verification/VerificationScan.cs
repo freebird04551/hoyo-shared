@@ -25,8 +25,8 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
                         var entry = entries[at];
                         progress.Begin(entry);
                         if (results[at]) { progress.Complete(entry); continue; }
-                        string path = Paths.Safe(root, entry.Name);
-                        opened.Add((at, entry, path, hashes.OpenForVerification(path, entry, cancellation.Token)));
+                        string path = Paths.ReadPath(root, entry.Name);
+                        opened.Add((at, entry, path, hashes.OpenForVerification(path, entry, cancellation.Token, confirmPath: true)));
                         if (stopOnMismatch && opened[^1].File is not { SizeMatches: true }) return results;
                     }
                     if (opened.Count == 0) continue;

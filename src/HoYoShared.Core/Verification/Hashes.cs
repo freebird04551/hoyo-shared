@@ -45,7 +45,7 @@ public sealed class Hashes : IDisposable
             if (direct)
             {
                 try
-                { string result = DirectReader.Digest(path, length, token, progress, Native.Stat(f.SafeFileHandle).Id); stamp = tracker?.Probe(f.SafeFileHandle, path) ?? default; return result; }
+                { string result = DirectReader.Digest(path, length, token, progress, Native.Stamp(f.SafeFileHandle).Id); stamp = tracker?.Probe(f.SafeFileHandle, path) ?? default; return result; }
                 catch (Win32Exception error) when (error.NativeErrorCode is 1 or 50 or 87) { f.Position = 0; }
             }
         }
@@ -84,7 +84,7 @@ public sealed class Hashes : IDisposable
             lock (gate)
                 if (index.Get(usnKey) is { } known)
                     return known.Size == e.Size && known.Digest == e.Md5;
-        var before = Native.TryStat(p);
+        var before = Native.TryStamp(p);
         if (before == null || before.Length != e.Size)
             return false;
         lock (gate)
@@ -96,7 +96,7 @@ public sealed class Hashes : IDisposable
             progress?.Invoke(e, read);
         }, usn, out var stamp, before.Length);
         cancellation.ThrowIfCancellationRequested();
-        if (Native.TryStat(p)?.Fingerprint != before.Fingerprint)
+        if (Native.TryStamp(p)?.Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);
         Remember(before.Fingerprint, digest, e.Size, stamp.Key);
         return digest == e.Md5;
@@ -117,11 +117,11 @@ public sealed class Hashes : IDisposable
         using var verified = VerifyForPublish(source, entry) ?? throw new IOException("发布来源校验失败：" + entry.Name);
         verified.Publish(target, link);
     }
-    internal VerifiedFile? OpenForVerification(string source, Entry entry, CancellationToken cancellation = default)
+    internal VerifiedFile? OpenForVerification(string source, Entry entry, CancellationToken cancellation = default, bool confirmPath = false)
     {
         token.ThrowIfCancellationRequested();
         cancellation.ThrowIfCancellationRequested();
-        var held = BorrowHeld(source, entry, cancellation);
+        var held = BorrowHeld(source, entry, cancellation, confirmPath);
         if (held != null)
             return held;
         Microsoft.Win32.SafeHandles.SafeFileHandle handle;
@@ -131,8 +131,9 @@ public sealed class Hashes : IDisposable
         FileStream? file = null;
         try
         {
+            if (confirmPath) Native.ConfirmPath(handle, source);
             file = new(handle, FileAccess.Read, 128 * 1024, false);
-            return new(this, file, source, Native.Stat(handle), entry, usn.Probe(handle, source), cancellation);
+            return new(this, file, source, Native.Stamp(handle), entry, usn.Probe(handle, source), cancellation);
         }
         catch { file?.Dispose(); handle.Dispose(); throw; }
     }
@@ -147,18 +148,13 @@ public sealed class Hashes : IDisposable
         verified.Dispose();
         return null;
     }
-    internal bool AlreadyShared(string pool, IReadOnlyList<string> paths, Entry entry)
-    {
-        using var verified = VerifyForPublish(pool, entry);
-        return verified != null && verified.HasLinks(paths);
-    }
-    VerifiedFile? BorrowHeld(string path, Entry entry, CancellationToken cancellation)
+    VerifiedFile? BorrowHeld(string path, Entry entry, CancellationToken cancellation, bool confirmPath = false)
     {
         lock (gate)
         {
             if (heldPatches.Count == 0)
                 return null;
-            var info = Native.TryStat(path);
+            var info = Native.TryStamp(path, confirmPath);
             return info != null && heldPatches.TryGetValue(info.Id, out var held) ? held.Borrow(path, entry, cancellation) : null;
         }
     }
@@ -168,7 +164,7 @@ public sealed class Hashes : IDisposable
     {
         if (digest != entry.Md5)
             throw new InvalidDataException("共享更新摘要不匹配。");
-        var info = Native.Stat(original.SafeFileHandle);
+        var info = Native.Stamp(original.SafeFileHandle);
         if (info.Length != entry.Size)
             throw new IOException("共享文件长度发生变化。");
         var pin = new VerifiedFile(this, original, source, info, entry, usn.Probe(original.SafeFileHandle, source), cancellation, held: true);
@@ -176,7 +172,7 @@ public sealed class Hashes : IDisposable
             heldPatches.Add(info.Id, pin);
         return pin;
     }
-    internal sealed class VerifiedFile(Hashes owner, FileStream file, string source, Native.FileInfo info, Entry entry, UsnProbe stamp, CancellationToken cancellation,
+    internal sealed class VerifiedFile(Hashes owner, FileStream file, string source, Native.FileStamp info, Entry entry, UsnProbe stamp, CancellationToken cancellation,
         VerifiedFile? parent = null, bool held = false) : IDisposable
     {
         readonly bool exclusive = held;
@@ -189,7 +185,7 @@ public sealed class Hashes : IDisposable
         {
             owner.token.ThrowIfCancellationRequested();
             cancellation.ThrowIfCancellationRequested();
-            if (Native.Stat(file.SafeFileHandle).Fingerprint != info.Fingerprint || Native.TryStat(source)?.Fingerprint != info.Fingerprint)
+            if (Native.Stamp(file.SafeFileHandle).Fingerprint != info.Fingerprint || Native.TryStamp(source)?.Fingerprint != info.Fingerprint)
                 throw new IOException("校验期间文件发生变化：" + entry.Name);
         }
         public bool Check(bool force = false)
@@ -249,7 +245,7 @@ public sealed class Hashes : IDisposable
             {
                 owner.token.ThrowIfCancellationRequested();
                 cancellation.ThrowIfCancellationRequested();
-                if (Native.TryStat(path)?.Fingerprint != info.Fingerprint)
+                if (Native.TryStamp(path, confirmPath: true)?.Fingerprint != info.Fingerprint)
                     return false;
             }
             Current();
@@ -264,7 +260,7 @@ public sealed class Hashes : IDisposable
                 Native.LinkVerified(source, target, info.Id);
             else
                 File.Move(source, target, true);
-            var after = Native.Stat(target);
+            var after = Native.TryStamp(target) ?? throw new IOException("发布目标丢失。");
             if (after.Id != info.Id)
                 throw new IOException("发布目标在处理期间发生变化：" + entry.Name);
             owner.Remember(after.Fingerprint, entry.Md5, entry.Size, owner.usn.Probe(file.SafeFileHandle, target).Key);

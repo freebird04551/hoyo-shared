@@ -49,7 +49,8 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
     internal string VerificationDatabase => Paths.Safe(DataDir, VerificationIndex);
     internal string Manifests => Paths.Safe(DataDir, "manifests");
     internal string Objects => Paths.Safe(SharedDir, "objects");
-    internal string ObjectPath(string digest) => Paths.Safe(SharedDir, $"objects/{digest[..2]}/{digest}.asset");
+    internal static string ObjectName(string digest) => $"objects/{digest[..2]}/{digest}.asset";
+    internal string ObjectPath(string digest) => Paths.Safe(SharedDir, ObjectName(digest));
     public string TransactionFile => Path.Combine(DataDir, "transaction.json");
     public const string StageMarker = ".hoyo-shared-stage.json";
     public const string MarkerTool = "HoYoShared";

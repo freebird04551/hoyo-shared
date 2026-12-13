@@ -73,6 +73,15 @@ public static partial class Native
     public static string FinalPath(string p)
     {
         using var h = Open(p);
+        return FinalPath(h);
+    }
+    internal static void ConfirmPath(SafeFileHandle handle, string expected)
+    {
+        if (!Paths.Equal(FinalPath(handle), expected))
+            throw new IOException("文件实际路径发生变化：" + expected);
+    }
+    static string FinalPath(SafeFileHandle h)
+    {
         var b = new System.Text.StringBuilder(256);
         while (true)
         {
@@ -119,12 +128,15 @@ public static partial class Native
         return info.Change;
     }
     internal static long ChangeTime(string path) { using var file = Open(path); return ChangeTime(file); }
-    internal static FileInfo Stat(SafeFileHandle handle)
+    internal sealed record FileStamp(string Id, string Fingerprint, long Length);
+    internal static FileStamp Stamp(SafeFileHandle handle) => Stamp(handle, RegularFile(handle));
+    internal static FileInfo Stat(SafeFileHandle handle) => Stat(handle, RegularFile(handle));
+    static Info RegularFile(SafeFileHandle handle)
     {
         OperationMetrics.Active.Value?.Metadata();
         if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
         if ((info.Attributes & 0x410) != 0) throw new IOException("校验对象必须是普通文件。");
-        return Stat(handle, info);
+        return info;
     }
     public static FileInfo Stat(string p)
     {
@@ -134,7 +146,9 @@ public static partial class Native
             throw new Win32Exception(Marshal.GetLastWin32Error(), p);
         return Stat(h, i);
     }
-    internal static FileInfo? TryStat(string p)
+    internal static FileInfo? TryStat(string p) => Query(p, Stat);
+    internal static FileStamp? TryStamp(string path, bool confirmPath = false) => Query(path, Stamp, confirmPath);
+    static T? Query<T>(string p, Func<SafeFileHandle, Info, T> read, bool confirmPath = false) where T : class
     {
         // Query existence and identity together; only missing files are optional.
         OperationMetrics.Active.Value?.Opened();
@@ -151,21 +165,30 @@ public static partial class Native
         if ((i.Attributes & 0x400) != 0)
             throw new IOException("资源路径含链接：" + p);
         if ((i.Attributes & 0x10) != 0) return null;
-        return Stat(h, i);
+        if (confirmPath) ConfirmPath(h, p);
+        return read(h, i);
     }
-    static FileInfo Stat(SafeFileHandle h, Info i)
+    static FileStamp Stamp(SafeFileHandle h, Info i)
     {
-        OperationMetrics.Active.Value?.Metadata((i.Attributes & 0xA00) == 0 ? 2 : 3);
-        if (!GetFileInformationByHandleEx(h, 1, out Standard s, (uint)Marshal.SizeOf<Standard>()))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+        OperationMetrics.Active.Value?.Metadata();
+        long length = ((long)i.SizeHigh << 32) | i.SizeLow;
         long time = ((long)(uint)i.Write.dwHighDateTime << 32) | (uint)i.Write.dwLowDateTime;
         if (!GetFileInformationByHandleEx(h, 18, out Identity identity, (uint)Marshal.SizeOf<Identity>()))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         UInt128 index = ((UInt128)identity.High << 64) | identity.Low;
         string id = $"{identity.Volume}:{index}";
+        return new(id, $"{id}:{length}:{time}", length);
+    }
+    static FileInfo Stat(SafeFileHandle h, Info i)
+    {
+        var stamp = Stamp(h, i);
+        OperationMetrics.Active.Value?.Metadata((i.Attributes & 0xA00) == 0 ? 1 : 2);
+        if (!GetFileInformationByHandleEx(h, 1, out Standard s, (uint)Marshal.SizeOf<Standard>()))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (s.Length != stamp.Length) throw new IOException("查询期间文件长度发生变化。");
         if ((i.Attributes & 0xA00) != 0 && GetFileInformationByHandleEx(h, 8, out Compression compression, (uint)Marshal.SizeOf<Compression>()))
             s.Allocation = compression.Size;
-        return new(id, $"{id}:{s.Length}:{time}", s.Length, s.Allocation, s.Links);
+        return new(stamp.Id, stamp.Fingerprint, s.Length, s.Allocation, s.Links);
     }
     public static void Link(string source, string target)
     {

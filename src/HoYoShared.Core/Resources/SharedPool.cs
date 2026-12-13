@@ -41,34 +41,57 @@ internal sealed class SharedPool(WorkspaceContext context)
         progress.StartCount("整理共享资源", groups.Length, "组");
         try
         {
-            foreach (var group in groups)
+            foreach (var batch in groups.Chunk(VerificationScan.BatchSize))
             {
-                ct.ThrowIfCancellationRequested();
-                var entries = group.ToList();
-                var first = entries[0];
-                progress.Report($"已共享 {bytes / 1073741824.0:F2} GiB · {first.Entry.Name}");
-                context.BeforeWrite();
-                var paths = entries.Select(entry => Paths.Safe(c.ClientDirectory(entry.Client), entry.Entry.Name)).ToArray();
-                if (!hashes.AlreadyShared(ObjectPath(first.Entry), paths, first.Entry))
+                var guards = new Hashes.VerifiedFile?[batch.Length];
+                var repairs = new List<int>();
+                try
                 {
-                    for (int at = 0; at < entries.Count; at++)
-                        if (!hashes.Matches(paths[at], entries[at].Entry))
-                            throw new IOException("共享文件校验失败。");
-                    string obj = Publish(paths[0], first.Entry, hashes);
-                    for (int at = 0; at < entries.Count; at++)
+                    for (int i = 0; i < batch.Length; i++)
                     {
+                        ct.ThrowIfCancellationRequested();
                         context.BeforeWrite();
-                        hashes.PublishVerified(obj, paths[at], entries[at].Entry, true);
+                        var first = batch[i].First().Entry;
+                        string obj = Paths.ReadPath(c.SharedDir, WorkspaceLayout.ObjectName(first.Md5));
+                        guards[i] = hashes.OpenForVerification(obj, first, ct, confirmPath: true);
+                    }
+                    hashes.PrepareKeys(guards.Select(g => g?.Key).OfType<string>());
+                    for (int i = 0; i < batch.Length; i++)
+                    {
+                        var group = batch[i];
+                        var guard = guards[i];
+                        if (guard == null || !guard.Check() || !guard.HasLinks(group.Select(x =>
+                            Paths.ReadPath(c.ClientDirectory(x.Client), x.Entry.Name)).ToArray()))
+                            repairs.Add(i);
                     }
                 }
-                shared++;
-                bytes += first.Entry.Size;
-                savedBytes += (entries.Count - 1) * first.Entry.Size;
-                progress.Advance($"已共享 {bytes / 1073741824.0:F2} GiB · {first.Entry.Name}");
+                finally { foreach (var guard in guards) guard?.Dispose(); }
+
+                // Re-resolve all write paths after releasing the read batch.
+                foreach (int index in repairs) Repair(batch[index], hashes);
+                foreach (var group in batch)
+                {
+                    shared++;
+                    bytes += group.Key.Size;
+                    savedBytes += (group.Count() - 1) * group.Key.Size;
+                    progress.Advance($"已共享 {bytes / 1073741824.0:F2} GiB · {group.First().Entry.Name}");
+                }
             }
         }
         finally { progress.EndStage(); }
         return new(version, shared, bytes, savedBytes);
+    }
+    void Repair(IEnumerable<(string Client, Entry Entry)> group, Hashes hashes)
+    {
+        var entries = group.Select(x => (Path: Paths.Safe(c.ClientDirectory(x.Client), x.Entry.Name), x.Entry)).ToArray();
+        foreach (var item in entries)
+            if (!hashes.Matches(item.Path, item.Entry)) throw new IOException("共享文件校验失败。");
+        string obj = Publish(entries[0].Path, entries[0].Entry, hashes);
+        foreach (var item in entries)
+        {
+            context.BeforeWrite();
+            hashes.PublishVerified(obj, item.Path, item.Entry, true);
+        }
     }
     public void Collect()
     {

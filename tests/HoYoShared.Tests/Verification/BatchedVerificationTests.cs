@@ -77,12 +77,18 @@ internal static class BatchedVerificationTests
         using (var hashes = new Hashes(Path.Combine(root, "Shared")))
         {
             string fingerprint = Native.Stat(pool).Fingerprint;
-            Test("Correct sharing is recognized without replacing any names", hashes.AlreadyShared(pool, [cn, global], entries[0]) && Native.Stat(pool).Fingerprint == fingerprint && Native.Stat(cn).Links == 3);
+            bool AlreadyShared(string path, string[] clients, Entry entry)
+            {
+                using var verified = hashes.VerifyForPublish(path, entry);
+                return verified != null && verified.HasLinks(clients);
+            }
+            Test("Lightweight identity matches the allocation-aware fingerprint", Native.TryStamp(pool)?.Fingerprint == fingerprint);
+            Test("Correct sharing is recognized without replacing any names", AlreadyShared(pool, [cn, global], entries[0]) && Native.Stat(pool).Fingerprint == fingerprint && Native.Stat(cn).Links == 3);
             Native.DeleteName(global); File.WriteAllBytes(global, bytes);
-            Test("An equal but independent client file still requires sharing work", !hashes.AlreadyShared(pool, [cn, global], entries[0]) && Native.Stat(global).Id != Native.Stat(pool).Id);
+            Test("An equal but independent client file still requires sharing work", !AlreadyShared(pool, [cn, global], entries[0]) && Native.Stat(global).Id != Native.Stat(pool).Id);
             Native.Link(pool, global); File.WriteAllBytes(pool, new byte[bytes.Length]);
-            Test("Common identity never substitutes for a valid resource checksum", !hashes.AlreadyShared(pool, [cn, global], entries[0]));
-            Test("A missing shared object falls back to normal preparation", !hashes.AlreadyShared(Path.Combine(root, "absent"), [cn, global], entries[0]));
+            Test("Common identity never substitutes for a valid resource checksum", !AlreadyShared(pool, [cn, global], entries[0]));
+            Test("A missing shared object falls back to normal preparation", !AlreadyShared(Path.Combine(root, "absent"), [cn, global], entries[0]));
         }
         string source = Path.Combine(root, "window"); File.WriteAllBytes(source, bytes);
         ReadOnlyMemory<byte> first, second;

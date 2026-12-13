@@ -44,11 +44,15 @@ public static class Paths
     }
     public static string Safe(string root, string relative)
     {
-        string[] bits = RelativeParts(relative);
-        string dest = Path.Combine(root, Path.Combine(bits));
+        string dest = ReadPath(root, relative);
         if (!Inside(Canonical(dest), Canonical(root)))
             throw new IOException("资源路径越界：" + relative);
-        // Reject all nested reparse points, including internal junctions, before mutation.
+        return dest;
+    }
+    // For read guards only. Confirm the resolved name on the opened handle before reading.
+    internal static string ReadPath(string root, string relative)
+    {
+        var bits = RelativeParts(relative);
         string current = root;
         foreach (string bit in bits)
         {
@@ -56,7 +60,7 @@ public static class Paths
             if (Native.IsReparsePoint(current))
                 throw new IOException("资源目录含目录链接：" + relative);
         }
-        return dest;
+        return current;
     }
     private static bool IsDevice(string s)
     {
