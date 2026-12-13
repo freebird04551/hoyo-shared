@@ -121,7 +121,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         }
         return new(header.Transaction, records);
     }
-    static async Task<string> Digest(FileStream file)
+    static string Digest(FileStream file)
     {
         file.Position = 0;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
@@ -129,22 +129,22 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         try
         {
             int count;
-            while ((count = await file.ReadAsync(buffer).ConfigureAwait(false)) != 0)
+            while ((count = file.Read(buffer)) != 0)
                 hash.AppendData(buffer, 0, count);
             return Convert.ToHexStringLower(hash.GetHashAndReset());
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
-    static async Task CopyRange(FileStream source, long offset, FileStream destination, long target, long size, byte[] buffer, CancellationToken token)
+    static void CopyRange(FileStream source, long offset, FileStream destination, long target, long size, byte[] buffer)
     {
         long done = 0;
         while (done < size)
         {
             int wanted = (int)Math.Min(buffer.Length, size - done);
-            int count = await RandomAccess.ReadAsync(source.SafeFileHandle, buffer.AsMemory(0, wanted), offset + done, token);
+            int count = RandomAccess.Read(source.SafeFileHandle, buffer.AsSpan(0, wanted), offset + done);
             if (count == 0)
                 throw new InvalidDataException("局部更新备份数据不完整。");
-            await RandomAccess.WriteAsync(destination.SafeFileHandle, buffer.AsMemory(0, count), target + done, token);
+            RandomAccess.Write(destination.SafeFileHandle, buffer.AsSpan(0, count), target + done);
             done += count;
         }
     }
@@ -362,7 +362,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                         protectedFiles.Add(file);
                         var current = Native.Stat(file.SafeFileHandle);
                         if (current.Id != record.Identity || current.Length != record.Size
-                            || Digest(file).GetAwaiter().GetResult() != record.Latest)
+                            || Digest(file) != record.Latest)
                             throw new IOException("共享更新尚未完整提交，请保留恢复数据。");
                         KnownLinks(record, current, state.Transaction);
                     }
@@ -398,10 +398,10 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                         try
                         {
                             foreach (var range in record.Ranges)
-                            { CopyRange(backup, offset, file, range.Offset, range.Size, buffer, default).GetAwaiter().GetResult(); offset += range.Size; }
+                            { CopyRange(backup, offset, file, range.Offset, range.Size, buffer); offset += range.Size; }
                             file.Flush(true);
                             boundary?.Invoke("patch-restored");
-                            if (Digest(file).GetAwaiter().GetResult() != record.Previous)
+                            if (Digest(file) != record.Previous)
                                 throw new IOException("恢复后的共享文件校验失败，请保留恢复数据。");
                         }
                         finally { ArrayPool<byte>.Shared.Return(buffer); }
