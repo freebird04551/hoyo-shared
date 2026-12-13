@@ -22,9 +22,6 @@ public sealed class Hashes : IDisposable
         this.token = token;
         this.progress = progress;
         index = new(data);
-        string retired = Paths.Safe(data, "hashes.json");
-        if (File.Exists(retired))
-            Native.DeleteName(retired);
     }
     internal static string DigestMemory(ReadOnlyMemory<byte> data) => Convert.ToHexStringLower(MD5.HashData(data.Span));
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));

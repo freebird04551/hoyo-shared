@@ -45,6 +45,14 @@ internal static class ManifestSaveTests
         var tailChanged = large with { CachedManifests = ["tail-b"] };
         Json.WriteIfChanged(path, tailChanged);
         Test("An equal-length change beyond the first buffer cannot be skipped", Native.Stat(path).Fingerprint != fingerprint && Json.Read<Manifest>(path)!.CachedManifests[0] == "tail-b");
+        var expected = JsonSerializer.SerializeToUtf8Bytes(tailChanged, Json.Options);
+        Test("Late divergence preserves the exact serialized prefix and suffix", File.ReadAllBytes(path).SequenceEqual(expected));
+        File.AppendAllText(path, "trailing");
+        Json.WriteIfChanged(path, tailChanged);
+        Test("Trailing bytes are removed even if the whole serialized prefix matched", File.ReadAllBytes(path).SequenceEqual(expected));
+        File.WriteAllBytes(path, expected[..^1]);
+        Json.WriteIfChanged(path, tailChanged);
+        Test("Truncated JSON is replaced with byte-identical output", File.ReadAllBytes(path).SequenceEqual(expected));
         File.SetAttributes(path, FileAttributes.ReadOnly);
         try
         {
@@ -84,6 +92,10 @@ internal static class ManifestSaveTests
         using var source = new Source(settings.Game, manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" }] });
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         engine.Update().GetAwaiter().GetResult();
+        string legacy = Path.Combine(settings.DataDir, "hashes.json");
+        File.WriteAllText(legacy, "legacy");
+        using (var unused = new Hashes(settings.DataDir)) { }
+        Test("Opening the verification cache leaves unrelated historical files untouched", File.ReadAllText(legacy) == "legacy");
         string installed = settings.Layout.Manifest("cn");
         fingerprint = Native.Stat(installed).Fingerprint;
         engine.Update().GetAwaiter().GetResult();

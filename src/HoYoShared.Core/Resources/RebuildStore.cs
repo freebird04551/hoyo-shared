@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Security.Cryptography;
-using System.Text.Json;
 
 namespace HoYoShared.Core;
 
@@ -29,13 +28,13 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
             return true;
         }
     }
-    static string Identity(Entry entry, string target) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+    static string Identity(Entry entry, string target) => CatalogSignatures.Digest(new
     {
         target = Path.GetFullPath(target).ToUpperInvariant(),
         entry.Size,
         entry.Md5,
         chunks = entry.Chunks.OrderBy(x => x.Offset).Select(x => new { x.Offset, x.Size, x.Md5 })
-    })));
+    });
     public long AdditionalBytes(Entry entry, string target)
     {
         if (!ValidateRoot(false))
@@ -59,7 +58,7 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
         {
             token.ThrowIfCancellationRequested();
             string name = Path.GetFileNameWithoutExtension(path);
-            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || Path.GetExtension(path) is not (".json" or ".data" or ".journal" or ".next"))
+            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || Path.GetExtension(path) is not (".data" or ".journal" or ".next"))
                 continue;
             string safe = Paths.Safe(Root, Path.GetFileName(path));
             var info = Native.Stat(safe);
@@ -72,7 +71,6 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
 
     internal sealed class Session : IDisposable
     {
-        readonly string retiredState;
         readonly Entry entry;
         readonly Chunk[] chunks;
         readonly BlockReuse reuse;
@@ -109,7 +107,6 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
             this.entry = entry;
             this.reuse = reuse;
             chunks = entry.Chunks.OrderBy(x => x.Offset).ToArray();
-            retiredState = Paths.Safe(root, identity + ".json");
             journal = new(root, identity, chunks.Length);
             DataPath = Paths.Safe(root, identity + ".data");
             lease = new(Paths.Safe(root, identity + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
@@ -306,7 +303,6 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
         {
             reuse.Register(target, chunks);
             journal.Delete();
-            File.Delete(retiredState);
         }
         public void Dispose() { file.Dispose(); lease.Dispose(); bufferGate.Dispose(); }
     }

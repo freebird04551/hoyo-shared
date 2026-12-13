@@ -53,6 +53,15 @@ internal static class RebuildCheckpointTests
                 session.Checkpoint();
                 partial = session.DataPath;
             }
+            string identity = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    target = Path.GetFullPath(target).ToUpperInvariant(), entry.Size, entry.Md5,
+                    chunks = entry.Chunks.OrderBy(x => x.Offset).Select(x => new { x.Offset, x.Size, x.Md5 })
+                })));
+            Test("Streaming identity finds existing checkpoints", Path.GetFileNameWithoutExtension(partial) == identity);
+            string untouched = Path.ChangeExtension(partial, ".json");
+            File.WriteAllText(untouched, "legacy");
             File.WriteAllText(target, "original target");
             if (corrupt)
             { using var file = File.OpenWrite(partial); file.WriteByte((byte)(blocks[0][0] ^ 1)); }
@@ -62,6 +71,9 @@ internal static class RebuildCheckpointTests
             Test(corrupt ? "Resume rechecks completed ranges and repairs only the corrupt or missing blocks" : "Resume preserves completed ranges and downloads only missing blocks",
                 source.Requests.Count == (corrupt ? 3 : 2) && !source.Requests.Contains("b1") && Hashes.Digest(target) == entry.Md5 && !File.Exists(partial)
                 && !File.GetAttributes(target).HasFlag(FileAttributes.SparseFile));
+            using (var reuse = new BlockReuse())
+                new RebuildStore(settings, reuse).Clear(default, _ => { });
+            Test("Resume and cache cleanup leave legacy JSON untouched", File.ReadAllText(untouched) == "legacy");
             Test("A completed resumed reconstruction creates no duplicate downloaded block files", !Directory.Exists(Path.Combine(settings.CacheDir, "chunks")));
         }
         var cancelled = At(Path.Combine(root, "Cancel"));

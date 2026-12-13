@@ -13,52 +13,114 @@ public static class Json
         catch (JsonException) { return default; }
     }
     public static void Write<T>(string path, T value, bool durable = false)
-        => WriteAtomic(path, file => JsonSerializer.Serialize(file, value, Options), durable);
+        => WriteAtomic(path, open => JsonSerializer.Serialize(open(), value, Options), durable);
     internal static void WriteIfChanged<T>(string path, T value, CancellationToken token = default)
-    {
-        token.ThrowIfCancellationRequested();
-        byte[] content = JsonSerializer.SerializeToUtf8Bytes(value, Options);
-        if (!SameContents(path, content, token))
-            WriteAtomic(path, file => file.Write(content), false, token);
-    }
-    static bool SameContents(string path, ReadOnlySpan<byte> content, CancellationToken token)
-    {
-        try
+        => WriteAtomic(path, open =>
         {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
-            if (file.Length != content.Length)
-                return false;
-            Span<byte> buffer = stackalloc byte[4096];
-            int offset = 0;
-            while (offset < content.Length)
+            using var original = OpenExisting(path);
+            if (original == null)
+            {
+                JsonSerializer.Serialize(open(), value, Options);
+                return;
+            }
+            using var comparison = new Comparison(original, open, token);
+            JsonSerializer.Serialize(comparison, value, Options);
+            comparison.Finish();
+        }, false, token);
+
+    static FileStream? OpenExisting(string path)
+    {
+        try { return new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    // Serialize once. On the first difference, copy the matched prefix from the
+    // locked original, then send all remaining bytes straight to the temp file.
+    sealed class Comparison(FileStream original, Func<FileStream> open, CancellationToken token) : JsonSink
+    {
+        readonly byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
+        FileStream? output;
+        long matched;
+        public override void Write(ReadOnlySpan<byte> bytes)
+        {
+            while (!bytes.IsEmpty)
             {
                 token.ThrowIfCancellationRequested();
-                int read = file.Read(buffer[..Math.Min(buffer.Length, content.Length - offset)]);
-                if (read == 0 || !buffer[..read].SequenceEqual(content.Slice(offset, read)))
-                    return false;
-                offset += read;
+                int size = Math.Min(buffer.Length, bytes.Length);
+                if (output == null)
+                {
+                    var part = buffer.AsSpan(0, size);
+                    if (original.ReadAtLeast(part, size, false) == size && bytes[..size].SequenceEqual(part))
+                        matched += size;
+                    else StartWriting();
+                }
+                output?.Write(bytes[..size]);
+                bytes = bytes[size..];
             }
-            token.ThrowIfCancellationRequested();
-            return file.ReadByte() == -1;
         }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
+        void StartWriting()
+        {
+            output = open();
+            original.Position = 0;
+            while (matched > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                int size = (int)Math.Min(buffer.Length, matched);
+                original.ReadExactly(buffer, 0, size);
+                output.Write(buffer, 0, size);
+                matched -= size;
+            }
+        }
+        public void Finish()
+        {
+            if (output == null && original.Length != matched) StartWriting();
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            base.Dispose(disposing);
+        }
     }
-    static void WriteAtomic(string path, Action<FileStream> write, bool durable, CancellationToken token = default)
+    static void WriteAtomic(string path, Action<Func<FileStream>> write, bool durable, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        FileStream? output = null;
+        FileStream Open()
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            return output = new(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        }
         try
         {
-            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                write(file);
-                file.Flush(durable);
-            }
+            write(Open);
+            token.ThrowIfCancellationRequested();
+            if (output == null) return;
+            output.Flush(durable);
+            output.Dispose();
             token.ThrowIfCancellationRequested();
             File.Move(temp, path, true);
         }
-        finally { File.Delete(temp); }
+        finally
+        {
+            output?.Dispose();
+            if (output != null) File.Delete(temp);
+        }
     }
+}
+
+internal abstract class JsonSink : Stream
+{
+    public abstract override void Write(ReadOnlySpan<byte> buffer);
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
 }
