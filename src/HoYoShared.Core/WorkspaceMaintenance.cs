@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace HoYoShared.Core;
 
-internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePreparation resources, SharedPool pool, UpdateTransaction transactions)
+internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePreparation resources, SharedPool pool)
 {
     IoScheduler io => resources.Scheduler;
     ResourceIndex Index => resources.Index;
@@ -15,10 +15,8 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     WorkspaceLayout layout => context.Layout;
     void BeforeWrite(bool force = false) => context.BeforeWrite(force);
     void Log(string message) => context.Log(message);
-    public void Complete(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Transaction? tx, string version, SharedSummary summary)
+    public void SaveInstalled(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes)
     {
-        int shared = summary.Files;
-        long bytes = summary.Bytes, savedBytes = summary.SavedBytes;
         var cachedManifests = metadata.Values.SelectMany(x => x.CachedManifests).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var client in c.ClientsInOrder)
         {
@@ -29,10 +27,11 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         Index.Prune(c.Clients.Select(client => client.Directory).ToArray());
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
-        if (tx != null)
-        {
-            transactions.Complete(tx);
-        }
+    }
+    public void Complete(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, string version, SharedSummary summary)
+    {
+        int shared = summary.Files;
+        long bytes = summary.Bytes, savedBytes = summary.SavedBytes;
         var maintenance = new MaintenanceScan(c, Index, Journal, ct);
         if (!maintenance.CanSkip(metadata))
         {

@@ -467,6 +467,44 @@ internal static class SharedPatchTests
                 Test("Matching client versions still detect and repair corrupted contents", repair.Clients.All(client => Hashes.Digest(Resource(repair, client.Id)) == Hashes.Digest(Source.Bytes(true))));
             }
         }
+        var saveFailure = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ManifestSaveFailure"));
+        var failureLayout = new WorkspaceLayout(saveFailure);
+        string installedManifest = failureLayout.Manifest("cn"), savedManifest = installedManifest + ".test-backup";
+        string committedIdentity = Native.Stat(Resource(saveFailure, "cn")).Id;
+        bool saveRejected = false;
+        using (var source = new Source(true))
+        using (var engine = new Engine(saveFailure, _ => { }, source: source)
+        {
+            IdleCheck = () => { },
+            TransactionBoundary = phase =>
+            {
+                if (phase != "committed") return;
+                File.Move(installedManifest, savedManifest);
+                Directory.CreateDirectory(installedManifest);
+            }
+        })
+        {
+            try { engine.Update().GetAwaiter().GetResult(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { saveRejected = true; }
+        }
+        var savedTransaction = Json.Read<Transaction>(failureLayout.TransactionFile);
+        Test("A failed installed-manifest save preserves committed clients and directory recovery data",
+            saveRejected && savedTransaction is { Phase: "committed" } && savedTransaction.Items.All(item => Directory.Exists(item.Backup))
+            && saveFailure.Clients.All(client => Paths.Version(client.Directory) == "2.0.0"
+                && Hashes.Digest(Resource(saveFailure, client.Id)) == Hashes.Digest(Source.Bytes(true))
+                && Native.Stat(Resource(saveFailure, client.Id)).Id == committedIdentity));
+        Directory.Delete(installedManifest);
+        File.Move(savedManifest, installedManifest);
+        Recover(saveFailure);
+        using (var source = new Source(true))
+        using (var engine = new Engine(saveFailure, _ => { }, source: source) { IdleCheck = () => { } })
+        {
+            engine.Update().GetAwaiter().GetResult();
+            Test("Post-commit recovery finishes metadata without downloading or rebuilding shared resources",
+                source.Requests.Count == 0 && Json.Read<Manifest>(installedManifest)?.Version == "2.0.0"
+                && !File.Exists(failureLayout.TransactionFile) && savedTransaction!.Items.All(item => !Directory.Exists(item.Backup))
+                && saveFailure.Clients.All(client => Native.Stat(Resource(saveFailure, client.Id)).Id == committedIdentity));
+        }
         var changedSource = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ChangedSource"));
         using (var source = new Source(true))
         using (var hashes = new Hashes(changedSource.DataDir))

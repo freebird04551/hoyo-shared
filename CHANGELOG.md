@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.5
+
+- Build immutable, per-client preparation plans containing file actions and write requirements; compute space totals from those plans and produce new snapshots when shared patches fall back or become verified.
+- Give the update transaction sole responsibility for workspace locking, write lifetime, stage ownership, patch application, directory commit and failure recovery.
+- Remove transaction dependencies from client preparation and maintenance; explicitly save installed metadata before retiring recovery data and running final maintenance.
+- Preserve existing public operations, configuration and journal formats, source priority, reconstruction policies and shared resources; cover plan isolation and metadata-save failures after commit locally.
+
 ## 0.12.4
 
 - Separate update coordination, client preparation, resource reconstruction, shared-pool publication, transaction recovery and workspace maintenance behind the existing Engine entry points.

@@ -1,9 +1,9 @@
 namespace HoYoShared.Core;
 
-// Coordinates phases. File preparation and persisted transaction transitions
-// are handled by their owners; preparation decisions live in UpdatePlan.
+// The workflow consumes completed plans. UpdateTransaction owns the write
+// lifetime and recovery; neither preparation nor maintenance can finalize it.
 internal sealed class UpdateOperation(WorkspaceContext context, ResourcePreparation resources, ClientPreparation clients,
-    SharedPool pool, SharedPatches patches, UpdateTransaction transactions, WorkspaceMaintenance maintenance)
+    SharedPool pool, UpdateTransaction transactions, WorkspaceMaintenance maintenance)
 {
     Settings c => context.Settings;
     CancellationToken ct => context.Token;
@@ -13,29 +13,6 @@ internal sealed class UpdateOperation(WorkspaceContext context, ResourcePreparat
     void BeforeWrite(bool force = false) => context.BeforeWrite(force);
     void Log(string message) => context.Log(message);
     public async Task Run()
-    {
-        c.Validate();
-        using var guard = WorkspaceLease.Acquire(c);
-        Settings.EnsureCurrent(c);
-        Library.ValidateOwnership(c);
-        context.Updating = true;
-        try
-        {
-            BeforeWrite(true);
-            transactions.Recover();
-            Preflight.Check(c, ct, message => progress.Report(message));
-            await RunCore();
-        }
-        catch (Exception error)
-        {
-            try { resources.ClearReaders(); transactions.FinishPatchesAfterFailure(); }
-            catch (Exception recovery)
-            { throw new IOException("共享资源更新尚未恢复，请保留恢复文件并重新打开管理器完成更新。", new AggregateException(error, recovery)); }
-            throw;
-        }
-        finally { context.Updating = false; }
-    }
-    async Task RunCore()
     {
         resources.ResetJobs();
         official.Progress = value => { if (value.Retry) io.Retry(); progress.Transfer(value); };
@@ -57,14 +34,16 @@ internal sealed class UpdateOperation(WorkspaceContext context, ResourcePreparat
             transactions.Begin(transaction);
             var sources = new PreparationSources(c, transaction, metadata, hashes, pool.ObjectPath, sdkCache.FilePath);
             progress.Report("规划共享资源局部更新…", true);
-            var plan = new UpdatePlan(metadata, transaction, sources, patches.PlanUpdate(metadata, hashes, transaction, ct));
-            await Prepare(plan, hashes);
+            var patches = transactions.PlanPatches(metadata, hashes, transaction);
+            await Prepare(transaction, metadata, sources, patches, hashes);
             transaction = transactions.Commit(transaction);
         }
         foreach (var client in c.ClientsInOrder.Where(client => transaction == null || !transaction.Items.Any(item => item.Region == client.Info.Id)))
             resources.Index.Add([], metadata[client.Info.Id], client.Directory, [], ct, message => progress.Report(message, true), "更新资源索引·" + client.Info.Name);
         var shared = pool.Share(metadata, hashes);
-        maintenance.Complete(metadata, hashes, transaction, version, shared);
+        maintenance.SaveInstalled(metadata, hashes);
+        if (transaction != null) transactions.Complete(transaction);
+        maintenance.Complete(metadata, hashes, version, shared);
     }
     async Task<Dictionary<string, bool>> CheckReadiness(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, VerificationProgress verification)
     {
@@ -91,21 +70,19 @@ internal sealed class UpdateOperation(WorkspaceContext context, ResourcePreparat
             readiness.Add(client.Info.Id, await Valid(client));
         return readiness;
     }
-    async Task Prepare(UpdatePlan plan, Hashes hashes)
+    async Task Prepare(Transaction transaction, IReadOnlyDictionary<string, Manifest> metadata, PreparationSources sources,
+        IReadOnlyList<SharedPatches.Plan> patches, Hashes hashes)
     {
-        var metadata = plan.Metadata;
-        var transaction = plan.Transaction;
-        var patchPaths = UpdatePlan.PatchPaths(c, plan.Patches);
         progress.Report("检查更新所需空间…", true);
-        CheckSpace(checked(clients.RequiredSpace(plan, patchPaths) + plan.Patches.Sum(patch => patch.UndoBytes)));
-        var wantedPatches = plan.Patches.SelectMany(patch => patch.Changes).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
-        var patchProviders = ResourcePreparation.Providers(metadata["cn"], wantedPatches);
-        var patchIndex = new Dictionary<(string, int), List<LocalChunk>>();
-        var applied = await patches.Apply(plan.Patches, transaction.Id, hashes, io,
-            (entry, chunk, write, token) => resources.TransferPatch(entry, chunk, write, patchIndex, patchProviders, token),
-            () => BeforeWrite(true), context.TransactionBoundary, progress, ct);
-        if (applied.Count != plan.Patches.Count)
-            CheckSpace(clients.RequiredSpace(plan, UpdatePlan.PatchPaths(c, applied)));
+        var plan = clients.CreatePlan(transaction, metadata, sources, PatchPaths(patches));
+        transactions.CheckSpace(checked(plan.RequiredBytes + patches.Sum(patch => patch.UndoBytes)));
+        var applied = await transactions.ApplyPatches(transaction, patches, hashes, metadata["cn"]);
+        if (applied.Count != patches.Count)
+        {
+            plan = clients.CreatePlan(transaction, metadata, sources, PatchPaths(applied));
+            transactions.CheckSpace(plan.RequiredBytes);
+        }
+        var verified = new HashSet<(string, string)>();
         foreach (var patch in applied)
             foreach (var reference in patch.References)
             {
@@ -113,12 +90,13 @@ internal sealed class UpdateOperation(WorkspaceContext context, ResourcePreparat
                 if (item != null)
                 {
                     var entry = metadata[reference.Client].Files.Single(entry => entry.Name == reference.Name);
-                    var source = plan.Sources.Find(item, entry);
+                    var source = sources.Find(item, entry);
                     if (source.Path == null)
                         throw new IOException("局部更新结果无法用于准备客户端。");
-                    plan.Assess(item, entry, source.Path);
+                    verified.Add((reference.Client, entry.Name));
                 }
             }
+        plan = plan.WithVerifiedPatches(verified);
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         var targets = plan.RebuildTargets();
         var wanted = targets.SelectMany(entry => entry.Chunks).Select(chunk => (chunk.Md5, chunk.Size)).Distinct().ToArray();
@@ -132,10 +110,10 @@ internal sealed class UpdateOperation(WorkspaceContext context, ResourcePreparat
         }
         resources.PlanReads(targets, index);
         var providers = ResourcePreparation.Providers(metadata["cn"], wanted.ToHashSet());
-        foreach (var item in transaction.Items)
+        foreach (var client in plan.Clients)
         {
-            await clients.Build(item, plan, hashes, index, providers);
-            context.TransactionBoundary("prepared");
+            var item = client.Item;
+            await transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers));
             hashes.Save();
             ResourcePreparation.AddIndex(index, metadata[item.Region], item.Stage, ct, message => progress.Report(message, true), "整理更新索引·" + c.Game.Client(item.Region).Name);
             resources.RefreshReads(targets, index);
@@ -143,12 +121,9 @@ internal sealed class UpdateOperation(WorkspaceContext context, ResourcePreparat
         foreach (var item in transaction.Items)
             resources.Index.Add([], metadata[item.Region], item.Root, [], ct, message => progress.Report(message, true), "更新资源索引·" + c.Game.Client(item.Region).Name);
     }
-    void CheckSpace(long bytes)
-    {
-        context.SpaceEstimate(bytes);
-        if (context.AvailableSpace() < checked(bytes + Preflight.Reserve))
-            throw new IOException($"暂存空间不足，建议至少留出 {bytes / 1073741824.0 + 2:F1} GiB。");
-    }
+    HashSet<string> PatchPaths(IEnumerable<SharedPatches.Plan> patches)
+        => patches.SelectMany(plan => plan.References.Select(reference => Paths.Safe(c.ClientDirectory(reference.Client), reference.Name)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     async Task<Dictionary<string, Manifest>> ReadManifests()
     {
         var result = new Dictionary<string, Manifest>();

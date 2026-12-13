@@ -1,12 +1,61 @@
 namespace HoYoShared.Core;
 
-internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches patches)
+// Owns the complete write lifetime: lease, preparation, directory commit,
+// patch finalization and failure recovery all use the same durable transaction.
+internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePreparation resources) : IDisposable
 {
+    readonly SharedPatches patches = new(context.Settings);
     Settings c => context.Settings;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
     void BeforeWrite(bool force = false) => context.BeforeWrite(force);
+    public async Task Run(Func<Task> execute)
+    {
+        c.Validate();
+        using var guard = WorkspaceLease.Acquire(c);
+        Settings.EnsureCurrent(c);
+        Library.ValidateOwnership(c);
+        context.Updating = true;
+        try
+        {
+            BeforeWrite(true);
+            Recover();
+            Preflight.Check(c, ct, message => progress.Report(message));
+            await execute();
+        }
+        catch (Exception error)
+        {
+            try
+            {
+                resources.ClearReaders();
+                var transaction = Read();
+                patches.Finish(transaction?.Id, transaction?.Phase == "committed", () => context.IdleCheck(), context.TransactionBoundary);
+            }
+            catch (Exception recovery)
+            { throw new IOException("共享资源更新尚未恢复，请保留恢复文件并重新打开管理器完成更新。", new AggregateException(error, recovery)); }
+            throw;
+        }
+        finally { context.Updating = false; }
+    }
+    public void CheckSpace(long bytes)
+    {
+        context.SpaceEstimate(bytes);
+        if (context.AvailableSpace() < checked(bytes + Preflight.Reserve))
+            throw new IOException($"暂存空间不足，建议至少留出 {bytes / 1073741824.0 + 2:F1} GiB。");
+    }
+    public IReadOnlyList<SharedPatches.Plan> PlanPatches(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Transaction transaction)
+        => patches.PlanUpdate(metadata, hashes, transaction, ct);
+    public Task<IReadOnlyList<SharedPatches.Plan>> ApplyPatches(Transaction transaction,
+        IReadOnlyList<SharedPatches.Plan> plans, Hashes hashes, Manifest official)
+    {
+        var wanted = plans.SelectMany(plan => plan.Changes).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
+        var providers = ResourcePreparation.Providers(official, wanted);
+        var index = new Dictionary<(string, int), List<LocalChunk>>();
+        return patches.Apply(plans, transaction.Id, hashes, resources.Scheduler,
+            (entry, chunk, write, token) => resources.TransferPatch(entry, chunk, write, index, providers, token),
+            () => BeforeWrite(true), context.TransactionBoundary, progress, ct);
+    }
     void Validate(Transaction t)
     {
         if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.Clients.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.Clients.Any(client => client.Id == x.Region)))
@@ -85,7 +134,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches 
         File.Delete(layout.TransactionFile);
         progress.Report("本次更新备份已清理。", true);
     }
-    public void ValidateStage(SwitchItem item, Transaction transaction)
+    void ValidateStage(SwitchItem item, Transaction transaction)
     {
         if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, transaction, item.Region))
             throw new IOException("更新缓存中包含无法识别的文件，已停止操作以保护现有文件。");
@@ -104,6 +153,15 @@ internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches 
         Json.Write(layout.TransactionFile, transaction, durable: true);
         context.TransactionBoundary("building");
         foreach (var item in transaction.Items) ValidateStage(item, transaction);
+    }
+    public async Task PrepareClient(SwitchItem item, Transaction transaction, Func<Task> prepare)
+    {
+        ValidateStage(item, transaction);
+        Directory.CreateDirectory(item.Stage);
+        Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker),
+            new StageMarker(WorkspaceLayout.MarkerTool, transaction.Id, item.Region, c.GameId), durable: true);
+        await prepare();
+        context.TransactionBoundary("prepared");
     }
     public Transaction Commit(Transaction transaction)
     {
@@ -131,14 +189,10 @@ internal sealed class UpdateTransaction(WorkspaceContext context, SharedPatches 
         context.TransactionBoundary("committed");
         return committed;
     }
-    public void FinishPatchesAfterFailure()
-    {
-        var transaction = Read();
-        patches.Finish(transaction?.Id, transaction?.Phase == "committed", () => context.IdleCheck(), context.TransactionBoundary);
-    }
     public void Complete(Transaction transaction)
     {
         patches.Finish(transaction.Id, true, () => BeforeWrite(true), context.TransactionBoundary);
         Cleanup(transaction);
     }
+    public void Dispose() => patches.Dispose();
 }

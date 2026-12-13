@@ -24,10 +24,15 @@ internal static class SourcePlanTests
         var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", items);
         var sources = new PreparationSources(settings, transaction, metadata, hashes,
             entry => Paths.Safe(settings.SharedDir, entry.Md5 + ".asset"), (_, entry) => Paths.Safe(Path.Combine(root, "SDK"), entry.Name));
-        var plan = new UpdatePlan(metadata, transaction, sources, []);
         void Write(string path, byte[] content) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
+        using var official = new Official(settings.Game);
+        var context = new WorkspaceContext(settings, _ => { }, default, official);
+        using var resources = new ResourcePreparation(context);
+        var clients = new ClientPreparation(context, resources, new(context));
+        string sdkFile = Paths.Safe(Path.Combine(root, "SDK"), login.Name);
+        Write(sdkFile, bytes);
+        var plan = clients.CreatePlan(transaction, metadata, sources, new HashSet<string>());
         Test("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
-        plan.Assess(item, global, sources.Find(item, global).Path);
         var download = sources.DownloadEntry(item, global);
         Test("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
         Test("Prepared downloads use the real official-server chunk layout", download.Chunks.Single().Id == "cn-chunk");
@@ -38,19 +43,29 @@ internal static class SourcePlanTests
         Write(national, bytes);
         Test("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));
         Test("Execution source lookups leave estimated rebuild targets unchanged", plan.RebuildTargets().Contains(global));
-        plan.Assess(item, global, sources.Find(item, global).Path);
-        Test("Re-estimation excludes a verified peer while retaining unresolved clients and SDK files",
-            plan.RebuildTargets().SequenceEqual([cn, login]));
+        var reused = clients.CreatePlan(transaction, metadata, sources, new HashSet<string>());
+        Test("Re-estimation returns a new reuse plan and still budgets independent SDK copies",
+            reused.RebuildTargets().Length == 0 && reused.RequiredBytes == login.Size
+            && plan.RebuildTargets().SequenceEqual([cn, global]) && plan.RequiredBytes == cn.Size + login.Size);
         Write(national, [4, 5, 6]); File.SetLastWriteTimeUtc(national, DateTime.UtcNow.AddSeconds(1));
         Test("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
-        plan.Assess(item, global, sources.Find(item, global).Path);
-        Test("Fallback re-estimation restores the missing target in transaction order", plan.RebuildTargets().SequenceEqual([cn, global, login]));
+        var fallback = clients.CreatePlan(transaction, metadata, sources, new HashSet<string>());
+        Test("Fallback re-estimation restores missing targets without changing the verified plan",
+            fallback.RebuildTargets().SequenceEqual([cn, global]) && reused.RebuildTargets().Length == 0
+            && fallback.RequiredBytes == cn.Size + login.Size && reused.RequiredBytes == login.Size);
+        var pendingPatch = clients.CreatePlan(transaction, metadata, sources, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { national, Paths.Safe(item.Root, global.Name) });
+        var patched = pendingPatch.WithVerifiedPatches(new HashSet<(string, string)> { (item.Region, global.Name) });
+        Test("Unverified patches remain conservative rebuild targets and do not charge reconstruction bytes",
+            pendingPatch.RebuildTargets().SequenceEqual([cn, global]) && pendingPatch.RequiredBytes == login.Size);
+        Test("Verified patch resolution produces a new snapshot and affects only the matching client file",
+            patched.RebuildTargets().SequenceEqual([cn]) && pendingPatch.RebuildTargets().SequenceEqual([cn, global])
+            && patched.RequiredBytes == pendingPatch.RequiredBytes);
         string own = Paths.Safe(item.Root, global.Name), staged = Paths.Safe(item.Stage, global.Name);
         Write(own, bytes); Write(staged, bytes);
         Test("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));
         Native.DeleteName(staged);
         Test("Deleting a planned staged source falls back to the current live client", Paths.Equal(sources.Find(item, global).Path!, own));
-        string sdkFile = Paths.Safe(Path.Combine(root, "SDK"), login.Name);
         Write(sdkFile, bytes);
         var bili = items.Single(x => x.Region == "bili");
         Test("Indexed SDK membership preserves independent component copies", Paths.Equal(sources.Find(bili, login).Path!, sdkFile) && !sources.CanLinkToStage(bili, login, sdkFile));

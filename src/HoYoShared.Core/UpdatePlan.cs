@@ -1,23 +1,33 @@
+using System.Collections.Immutable;
+
 namespace HoYoShared.Core;
 
-// In-memory preparation decisions for one directory transaction. Resolving a
-// source is read-only; only planning explicitly records its result here.
-internal sealed class UpdatePlan(IReadOnlyDictionary<string, Manifest> metadata, Transaction transaction,
-    PreparationSources sources, IReadOnlyList<SharedPatches.Plan> patches)
+internal enum FilePreparation { Reuse, Rebuild, Patch }
+internal sealed record PlannedFile(Entry Entry, FilePreparation Preparation, long WriteBytes);
+internal sealed record PlannedClient(SwitchItem Item, Manifest Manifest, ImmutableArray<PlannedFile> Files, long RuntimeBytes);
+
+// A completed observation of the workspace. No services, source lookups or
+// setters: execution and fallback cannot change an earlier plan.
+internal sealed class UpdatePlan(ImmutableArray<PlannedClient> clients)
 {
-    readonly HashSet<(string Client, Entry Entry)> reusable = [];
-    public IReadOnlyDictionary<string, Manifest> Metadata { get; } = metadata;
-    public Transaction Transaction { get; } = transaction;
-    public PreparationSources Sources { get; } = sources;
-    public IReadOnlyList<SharedPatches.Plan> Patches { get; } = patches;
-    public void Assess(SwitchItem item, Entry entry, string? source)
+    public ImmutableArray<PlannedClient> Clients { get; } = clients;
+    public long RequiredBytes { get; } = TotalBytes(clients);
+    static long TotalBytes(ImmutableArray<PlannedClient> clients)
     {
-        if (source == null) reusable.Remove((item.Region, entry));
-        else reusable.Add((item.Region, entry));
+        long bytes = 0;
+        foreach (var client in clients)
+        {
+            foreach (var file in client.Files) bytes = checked(bytes + file.WriteBytes);
+            bytes = checked(bytes + client.RuntimeBytes);
+        }
+        return bytes;
     }
-    public Entry[] RebuildTargets() => Transaction.Items.SelectMany(item => Metadata[item.Region].Files
-        .Where(entry => !reusable.Contains((item.Region, entry)))).ToArray();
-    public static HashSet<string> PatchPaths(Settings settings, IEnumerable<SharedPatches.Plan> patches)
-        => patches.SelectMany(plan => plan.References.Select(reference => Paths.Safe(settings.ClientDirectory(reference.Client), reference.Name)))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    public Entry[] RebuildTargets() => Clients.SelectMany(client => client.Files)
+        .Where(file => file.Preparation != FilePreparation.Reuse).Select(file => file.Entry).ToArray();
+    public UpdatePlan WithVerifiedPatches(IReadOnlySet<(string Client, string Name)> verified)
+        => new(Clients.Select(client => client with
+        {
+            Files = client.Files.Select(file => file.Preparation == FilePreparation.Patch && verified.Contains((client.Item.Region, file.Entry.Name))
+                ? file with { Preparation = FilePreparation.Reuse } : file).ToImmutableArray()
+        }).ToImmutableArray());
 }

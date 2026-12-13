@@ -5,7 +5,6 @@ public sealed class Engine : IDisposable
 {
     readonly WorkspaceContext context;
     readonly ResourcePreparation resources;
-    readonly SharedPatches patches;
     readonly UpdateTransaction transactions;
     readonly UpdateOperation updates;
     readonly WorkspaceMaintenance maintenance;
@@ -14,11 +13,10 @@ public sealed class Engine : IDisposable
         context = new(settings, report, token, source);
         resources = new(context);
         var pool = new SharedPool(context);
-        patches = new(settings);
-        transactions = new(context, patches);
-        var clients = new ClientPreparation(context, resources, pool, transactions);
-        maintenance = new(context, resources, pool, transactions);
-        updates = new(context, resources, clients, pool, patches, transactions, maintenance);
+        transactions = new(context, resources);
+        var clients = new ClientPreparation(context, resources, pool);
+        maintenance = new(context, resources, pool);
+        updates = new(context, resources, clients, pool, transactions, maintenance);
     }
     internal Action IdleCheck { get => context.IdleCheck; init => context.IdleCheck = value; }
     internal Action<string> TransactionBoundary { get => context.TransactionBoundary; init => context.TransactionBoundary = value; }
@@ -34,10 +32,10 @@ public sealed class Engine : IDisposable
     public Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index,
         Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
         => resources.Reconstruct(entry, target, index, providers, hashes);
-    public Task Update() => updates.Run();
+    public Task Update() => transactions.Run(updates.Run);
     public void Recover() => transactions.Recover();
     public object Check(bool full = false) => maintenance.Check(full);
     public object Usage() => maintenance.Usage();
     public long ClearCache() => maintenance.ClearCache();
-    public void Dispose() { patches.Dispose(); resources.Dispose(); context.Official.Dispose(); }
+    public void Dispose() { transactions.Dispose(); resources.Dispose(); context.Official.Dispose(); }
 }
