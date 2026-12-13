@@ -141,14 +141,17 @@ public static class Program
         var discoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryContinue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool delayGameDiscovery = false;
+        string? discoveryError = null;
         try
         {
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
                 ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
+                ShowError = (_, message) => discoveryError = message,
                 DirectoryFinder = (path, game, token) =>
                 {
+                    if (game == "zzz") throw new IOException("模拟识别失败");
                     if (delayGameDiscovery && game == "honkai3")
                     {
                         discoveryStarted.TrySetResult();
@@ -187,9 +190,9 @@ public static class Program
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
             AssertActionRow(window);
-            var tabs = Descendants<TabControl>(window).Single().Items.OfType<TabItem>().ToArray();
+            var tabs = Descendants<TabItem>(window).ToArray();
             var selectedTab = tabs.Single(tab => tab.IsSelected);
-            var selectedTitle = ((StackPanel)selectedTab.Header).Children.OfType<TextBlock>().Single();
+            var selectedTitle = Descendants<TextBlock>(selectedTab).Single();
             var gold = ((SolidColorBrush)window.FindResource("Accent")).Color;
             Assert("Selected game titles are gold without keyboard focus", ((SolidColorBrush)selectedTitle.Foreground).Color == gold);
             selectedTab.Focus();
@@ -237,7 +240,7 @@ public static class Program
             await Until(() => Footer(window).Text.Contains("核对官服"));
             Assert("Maintenance remains busy while work is pending", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新三服").IsEnabled);
             Assert("Game maintenance retains its disabled control appearance", ChromeOpacity(Button(window, "保存目录")) == 0.38 && ChromeOpacity(bili) == 0.45);
-            Assert("Running tasks block other game pages without disabling cancellation", Descendants<TabControl>(window).Single().Items.OfType<TabItem>().Where(x => !x.IsSelected).All(x => !x.IsEnabled) && Button(window, "取消任务").IsEnabled);
+            Assert("Running tasks block other game pages without disabling cancellation", Descendants<TabItem>(window).Where(x => !x.IsSelected).All(x => !x.IsEnabled) && Button(window, "取消任务").IsEnabled);
             gate.SetResult();
             await Until(() => !Button(window, "取消任务").IsEnabled);
             Assert("Completion clears the processing footer and leaves the manager open", Footer(window).Text == "检查更新完成" && window.IsVisible);
@@ -265,7 +268,7 @@ public static class Program
             await Until(() => Footer(window).Text.Contains("30000/30000"));
             string log = Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text;
             Assert("Thirty thousand messages do not starve UI input", input && watch.Elapsed < TimeSpan.FromSeconds(10));
-            Assert("Visible logs stay bounded", log.Length <= MainWindow.LogCharacterLimit && log.Split('\n').Length <= MainWindow.LogLineLimit + 1);
+            Assert("Visible logs stay bounded", log.Length <= PageLog.CharacterLimit && log.Split('\n').Length <= PageLog.LineLimit + 1);
             Assert("Progress bursts do not fill the task log or discard completed summaries", !log.Contains("整理共享资源") && log.Contains("实际占用：1.00 GiB"));
             Click(Button(window, "取消任务"));
             await Until(() => !Button(window, "取消任务").IsEnabled);
@@ -288,16 +291,21 @@ public static class Program
             int hiddenTransitions = 0, resizeTransitions = 0;
             contentScroll.IsVisibleChanged += (_, e) => { if (Equals(e.NewValue, false)) hiddenTransitions++; };
             SizeChangedEventHandler countResize = (_, _) => resizeTransitions++;
+            picker.SelectedValue = GameCatalog.Get("zzz");
+            await Until(() => discoveryError != null);
+            Assert("Failed discovery rolls selection back without replacing the active fields",
+                discoveryError!.Contains("模拟识别失败") && Equals(picker.SelectedValue, GameCatalog.Get("genshin"))
+                && window.IsAncestorOf(bili) && bili.IsEnabled && taskLog.Text.Contains("实际占用：1.00 GiB"));
             window.SizeChanged += countResize;
             delayGameDiscovery = true;
             var saveButton = Button(window, "保存目录");
             var updateButton = Button(window, "检查并更新三服");
-            var otherTab = picker.Items.OfType<TabItem>().Single(tab => ((GameDefinition)tab.Tag).Id == "zzz");
+            var otherTab = Descendants<TabItem>(picker).Single(tab => System.Windows.Automation.AutomationProperties.GetName(tab) == GameCatalog.Get("zzz").Name);
             var appearance = new Control[] { saveButton, updateButton, bili, otherTab }.ToDictionary(control => control, ChromeOpacity);
             var normalPixels = new Control[] { saveButton, bili, otherTab }.ToDictionary(control => control, control => RenderPixels(control));
             string savedSettings = File.ReadAllText(Path.Combine(settings.DataDir, "settings.json"));
             ManagerAction? previousRequest = requested;
-            picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "honkai3");
+            picker.SelectedValue = GameCatalog.Get("honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             bool brightnessStable = appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value);
@@ -311,14 +319,14 @@ public static class Program
             if (Environment.GetEnvironmentVariable("HOYO_SHARED_LOADING_PREVIEW") is { Length: > 0 } loadingPreview)
                 SavePreview(window, loadingPreview);
             Assert("Tab loading still disables maintenance, directory edits and repeat switching", !saveButton.IsEnabled && !updateButton.IsEnabled && !bili.IsEnabled
-                && picker.Items.OfType<TabItem>().Where(tab => !tab.IsSelected).All(tab => !tab.IsEnabled) && Button(window, "取消任务").IsEnabled);
+                && Descendants<TabItem>(picker).Where(tab => !tab.IsSelected).All(tab => !tab.IsEnabled) && Button(window, "取消任务").IsEnabled);
             Click(saveButton);
             await window.Operate(ManagerAction.Usage);
             Assert("Reentrant save and maintenance requests cannot run during a tab load", requested == previousRequest && File.ReadAllText(Path.Combine(settings.DataDir, "settings.json")) == savedSettings);
             Assert("Pending game discovery retains the previous fields and task records", window.IsAncestorOf(bili) && bili.Text == settings.ClientDirectory("bili") && taskLog.Text.Contains("实际占用：1.00 GiB"));
             Assert("Changing selection keeps the page mounted and visible", contentScroll.IsVisible && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
             Click(Button(window, "取消任务"));
-            await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled) && ((GameDefinition)((TabItem)picker.SelectedItem).Tag).Id == "genshin");
+            await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled) && ((GameDefinition)picker.SelectedValue).Id == "genshin");
             Assert("Cancelling game discovery restores selection and preserves the current page", window.IsAncestorOf(bili)
                 && taskLog.Text.Contains("实际占用：1.00 GiB") && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -326,10 +334,10 @@ public static class Program
                 && saveButton.IsEnabled && bili.IsEnabled && ChromeOpacity(Button(window, "取消任务")) == 0.38);
             discoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             discoveryContinue = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "honkai3");
+            picker.SelectedValue = GameCatalog.Get("honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             discoveryContinue.SetResult();
-            await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled));
+            await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled));
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             window.SizeChanged -= countResize;
             Assert("Completed game switches keep the same visible content host", ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
@@ -360,8 +368,8 @@ public static class Program
                 SavePreview(window, longPreview);
             }
             Assert("Game pages keep their logs separate", !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
-            picker.SelectedItem = picker.Items.OfType<TabItem>().Single(x => ((GameDefinition)x.Tag).Id == "genshin");
-            await Until(() => picker.Items.OfType<TabItem>().All(x => x.IsEnabled) && Footer(window).Text.Contains("就绪"));
+            picker.SelectedValue = GameCatalog.Get("genshin");
+            await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled) && Footer(window).Text.Contains("就绪"));
             Assert($"Returning to a shorter game page shrinks excess height ({window.Height:0.#} vs {longerPageHeight:0.#}, scroll {contentScroll.ScrollableHeight:0.#})", window.Height < longerPageHeight || contentScroll.ScrollableHeight > 1);
             Assert("Returning to a game restores its completed results", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
             double expandedHeight = window.Height;

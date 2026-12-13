@@ -17,6 +17,8 @@
 
 ## 程序结构
 
+窗口布局由 XAML 定义，区服输入框绑定页面数据。切换游戏时，识别成功后统一应用新页面，失败或取消时保留原页面和日志。
+
 桌面窗口和命令行共用 `ManagerActions` 和 `Engine`。App 的 Presentation 负责进度、摘要、用户提示和窗口表现，CommandLine 负责参数与 JSON 输出。软件版本检查独立于游戏维护任务。
 
 命令行在入口把命令名解析为 `ManagerAction`。Core 返回强类型的 `OperationResult`，窗口直接读取摘要所需字段。更新成功后由命令行转换为原有的成功标志，其余结果沿用原有 JSON 字段。

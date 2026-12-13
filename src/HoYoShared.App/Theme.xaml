@@ -106,11 +106,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabControl">
-                    <Grid KeyboardNavigation.TabNavigation="Local">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                        <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="1" />
-                        <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1" ContentSource="SelectedContent" />
-                    </Grid>
+                    <TabPanel IsItemsHost="True" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="1" />
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

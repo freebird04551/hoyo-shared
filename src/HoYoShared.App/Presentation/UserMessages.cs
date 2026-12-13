@@ -7,6 +7,19 @@ namespace HoYoShared.App;
 
 internal static class UserMessages
 {
+    public static string WithLog(string message, Exception error, string? dataDir)
+    {
+        if (dataDir == null) return message;
+        try
+        {
+            string directory = Path.Combine(dataDir, "logs");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "hoyo-last-error.log"), error.ToString());
+            return message + Environment.NewLine + "详情已保存到错误日志。";
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { return message; }
+    }
+
     public static string Error(Exception error) => error switch
     {
         HttpRequestException => "连接失败，请检查网络后重试。",

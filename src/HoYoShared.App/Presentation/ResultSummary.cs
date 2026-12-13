@@ -4,6 +4,13 @@ namespace HoYoShared.App;
 
 internal static class ResultSummary
 {
+    public static string Title(ManagerAction action) => action switch
+    {
+        ManagerAction.Update => "检查更新", ManagerAction.Check => "本地检查", ManagerAction.Verify => "完整校验",
+        ManagerAction.Usage => "统计占用", ManagerAction.ClearCache => "清理缓存",
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
+    };
+
     public static IEnumerable<string> Format(Settings settings, OperationResult result)
     {
         switch (result)
