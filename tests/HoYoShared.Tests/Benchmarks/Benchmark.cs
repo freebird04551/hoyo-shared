@@ -21,6 +21,7 @@ internal static class Benchmark
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         string output = Path.GetFullPath(args.ElementAtOrDefault(0) ?? "benchmark");
         Directory.CreateDirectory(output);
+        if (args.ElementAtOrDefault(1) == "policies") return PolicyComparison.Run(output);
         string[] names = args.ElementAtOrDefault(1) switch
         {
             "daily" => Daily, "other" => Other, null or "all" => [.. Daily, .. Other],

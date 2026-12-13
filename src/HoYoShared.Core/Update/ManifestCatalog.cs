@@ -1,9 +1,11 @@
+using System.Collections.Immutable;
+
 namespace HoYoShared.Core;
 
 // Built after SDK resolution and selection. Only this operation owns the derived indexes.
 internal sealed class ManifestCatalog(Workspace workspace, IReadOnlyDictionary<string, Manifest> manifests)
 {
-    readonly Dictionary<string, Entry[]> selected = [];
+    readonly Dictionary<string, ImmutableArray<Entry>> selected = [];
     readonly Dictionary<string, Dictionary<string, Entry>> byName = [];
     readonly Dictionary<string, Manifest?> installed = [];
     readonly Dictionary<Manifest, CatalogSignatures> signatures = new(ReferenceEqualityComparer.Instance);
@@ -22,10 +24,10 @@ internal sealed class ManifestCatalog(Workspace workspace, IReadOnlyDictionary<s
     public IReadOnlyDictionary<string, Manifest> Manifests => manifests;
     public Manifest this[string region] => manifests[region];
 
-    public Entry[] Files(string region)
+    public ImmutableArray<Entry> Files(string region)
     {
         if (!selected.TryGetValue(region, out var entries))
-            selected.Add(region, entries = manifests[region].Files.ToArray());
+            selected.Add(region, entries = manifests[region].Files.ToImmutableArray());
         return entries;
     }
 

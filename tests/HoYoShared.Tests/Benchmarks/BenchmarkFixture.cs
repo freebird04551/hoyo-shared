@@ -78,9 +78,9 @@ internal sealed class BenchmarkFixture(string root, string name)
         {
             using (source)
             {
-                var entries = data.Manifests["cn"].Files.ToArray();
-                var lookup = entries.ToDictionary(e => workspace.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
-                if (CatalogSignatures.Create(entries, default).Files.Length != lookup.Count) throw new InvalidDataException();
+                var catalog = new ManifestCatalog(workspace, data.Manifests);
+                var lookup = catalog.ByName("cn");
+                if (catalog.Signatures(catalog["cn"], default).Files.Length != lookup.Count) throw new InvalidDataException();
             }
             return;
         }
@@ -108,7 +108,7 @@ internal sealed class BenchmarkFixture(string root, string name)
             if (result.SharedFiles == 0 || File.Exists(workspace.Layout.TransactionFile)) throw new InvalidDataException("Expected a committed shared installation");
         }
         outstanding = io.ReservedBytes;
-        if (outstanding != 0 && !SpinWait.SpinUntil(() => io.ReservedBytes == 0, 5000))
+        if (outstanding != 0)
             throw new InvalidOperationException("Payload lease leak");
     }
 

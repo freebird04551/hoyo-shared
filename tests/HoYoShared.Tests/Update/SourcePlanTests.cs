@@ -32,7 +32,7 @@ internal static class SourcePlanTests
         string sdkFile = Paths.Safe(Path.Combine(root, "SDK"), login.Name);
         Write(sdkFile, bytes);
         Test("Catalog selects SDK overrides and caches one view per operation",
-            ReferenceEquals(sources.Catalog.Files("cn"), sources.Catalog.Files("cn"))
+            sources.Catalog.Files("cn") == sources.Catalog.Files("cn")
             && sources.Catalog.ByName("global")[settings.Game.Normalize(cn.Name)] == global
             && sources.Catalog.Sdk("bili", login.Name) == sdk);
         var plan = clients.CreatePlan(transaction, sources, new HashSet<string>());

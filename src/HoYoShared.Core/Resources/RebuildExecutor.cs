@@ -10,6 +10,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
     StageProgress progress => context.Progress;
     readonly Dictionary<(string, int), LocalReadPlan> windows = resolver.Windows
         ?? TaskReadPlan.Create([entry], index, resolver.Reuse.Scheduler.Policy.WindowBytes);
+    internal const int CoalesceMilliseconds = 2;
     int next, adjacent;
 
     public async Task Run(string target, Hashes? hashes, CancellationToken token)
@@ -100,7 +101,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
         }
         if (pending[ready].IsCompletedSuccessfully && pending.TryGetValue(adjacent, out var near) && !near.IsCompleted)
         {
-            await Task.WhenAny(near, Task.Delay(2, token));
+            await Task.WhenAny(near, Task.Delay(CoalesceMilliseconds, token));
             ready = FindReady();
         }
         return ready;

@@ -213,6 +213,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                                 int count = await RandomAccess.ReadAsync(file.SafeFileHandle, buffer.AsMemory(0, wanted), position, token);
                                 if (count == 0)
                                     throw new InvalidDataException("局部更新来源不完整。");
+                                if (OperationMetrics.Active.Value is { } sample && (original != null || fast))
+                                    sample.HashBytes += count;
                                 Task? oldHash = fast && original != null && plan.Previous.Size >= PatchPayloads.ParallelHashMinimumBytes && Environment.ProcessorCount > 1
                                     ? Task.Run(() => original.AppendData(buffer, 0, count)) : null;
                                 try
