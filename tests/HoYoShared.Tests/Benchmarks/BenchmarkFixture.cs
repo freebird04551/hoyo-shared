@@ -17,6 +17,8 @@ internal sealed class BenchmarkFixture(string root, string name)
     public bool Soak => name == "soak";
     bool Check => name is "check" or "fallback" or "soak";
     readonly List<(string Original, string Alias)> split = [];
+    string? replacementId;
+    string PrivatePath(string id) => Path.Combine(workspace.ClientDirectory(id), workspace.Game.Client(id).Executable);
     long? available;
     int outstanding;
     public void Initialize()
@@ -30,12 +32,12 @@ internal sealed class BenchmarkFixture(string root, string name)
         int files = name switch
         {
             "unchanged" or "check" or "fallback" or "soak" => 5000, "catalog" => 100000,
-            "large" => 25000, "deltaLarge" => 10000, "broken" or "independent" => 1000,
+            "large" => 25000, "deltaLarge" => 10000, "broken" or "independent" or "private" => 1000,
             "install" => 64, "patch" => 1, "delta1" or "delta10" => 100, _ => 8
         };
         data = new Dataset(workspace, files, name, false);
         if (name == "catalog" || Fresh) return;
-        if (Check || name is "unchanged" or "large" or "broken" or "independent" or "deltaLarge")
+        if (Check || name is "unchanged" or "large" or "broken" or "independent" or "private" or "deltaLarge")
         {
             foreach (var client in workspace.ClientsInOrder)
             {
@@ -44,8 +46,12 @@ internal sealed class BenchmarkFixture(string root, string name)
                 {
                     string path = Path.Combine(client.Directory, file.Name);
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    var (seed, size) = data.Payloads[file.Md5];
-                    File.WriteAllBytes(path, Dataset.Generate(seed, size));
+                    using var stream = File.Create(path);
+                    foreach (var chunk in file.Chunks)
+                    {
+                        var (seed, size) = data.Payloads[chunk.Md5];
+                        stream.Write(Dataset.Generate(seed, size));
+                    }
                 }
                 File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version=1.0.0\nchannel={client.Info.Channel}\n");
                 Json.Write(workspace.Layout.Manifest(client.Info.Id), manifest);
@@ -83,6 +89,18 @@ internal sealed class BenchmarkFixture(string root, string name)
             return;
         }
         foreach (var client in workspace.Clients) Directory.CreateDirectory(client.Directory);
+        if (name == "private")
+        {
+            string path = PrivatePath("global");
+            if (File.Exists(path))
+            {
+                string old = Native.Stat(path).Id;
+                File.Copy(path, path + ".replacement");
+                File.Move(path + ".replacement", path, true);
+                replacementId = Native.Stat(path).Id;
+                if (replacementId == old) throw new IOException("Expected a fresh executable identity.");
+            }
+        }
         foreach (var (original, alias) in split)
         {
             Native.DeleteName(alias);
@@ -149,11 +167,18 @@ internal sealed class BenchmarkFixture(string root, string name)
             if (name == "patch" && row["undoBytes"] == 0) throw new InvalidDataException("Patch was not applied");
             foreach (var (original, alias) in split)
                 if (Native.Stat(original).Id != Native.Stat(alias).Id) throw new IOException("Alias not repaired.");
+            if (name == "private")
+            {
+                var info = Native.Stat(PrivatePath("global"));
+                if (info.Id != replacementId || info.Links != 1 || info.Id == Native.Stat(PrivatePath("cn")).Id)
+                    throw new IOException("A private executable was linked or replaced.");
+                row["privateReplaced"] = 1;
+            }
             if (name == "runtime" && Directory.GetFiles(Path.Combine(workspace.ClientDirectory("cn"), "UserData")).Length != 10000)
                 throw new IOException("Runtime data missing.");
             if (name == "mixed" && (source.Requests != 16 || row["rebuildBytes"] == 0)) throw new IOException("Unexpected mixed reuse.");
             if (name == "deltaLarge" && source.Requests != 100) throw new IOException("Unexpected delta demand.");
-            if ((Check || name is "unchanged" or "large" or "broken" or "independent") && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
+            if ((Check || name is "unchanged" or "large" or "broken" or "independent" or "private") && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
             if (available.HasValue && row["payloadPeak"] > new MemoryPolicy(() => available.Value).PayloadBytes) throw new InvalidOperationException("Budget exceeded");
         }
         if (DelayMs > 0)
@@ -212,7 +237,7 @@ internal sealed class BenchmarkFixture(string root, string name)
                 "reorder" or "gap" => (64, 16384),
                 "delta1" or "delta10" => (4, 16384), "catalog" => (1, 16),
                 "mixed" => (4, 4 * MiB), "deltaLarge" => (4, 256),
-                "unchanged" or "check" or "fallback" or "soak" or "broken" or "independent" or "large" => (1, 256), _ => (8, MiB / 2)
+                "unchanged" or "check" or "fallback" or "soak" or "broken" or "independent" or "private" or "large" => (1, 256), _ => (8, MiB / 2)
             };
             var files = Enumerable.Range(0, count).Select(i => Make($"/StreamingAssets/{i}.blk", i * 100, parts, name == "mixed" && i % 2 == 0 ? 16384 : size)).ToArray();
             foreach (var (client, _) in workspace.ClientsInOrder)

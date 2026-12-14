@@ -8,7 +8,7 @@ internal static class Benchmark
 {
     static readonly string[] Daily = ["unchanged", "check", "fallback", "delta1"];
     static readonly string[] Other = ["delta10", "install", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill", "reorder", "gap"];
-    static readonly string[] Extended = ["large", "deltaLarge", "runtime", "mixed", "broken", "independent", "soak"];
+    static readonly string[] Extended = ["large", "deltaLarge", "runtime", "mixed", "broken", "independent", "private", "soak"];
     [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(nint process, [Out] ulong[] counters);
     static ulong[] Io()
     {
@@ -27,21 +27,27 @@ internal static class Benchmark
             "extended" => Extended, "daily" => Daily, "other" => Other, null or "all" => [.. Daily, .. Other],
             string list => list.Split(',')
         };
+        bool reverse = args.ElementAtOrDefault(4) == "candidate-first";
+        if (args.Length > 4 && !reverse) throw new ArgumentException("Expected candidate-first");
         foreach (string name in names)
         {
             if (!Daily.Contains(name) && !Other.Contains(name) && !Extended.Contains(name)) throw new ArgumentException("Unknown case " + name);
             int count = args.Length > 2 && args[2] != "auto" ? int.Parse(args[2]) : name == "soak" ? 100 : Daily.Contains(name) ? 30 : 10;
             if (count < 1) throw new ArgumentOutOfRangeException(nameof(args));
             var runs = new List<Dictionary<string, double>>();
+            string current = typeof(Benchmark).Assembly.Location;
+            // Balance fixture age and JIT warmup by reversing launch order on repeat runs.
+            using var early = reverse ? new Runner(current, name) : null;
             using var baseline = args.Length > 3 ? new Runner(args[3], name) : null;
-            using var candidate = new Runner(typeof(Benchmark).Assembly.Location, name);
-            // Keep both fixtures alive, but never perform two workloads at once.
+            using var late = reverse ? null : new Runner(current, name);
+            var candidate = early ?? late!;
+            early?.Sample();
             var control = baseline?.Sample();
+            late?.Sample();
             if (name is "reorder" or "gap" && control != null && !control.ContainsKey("seekPenalty"))
                 throw new InvalidDataException("Both test runners must use the same out-of-order workload.");
-            if (Extended.Contains(name) && control != null && !control.ContainsKey("runtimeScans"))
+            if (Extended.Contains(name) && control != null && (!control.ContainsKey("runtimeScans") || name == "private" && !control.ContainsKey("privateReplaced")))
                 throw new InvalidDataException("Extended workloads require the instrumented baseline.");
-            candidate.Sample();
             for (int i = 1; i <= count; i++)
             {
                 void Collect(Runner runner, int version)
@@ -51,9 +57,10 @@ internal static class Benchmark
                     row["sample"] = i;
                     runs.Add(row);
                 }
-                if (i % 2 == 1 && baseline != null) Collect(baseline, 0);
+                bool baselineFirst = (i % 2 == 1) != reverse;
+                if (baselineFirst && baseline != null) Collect(baseline, 0);
                 Collect(candidate, 1);
-                if (i % 2 == 0 && baseline != null) Collect(baseline, 0);
+                if (!baselineFirst && baseline != null) Collect(baseline, 0);
                 Console.WriteLine($"{name} {i}/{count}: {string.Join(" / ", runs.TakeLast(baseline == null ? 1 : 2).OrderBy(r => r["candidate"]).Select(r => r["ms"].ToString("F2")))} ms");
             }
             var columns = runs.SelectMany(r => r.Keys).Distinct().ToArray();

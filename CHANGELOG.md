@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0
+
+- Batch shared-object verification, validate resolved paths on read handles and avoid allocation queries for ordinary identity checks.
+- Reuse the runtime inventory for staging cleanup, rescan before copying and check remaining disk space on growth.
+- Stream installed-manifest comparisons and rebuild identities. Leave historical JSON files untouched.
+- Use synchronous reads and writes during patch recovery. Preserve v4 settings, storage formats, device scheduling and CLI output.
+- Extend offline NTFS benchmarks with filesystem counters, large workloads, alias repair and repeated checks.
+
 ## 0.14.0
 
 - Reuse resolved manifest views and signatures within each update. Restrict staging indexes and read plans to blocks still needed by later clients.
