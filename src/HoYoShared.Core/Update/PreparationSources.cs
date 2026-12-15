@@ -1,13 +1,13 @@
 namespace HoYoShared.Core;
 
 internal sealed class PreparationSources(Workspace settings, Transaction transaction, ManifestCatalog catalog,
-    Hashes hashes, Func<Entry, string> objectPath, Func<ChannelSdk, Entry, string> sdkPath)
+    Hashes hashes, SdkPackageCache sdkCache)
 {
     public ManifestCatalog Catalog { get; } = catalog;
-    readonly string[] priority = catalog.Manifests.Keys.OrderBy(id => id == "cn" ? 0 : 1).ToArray();
-    readonly Dictionary<string, string[]> peerRoots = catalog.Manifests.Keys.ToDictionary(id => id,
-        id => transaction.Items.SingleOrDefault(x => x.Region == id) is { } item ? new[] { item.Stage, item.Root }
-            : settings.Clients.Where(x => x.Id == id).Select(x => x.Directory).ToArray());
+    readonly (string Region, string[] Roots)[] priority = catalog.Manifests.Keys.OrderByDescending(id => id == "cn")
+        .Select(id => (id, transaction.Items.SingleOrDefault(x => x.Region == id) is { } item
+            ? new[] { item.Stage, item.Root }
+            : settings.Clients.Where(x => x.Id == id).Select(x => x.Directory).ToArray())).ToArray();
     readonly Dictionary<(string, Entry), Plan> plans = [];
 
     sealed record Plan(bool Shareable, bool Common, ChannelSdk? Sdk, Entry Download, (string[] Roots, Entry Entry)[] Peers);
@@ -17,8 +17,8 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         string name = settings.Game.Normalize(entry.Name);
         Entry? Match(IReadOnlyDictionary<string, Entry> catalog) => catalog.TryGetValue(name, out var candidate)
             && candidate.Size == entry.Size && candidate.Md5 == entry.Md5 ? candidate : null;
-        var peers = priority.Where(id => id != item.Region)
-            .Select(id => (Roots: peerRoots[id], Entry: Match(Catalog.ByName(id)))).Where(x => x.Entry != null)
+        var peers = priority.Where(peer => peer.Region != item.Region)
+            .Select(peer => (peer.Roots, Entry: Match(Catalog.ByName(peer.Region)))).Where(x => x.Entry != null)
             .Select(x => (x.Roots, Entry: x.Entry!)).ToArray();
         bool shareable = settings.Game.CanShare(entry);
         plan = new(shareable, shareable && peers.Any(x => settings.Game.CanShare(x.Entry)),
@@ -48,14 +48,14 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         if (hashes.Matches(stage, entry)) return Found(stage);
         if (plan.Common)
         {
-            string pooled = objectPath(entry);
+            string pooled = settings.Layout.ObjectPath(entry.Md5);
             if (hashes.Matches(pooled, entry)) return Found(pooled, pooled: true);
         }
         string own = Paths.Safe(item.Root, entry.Name);
         if (hashes.Matches(own, entry)) return Found(own, own: !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase));
         if (plan.Sdk is { } sdk)
         {
-            string path = sdkPath(sdk, entry);
+            string path = sdkCache.FilePath(sdk, entry);
             if (!hashes.Matches(path, entry)) throw new IOException("登录组件缓存校验失败，请重新检查更新。");
             return Found(path);
         }

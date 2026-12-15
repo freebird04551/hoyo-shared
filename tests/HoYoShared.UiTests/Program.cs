@@ -43,7 +43,7 @@ public static class Program
     }
     internal static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
-    static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
+    internal static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     internal static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     static double ChromeOpacity(Control control)
     {
@@ -83,9 +83,9 @@ public static class Program
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var image = File.Create(Path.GetFullPath(path)); encoder.Save(image);
     }
-    static async Task Until(Func<bool> ready)
+    internal static async Task Until(Func<bool> ready, int seconds = 20)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
         while (!ready())
         {
             if (DateTime.UtcNow > deadline)

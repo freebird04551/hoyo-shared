@@ -14,8 +14,9 @@ internal sealed class ProgressBuffer
         {
             if (!accepting)
                 return;
-            string summary = message.Split('\n', 2)[0].TrimEnd('\r');
-            latest = summary.Length > MaxLineLength ? summary[..MaxLineLength] + "…" : summary;
+            int end = message.IndexOf('\n');
+            var summary = message.AsSpan(0, end < 0 ? message.Length : end).TrimEnd('\r');
+            latest = summary.Length > MaxLineLength ? message[..MaxLineLength] + "…" : message[..summary.Length];
         }
     }
     public string? Drain(bool finish = false)

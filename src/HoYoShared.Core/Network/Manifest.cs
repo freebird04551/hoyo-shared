@@ -46,11 +46,9 @@ public sealed record Manifest
         {
             var excluded = ExcludedFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var categories = ExcludedCategories.ToHashSet(StringComparer.Ordinal);
+            if (Sdk != null) excluded.UnionWith(Sdk.Files.Select(e => e.Name));
             var entries = Entries.Where(e => !excluded.Contains(e.Name) && !categories.Contains(e.Category));
-            if (Sdk is null)
-                return entries;
-            var overrides = Sdk.Files.Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return entries.Where(e => !overrides.Contains(e.Name)).Concat(Sdk.Files);
+            return Sdk == null ? entries : entries.Concat(Sdk.Files);
         }
     }
     [JsonIgnore] public IEnumerable<Entry> TrackedFiles => Entries.Concat(Sdk?.Files ?? []);

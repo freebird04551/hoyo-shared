@@ -10,7 +10,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
     WorkspaceLayout layout => context.Layout;
-    public async Task<T> Run<T>(Func<Task<T>> execute)
+    public async Task<UpdateResult> Run(Func<Task<UpdateResult>> execute)
     {
         c.Validate();
         using var guard = WorkspaceLease.Acquire(c);

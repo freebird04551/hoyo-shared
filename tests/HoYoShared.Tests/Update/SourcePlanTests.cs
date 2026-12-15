@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using HoYoShared.Core;
 
 internal static class SourcePlanTests
@@ -23,14 +22,14 @@ internal static class SourcePlanTests
         var item = items.Single(x => x.Region == "global");
         using var hashes = new Hashes(settings.DataDir);
         var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", items);
-        var sources = new PreparationSources(settings, transaction, new(settings, metadata), hashes,
-            entry => Paths.Safe(settings.SharedDir, entry.Md5 + ".asset"), (_, entry) => Paths.Safe(Path.Combine(root, "SDK"), entry.Name));
         void Write(string path, byte[] content) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
         using var official = new Official(settings.Game);
+        var sdkCache = new SdkPackageCache(official, settings.CacheDir, settings.Game);
+        var sources = new PreparationSources(settings, transaction, new(settings, metadata), hashes, sdkCache);
         var context = new WorkspaceContext(settings, _ => { }, default, official);
         using var resources = new ResourcePreparation(context);
         var clients = new ClientPreparation(context, resources, new(context));
-        string sdkFile = Paths.Safe(Path.Combine(root, "SDK"), login.Name);
+        string sdkFile = sdkCache.FilePath(sdk, login);
         Write(sdkFile, bytes);
         tests.Check("Catalog selects SDK overrides and caches one view per operation",
             sources.Catalog.Files("cn") == sources.Catalog.Files("cn")
@@ -108,9 +107,7 @@ internal static class SourcePlanTests
         Directory.CreateDirectory(target);
         var linked = global with { Name = "linked/common.blk" };
         sources.Find(item, linked);
-        using (var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
-        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!)
-        { process.WaitForExit(); if (process.ExitCode != 0) throw new Exception(process.StandardError.ReadToEnd()); }
+        TestDirectory.CreateJunction(link, target);
         try { tests.Check("A cached source plan still rejects a junction introduced between phases", TestRun.FailsWith<IOException>(() => sources.Find(item, linked))); }
         finally { Directory.Delete(link); }
         return tests.Passed;

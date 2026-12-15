@@ -134,20 +134,23 @@ public static partial class Native
     }
     internal static FileStamp Stamp(SafeFileHandle handle) => Stamp(handle, RegularFile(handle));
     internal static FileInfo Stat(SafeFileHandle handle) => Stat(handle, RegularFile(handle));
-    static Info RegularFile(SafeFileHandle handle)
+    static Info ReadInfo(SafeFileHandle handle, string? path = null)
     {
         OperationMetrics.Active.Value?.Metadata();
-        if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (GetFileInformationByHandle(handle, out var info)) return info;
+        int code = Marshal.GetLastWin32Error();
+        throw path == null ? new Win32Exception(code) : new Win32Exception(code, path);
+    }
+    static Info RegularFile(SafeFileHandle handle)
+    {
+        var info = ReadInfo(handle);
         if ((info.Attributes & 0x410) != 0) throw new IOException("校验对象必须是普通文件。");
         return info;
     }
     public static FileInfo Stat(string p)
     {
         using var h = Open(p);
-        OperationMetrics.Active.Value?.Metadata();
-        if (!GetFileInformationByHandle(h, out var i))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), p);
-        return Stat(h, i);
+        return Stat(h, ReadInfo(h, p));
     }
     internal static FileInfo? TryStat(string p) => Query(p, Stat);
     internal static FileStamp? TryStamp(string path, bool confirmPath = false) => Query(path, Stamp, confirmPath);
@@ -162,9 +165,7 @@ public static partial class Native
             if (code is 2 or 3) return null;
             throw new Win32Exception(code, p);
         }
-        OperationMetrics.Active.Value?.Metadata();
-        if (!GetFileInformationByHandle(h, out var i))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), p);
+        var i = ReadInfo(h, p);
         if ((i.Attributes & 0x400) != 0)
             throw new IOException("资源路径含链接：" + p);
         if ((i.Attributes & 0x10) != 0) return null;

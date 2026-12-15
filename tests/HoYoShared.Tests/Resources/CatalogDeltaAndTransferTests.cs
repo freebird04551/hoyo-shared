@@ -160,7 +160,7 @@ internal static class CatalogDeltaAndTransferTests
         var settings = TestFixtures.Workspace(workspace, "genshin", "cn");
         byte[] bytes = new byte[64 * 4096];
         new Random(1240).NextBytes(bytes);
-        var chunks = Enumerable.Range(0, 64).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.Digest(bytes.AsSpan(i * 4096, 4096).ToArray()) }).ToList();
+        var chunks = Enumerable.Range(0, 64).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.DigestMemory(bytes.AsMemory(i * 4096, 4096)) }).ToList();
         var entryMixed = new Entry { Name = "mixed", Size = bytes.Length, Md5 = Hashes.Digest(bytes), Chunks = chunks };
         string partial;
         using (var reuse = new BlockReuse())

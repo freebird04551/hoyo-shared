@@ -34,7 +34,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         string versionLabel = result.Version == "mixed" ? string.Join("、", c.ClientsInOrder.Select(x => x.Info.Name + " " + metadata[x.Info.Id].Version)) : result.Version;
         context.Log($"{c.ScopeName}已就绪：{versionLabel}，共用 {result.SharedFiles} 项共享资源（{result.SharedBytes / 1073741824.0:F2} GiB）。");
     }
-    public async Task<CheckResult> CheckAsync(bool full = false)
+    public async Task<CheckResult> CheckAsync(bool full)
     {
         using var guard = WorkspaceLease.Acquire(c);
         c.EnsureCurrent();
@@ -43,6 +43,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         OperationMetrics.Active.Value?.Next("check");
         var verification = new VerificationProgress(context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
+        var scan = new VerificationScan(hashes, resources.Scheduler, verification, resources.Index, context.Journal);
         List<ClientCheck> results = [];
         foreach (var client in c.ClientsCnFirst)
         {
@@ -53,7 +54,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 continue;
             }
             var files = meta.Files.ToList();
-            var checkedFiles = await new VerificationScan(hashes, resources.Scheduler, verification, resources.Index, context.Journal).Run(client.Directory, files,
+            var checkedFiles = await scan.Run(client.Directory, files,
                 (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct);
             List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();
             results.Add(new(client.Info.Id, Paths.Version(client.Directory),
@@ -123,14 +124,14 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
                 context.BeforeWrite();
                 yield return Paths.Safe(client.Directory, file.Name);
             }
-        foreach (string file in Paths.Files(context.Layout.Objects, ct))
+        foreach (string file in Paths.Files(layout.Objects, ct))
         {
             context.BeforeWrite();
             yield return file;
         }
         var sdkCache = new SdkPackageCache(context.Official, c.CacheDir, c.Game);
-        foreach (var sdk in metadata.Values.Select(x => x.Sdk).Where(x => x != null))
-            foreach (var file in sdk!.Files)
+        foreach (var sdk in metadata.Values.Select(x => x.Sdk).OfType<ChannelSdk>())
+            foreach (var file in sdk.Files)
                 yield return sdkCache.FilePath(sdk, file);
     }
 }

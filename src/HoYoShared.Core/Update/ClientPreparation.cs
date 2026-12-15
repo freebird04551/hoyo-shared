@@ -7,7 +7,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    void WriteConfig(SwitchItem item, Manifest latest)
+    static void WriteConfig(SwitchItem item, ClientInfo client, Manifest latest)
     {
         string config = Path.Combine(item.Root, "config.ini");
         var text = File.Exists(config) ? File.ReadLines(config).ToList() : [];
@@ -17,7 +17,6 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             text.Add("[General]");
             begin = text.Count - 1;
         }
-        var client = c.Game.Client(item.Region);
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", latest.Version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
         if (latest.Sdk?.Version is { } sdkVersion)
             values["sdk_version"] = sdkVersion;
@@ -69,6 +68,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Action<long> checkSpace)
     {
         var item = client.Item;
+        var info = c.Game.Client(item.Region);
         var files = TaskReadPlan.Order(client.Files.Select(file => file.Entry), index).ToList();
         var kept = files.Select(x => x.Name).Concat(client.Runtime.Select(x => x.Name))
             .Append("config.ini").Append(WorkspaceLayout.StageMarker).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -78,7 +78,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             if (!kept.Contains(Path.GetRelativePath(item.Stage, path).Replace('\\', '/')))
                 Native.DeleteName(path);
         }
-        progress.StartPreparation(c.Game.Client(item.Region).Name, files);
+        progress.StartPreparation(info.Name, files);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // File and block concurrency follow memory pressure; payloads have a separate byte budget.
         var pending = new List<Task<(Entry Entry, string Destination, bool Common)>>(2);
@@ -93,7 +93,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             if (!hashes.Matches(destination, entry))
                 throw new IOException("暂存文件校验失败：" + entry.Name);
             if (common)
-                hashes.PublishVerified(pool.Publish(destination, entry, hashes), destination, entry, true);
+                hashes.LinkVerified(pool.Publish(destination, entry, hashes), destination, entry);
             progress.Prepared(entry);
         }
         async Task CompleteNext()
@@ -122,7 +122,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 if (source != null)
                 {
                     if (found.CanLink)
-                        hashes.PublishVerified(source, dest, e, true);
+                        hashes.LinkVerified(source, dest, e);
                     else
                         Copy(source, dest, "复制独立文件");
                     // Publishing a verified pool link already checked the destination identity.
@@ -151,9 +151,9 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             progress.EndStage();
         }
         CopyRuntime(client, sources.Catalog, checkSpace);
-        progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
-        WriteConfig(item, sources.Catalog[item.Region]);
-        c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), sources.Catalog.Files(item.Region), c.Config.Languages.ToArray());
+        progress.Report("写入客户端版本配置：" + info.Name, true);
+        WriteConfig(item, info, sources.Catalog[item.Region]);
+        c.Game.WriteAudioRecord(item.Stage, info, sources.Catalog.Files(item.Region), c.Config.Languages.ToArray());
     }
     void CopyRuntime(PlannedClient client, ManifestCatalog catalog, Action<long> checkSpace)
     {

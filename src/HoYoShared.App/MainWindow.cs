@@ -114,7 +114,7 @@ public sealed partial class MainWindow : Window
             {
                 ApplyPage(page);
                 locations.IsExpanded = true;
-                if (page.Notes.Count > 0) Append(string.Join(Environment.NewLine, page.Notes));
+                if (page.Notes.Count > 0) Append(page.Notes);
                 if (config == null) Append("请选择游戏目录并保存。");
                 StatusText.Text = config != null ? "就绪" : "请设置目录";
             }, pageSwitch: target.Id != game.Id);
@@ -220,7 +220,7 @@ public sealed partial class MainWindow : Window
         string cancelledMessage = "已取消。", bool pageSwitch = false)
     {
         if (Busy) return;
-        var operation = cancellation = new CancellationTokenSource();
+        using var operation = cancellation = new CancellationTokenSource();
         SetValue(PageLoadingKey, pageSwitch);
         RefreshControls();
         StatusText.Text = initial;
@@ -237,18 +237,16 @@ public sealed partial class MainWindow : Window
         finally
         {
             cancellation = null;
-            operation.Dispose();
             RefreshControls();
             SetValue(PageLoadingKey, false);
             if (heightFitQueued) FitHeightToContent();
             if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
         }
     }
-    void Append(string message)
+    void Append(params IEnumerable<string> messages)
     {
-        if (!Dispatcher.CheckAccess())
-            throw new InvalidOperationException("界面日志必须从界面线程写入。");
-        History.Append(message);
+        Dispatcher.VerifyAccess();
+        foreach (string message in messages) History.Append(message);
         RenderLog();
     }
     void RenderLog()
@@ -280,7 +278,7 @@ public sealed partial class MainWindow : Window
         await RunTask(task + "…", (report, token) => Task.Run(() => OperationExecutor(selected, action, report, token), token), result =>
         {
             StatusText.Text = task + "完成";
-            foreach (string line in ResultSummary.Format(selected, result)) Append(line);
+            Append(ResultSummary.Format(selected, result));
         }, "已取消，可稍后重试。");
     }
     void RefreshControls()

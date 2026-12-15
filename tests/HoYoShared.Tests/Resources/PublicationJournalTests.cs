@@ -49,8 +49,7 @@ internal static class PublicationJournalTests
         journal.Append(batch, completed);
         tests.Check("Resume deltas compact at a bounded size and retain the latest state", new FileInfo(path).Length <= snapshot.Length + 65536 && new ResumeJournal(root, identity, completed.Length).Read().SequenceEqual(completed));
         string alias = Path.Combine(root, "journal-alias"); Native.Link(path, alias);
-        bool rejected = false;
-        try { new ResumeJournal(root, identity, completed.Length).Read(); } catch (IOException) { rejected = true; }
+        bool rejected = TestRun.FailsWith<IOException>(() => new ResumeJournal(root, identity, completed.Length).Read());
         tests.Check("A linked resume journal is rejected without modifying the other name", rejected && File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(alias)));
 
         string data = Path.Combine(root, "Data"), source = Path.Combine(root, "source"), target = Path.Combine(root, "target");
@@ -61,8 +60,7 @@ internal static class PublicationJournalTests
         using var hashes = new Hashes(data, progress: (_, bytes) => { if (bytes > 0) reads++; });
         using (var verified = hashes.VerifyForPublish(source, entry, true)!)
         {
-            bool blocked = false;
-            try { using var writer = File.OpenWrite(source); } catch (IOException) { blocked = true; }
+            bool blocked = TestRun.FailsWith<IOException>(() => File.OpenWrite(source).Dispose());
             int before = reads;
             verified.Publish(target, false);
             tests.Check("Verification retains its write guard through publication without rehashing", blocked && before > 0 && reads == before && Hashes.Digest(target) == entry.Md5 && !File.Exists(source));
@@ -73,8 +71,7 @@ internal static class PublicationJournalTests
         using (var verified = hashes.VerifyForPublish(source, entry, true)!)
         {
             string moved = source + ".moved"; File.Move(source, moved); File.WriteAllText(source, "replacement");
-            rejected = false;
-            try { verified.Publish(target, false); } catch (IOException) { rejected = true; }
+            rejected = TestRun.FailsWith<IOException>(() => verified.Publish(target, false));
             tests.Check("Changing the source name after verification preserves the live target", rejected && Hashes.Digest(target) == entry.Md5 && File.ReadAllText(source) == "replacement");
         }
         File.WriteAllBytes(source, content);
@@ -83,8 +80,8 @@ internal static class PublicationJournalTests
         using var cancel = new CancellationTokenSource();
         using (var verified = hashes.VerifyForPublish(source, entry, true, cancel.Token)!)
         {
-            cancel.Cancel(); bool stopped = false;
-            try { verified.Publish(target, false); } catch (OperationCanceledException) { stopped = true; }
+            cancel.Cancel();
+            bool stopped = TestRun.FailsWith<OperationCanceledException>(() => verified.Publish(target, false));
             tests.Check("Cancellation between verification and publication preserves both names", stopped && File.Exists(source) && Hashes.Digest(target) == entry.Md5);
         }
         return tests.Passed;

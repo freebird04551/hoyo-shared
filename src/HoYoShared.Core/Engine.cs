@@ -51,7 +51,7 @@ public sealed class Engine : IDisposable
             OperationMetrics.Active.Value?.Next("plan");
             transaction = Transactions.Create(readiness, transaction);
             Transactions.Begin(transaction);
-            var sources = new PreparationSources(c, transaction, catalog, hashes, pool.ObjectPath, sdkCache.FilePath);
+            var sources = new PreparationSources(c, transaction, catalog, hashes, sdkCache);
             progress.Report("规划共享资源局部更新…", true);
             var patches = PatchPlanner.Create(c, catalog, hashes, transaction, ct);
             applied = await Prepare(transaction, sources, patches, hashes);
@@ -67,7 +67,7 @@ public sealed class Engine : IDisposable
         if (transaction != null) Transactions.Complete(transaction);
         // Retiring pool and backup names can change the NTFS cache key after the last handle closes.
         foreach (var patch in applied)
-            if (!hashes.Matches(pool.ObjectPath(patch.Latest), patch.Latest))
+            if (!hashes.Matches(c.Layout.ObjectPath(patch.Latest.Md5), patch.Latest))
                 throw new IOException("共享文件在提交后发生变化，请重新检查。");
         OperationMetrics.Active.Value?.Next("cleanup");
         maintenance.Complete(metadata, hashes, result);

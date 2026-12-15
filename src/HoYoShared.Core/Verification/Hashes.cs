@@ -109,10 +109,10 @@ public sealed class Hashes : IDisposable
                 Save();
         }
     }
-    internal void PublishVerified(string source, string target, Entry entry, bool link)
+    internal void LinkVerified(string source, string target, Entry entry)
     {
         using var verified = VerifyForPublish(source, entry) ?? throw new IOException("发布来源校验失败：" + entry.Name);
-        verified.Publish(target, link);
+        verified.Publish(target, link: true);
     }
     // The read path is only valid together with the resolved-name check on the opened handle.
     internal (string Path, VerifiedFile? File) OpenForScan(string root, string relative, Entry entry, CancellationToken cancellation)
@@ -120,7 +120,7 @@ public sealed class Hashes : IDisposable
         string path = Paths.ReadPath(root, relative);
         return (path, OpenForVerification(path, entry, cancellation, confirmPath: true));
     }
-    internal VerifiedFile? OpenForVerification(string source, Entry entry, CancellationToken cancellation = default, bool confirmPath = false)
+    internal VerifiedFile? OpenForVerification(string source, Entry entry, CancellationToken cancellation, bool confirmPath = false)
     {
         token.ThrowIfCancellationRequested();
         cancellation.ThrowIfCancellationRequested();

@@ -21,16 +21,16 @@ internal static class StagingAndPublicationTests
         {
             await engine.Reconstruct(rebuilt, destination, [], [], hashes);
             int verifiedReads = reads;
-            tests.Check("Reconstructed files reuse their completed whole-file verification after rename", () => verifiedReads > 1
+            tests.Check("Reconstructed files reuse their completed whole-file verification after rename", verifiedReads > 1
                 && hashes.Matches(destination, rebuilt) && reads == verifiedReads);
             string alias = destination + ".alias";
-            hashes.PublishVerified(destination, alias, rebuilt, true);
-            tests.Check("Publishing the verified file through a hardlink needs no second content read", () => hashes.Matches(alias, rebuilt) && reads == verifiedReads);
-            tests.Check("A forced full verification still reads the reconstructed file", () => hashes.Matches(destination, rebuilt, true) && reads > verifiedReads);
+            hashes.LinkVerified(destination, alias, rebuilt);
+            tests.Check("Publishing the verified file through a hardlink needs no second content read", hashes.Matches(alias, rebuilt) && reads == verifiedReads);
+            tests.Check("A forced full verification still reads the reconstructed file", hashes.Matches(destination, rebuilt, true) && reads > verifiedReads);
             verifiedReads = reads;
             File.WriteAllBytes(destination, new byte[rebuilt.Size]);
             File.SetLastWriteTimeUtc(destination, DateTime.UtcNow.AddSeconds(3));
-            tests.Check("Changed reconstructed data invalidates the reused verification", () => !hashes.Matches(destination, rebuilt) && reads > verifiedReads);
+            tests.Check("Changed reconstructed data invalidates the reused verification", !hashes.Matches(destination, rebuilt) && reads > verifiedReads);
             File.Delete(alias);
         }
         Write(destination, Encoding.UTF8.GetBytes("existing destination"));
@@ -45,7 +45,7 @@ internal static class StagingAndPublicationTests
             tests.Check("Cancelling reconstructed-file verification retains the destination and clears partial output", await Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes))
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
             hashes.Save();
-            tests.Check("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));
+            tests.Check("Interrupted reconstructed-file verification never seeds a completed hash", !File.Exists(Path.Combine(cancelledData, "verification.db")));
         }
 
         var settings = Workspace.Create(Path.Combine(root, "Staging"), game.Id,
@@ -79,14 +79,14 @@ internal static class StagingAndPublicationTests
                 && settings.Clients.All(x => Paths.Version(x.Directory) == "1.0.0")
                 && Native.Stat(Path.Combine(layout.Stage("cn"), game.Client("cn").Executable)).Id == original["cn"]);
         }
-        tests.Check("Space estimates exclude linked own files and duplicate chunk-cache writes", () => estimated == 2 * patch.Length + 2 * coupled.Length + 2 * preferences.Length);
+        tests.Check("Space estimates exclude linked own files and duplicate chunk-cache writes", estimated == 2 * patch.Length + 2 * coupled.Length + 2 * preferences.Length);
         string stagedPlugin = Paths.Safe(layout.Stage("cn"), game.Client("cn").DataDirectory + "/Plugins/PCGameSDK.dll");
         string ownPlugin = Paths.Safe(cn, game.Client("cn").DataDirectory + "/Plugins/PCGameSDK.dll");
-        tests.Check("Unchanged login files reuse only their own client's independent file", () => Native.Stat(stagedPlugin).Id == Native.Stat(ownPlugin).Id
+        tests.Check("Unchanged login files reuse only their own client's independent file", Native.Stat(stagedPlugin).Id == Native.Stat(ownPlugin).Id
             && Native.Stat(stagedPlugin).Id != Native.Stat(Paths.Safe(global, game.Client("global").DataDirectory + "/Plugins/PCGameSDK.dll")).Id);
-        tests.Check("Runtime data remains an independent staged copy", () => Native.Stat(Path.Combine(layout.Stage("cn"), "prefs.txt")).Id != Native.Stat(Path.Combine(cn, "prefs.txt")).Id
+        tests.Check("Runtime data remains an independent staged copy", Native.Stat(Path.Combine(layout.Stage("cn"), "prefs.txt")).Id != Native.Stat(Path.Combine(cn, "prefs.txt")).Id
             && File.ReadAllText(Path.Combine(cn, "config.ini")).Contains("game_version=1.0.0"));
-        tests.Check("Pre-existing cross-client links on program files are detached during staging", () => Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
+        tests.Check("Pre-existing cross-client links on program files are detached during staging", Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
         using (var engine = new Engine(settings, _ => { }, source: new MultiGameOfficial(game, manifests, data))
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); } } })
             tests.Check("A failed switch restores linked original files and their previous configurations", await Rejected(engine.Update)
@@ -97,12 +97,12 @@ internal static class StagingAndPublicationTests
         var preparationMessages = new List<string>();
         using (var engine = new Engine(settings, preparationMessages.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
             await engine.Update();
-        tests.Check("Resuming verified staging advances each client's real preparation count to completion", () => new[] { "官服", "国际服" }
+        tests.Check("Resuming verified staging advances each client's real preparation count to completion", new[] { "官服", "国际服" }
             .All(name => preparationMessages.Any(message => message.StartsWith("准备" + name + " 100.0% · 5/5 文件"))));
-        tests.Check("Resuming commits reused own files and preserves read-only attributes", () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0"
+        tests.Check("Resuming commits reused own files and preserves read-only attributes", settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0"
             && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
             && File.GetAttributes(Path.Combine(cn, game.Client("cn").Executable)).HasFlag(FileAttributes.ReadOnly));
-        tests.Check("Completed updates retain independent programs and clear only transaction backups", () => Native.Stat(Path.Combine(cn, "coupled.dll")).Id != Native.Stat(Path.Combine(global, "coupled.dll")).Id
+        tests.Check("Completed updates retain independent programs and clear only transaction backups", Native.Stat(Path.Combine(cn, "coupled.dll")).Id != Native.Stat(Path.Combine(global, "coupled.dll")).Id
             && File.ReadAllText(Path.Combine(cn, "prefs.txt")) == "latest preferences"
             && !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
 

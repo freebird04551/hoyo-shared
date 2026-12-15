@@ -12,12 +12,6 @@ namespace HoYoShared.UiTests;
 
 internal static class SoftwareUpdateTests
 {
-    static string Status(Window window) => Descendants<TextBlock>(window).Single(x => x.Name == "StatusText").Text;
-    static async Task Until(Func<bool> ready)
-    {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!ready()) await Task.Delay(15, limit.Token);
-    }
     static HttpResponseMessage Response(string text, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(text) };
     static string Release(string tag, bool draft = false, bool prerelease = false) => JsonSerializer.Serialize(new { tag_name = tag, draft, prerelease, html_url = "https://example.invalid/untrusted" });
     public static async Task Run()
@@ -73,31 +67,31 @@ internal static class SoftwareUpdateTests
                 OperationExecutor = async (_, _, report, token) => { report("维护进行中…"); await maintenance.Task.WaitAsync(token); return new UsageResult(0, 0, 0, 0, 0); }
             };
             window.Show();
-            await Until(() => calls == 1);
+            await Until(() => calls == 1, 10);
             Assert("Opening the window starts one software update check without blocking maintenance", Button(window, "检查并更新两服").IsEnabled && !Button(window, "检查软件更新").IsEnabled);
             await window.CheckSoftwareUpdates();
             Assert("Concurrent software update checks share the pending request", calls == 1);
             var running = window.Operate(ManagerAction.Usage);
             initial.SetResult(new Version(SoftwareUpdates.CurrentVersion.Major + 1, 0, 0));
-            await Until(() => Button(window, "前往 GitHub").Visibility == Visibility.Visible);
-            Assert("Automatic results never overwrite active game-maintenance progress or open a browser", !Status(window).Contains("发现新版") && Button(window, "取消任务").IsEnabled && opened == 0);
+            await Until(() => Button(window, "前往 GitHub").Visibility == Visibility.Visible, 10);
+            Assert("Automatic results never overwrite active game-maintenance progress or open a browser", !Footer(window).Text.Contains("发现新版") && Button(window, "取消任务").IsEnabled && opened == 0);
             maintenance.SetResult(); await running;
             string taskHistory = Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text;
             Click(Button(window, "前往 GitHub"));
             Assert("The release page opens only after the user clicks its button", opened == 1);
             check = _ => Task.FromResult(SoftwareUpdates.CurrentVersion);
             await window.CheckSoftwareUpdates();
-            Assert("Manual checks report the installed version and hide the download link when current", Status(window).Contains(SoftwareUpdates.CurrentVersion.ToString()) && Status(window).Contains("暂无软件更新") && Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
+            Assert("Manual checks report the installed version and hide the download link when current", Footer(window).Text.Contains(SoftwareUpdates.CurrentVersion.ToString()) && Footer(window).Text.Contains("暂无软件更新") && Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
             check = _ => Task.FromResult(new Version(0, 0, 0)); await window.CheckSoftwareUpdates();
             Assert("A locally newer build is never offered a downgrade", Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
             check = _ => Task.FromResult(new Version(SoftwareUpdates.CurrentVersion.Major + 1, 0, 0));
             await window.CheckSoftwareUpdates();
-            Assert("Available updates remain visible in the footer and release link", Status(window).Contains("发现新版") && Button(window, "前往 GitHub").Visibility == Visibility.Visible);
+            Assert("Available updates remain visible in the footer and release link", Footer(window).Text.Contains("发现新版") && Button(window, "前往 GitHub").Visibility == Visibility.Visible);
             check = _ => Task.FromException<Version>(new HttpRequestException("fixture network failure"));
             await window.CheckSoftwareUpdates();
-            Assert("A manual check failure is explicit and releases the check button", Status(window) == "软件更新检查失败" && Button(window, "检查软件更新").IsEnabled);
+            Assert("A manual check failure is explicit and releases the check button", Footer(window).Text == "软件更新检查失败" && Button(window, "检查软件更新").IsEnabled);
             check = _ => Task.FromException<Version>(new TaskCanceledException("fixture HTTP timeout")); await window.CheckSoftwareUpdates();
-            Assert("Software network timeouts are not reported as user cancellation or success", Status(window) == "软件更新检查失败");
+            Assert("Software network timeouts are not reported as user cancellation or success", Footer(window).Text == "软件更新检查失败");
             Assert("Software update successes and failures preserve game task history", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text == taskHistory);
             Assert("Software checks do not write game configuration", File.ReadAllText(settings.Layout.ConfigFile) == originalConfig);
             window.Close();
@@ -107,8 +101,8 @@ internal static class SoftwareUpdateTests
                 ShowActivated = false, ShowInTaskbar = false, Left = -20000, WindowStartupLocation = WindowStartupLocation.Manual,
                 SoftwareUpdateChecker = _ => { calls++; return Task.FromException<Version>(new HttpRequestException("offline")); }
             };
-            window.Show(); await Until(() => calls == 1 && Button(window, "检查软件更新").IsEnabled);
-            Assert("Startup update failures are quiet and leave the manager ready", Status(window) == "就绪" && Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
+            window.Show(); await Until(() => calls == 1 && Button(window, "检查软件更新").IsEnabled, 10);
+            Assert("Startup update failures are quiet and leave the manager ready", Footer(window).Text == "就绪" && Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
             await window.CheckSoftwareUpdates(true); await Task.Delay(250);
             Assert("Automatic checks run once per window without periodic retries", calls == 1);
             window.Close();
@@ -128,7 +122,7 @@ internal static class SoftwareUpdateTests
             };
             window.Closed += (_, _) => closed = true;
             window.Show(); await started.Task;
-            window.Close(); await Until(() => stopped.Task.IsCompleted && closed);
+            window.Close(); await Until(() => stopped.Task.IsCompleted && closed, 10);
             Assert("Closing cancels a pending startup update check and closes immediately", closed && stopped.Task.IsCompletedSuccessfully);
         }
         finally { window?.Close(); Paths.DeleteTree(root, Path.GetTempPath()); }

@@ -18,17 +18,20 @@ internal static class SharedPatchTests
                 bytes.AsSpan(BlockSize * 2, BlockSize).Fill(137);
             return bytes;
         }
-        public Manifest Manifest(string client)
+        byte[] ResourceBytes(string client)
         {
             byte[] resource = Bytes(updated && !(divergent && client == "global"));
-            if (updated && resized)
-                resource = [.. resource, 123];
+            return updated && resized ? [.. resource, 123] : resource;
+        }
+        public Manifest Manifest(string client)
+        {
+            byte[] resource = ResourceBytes(client);
             var chunks = new List<Chunk>();
             int step = updated && moved ? BlockSize / 2 : BlockSize;
             for (int offset = 0; offset < resource.Length; offset += step)
             {
                 int size = Math.Min(step, resource.Length - offset);
-                string digest = Hashes.Digest(resource.AsSpan(offset, size).ToArray());
+                string digest = Hashes.DigestMemory(resource.AsMemory(offset, size));
                 chunks.Add(new() { Id = "resource-" + digest, Offset = offset, Size = size, Md5 = digest, CompressedSize = size });
             }
             byte[] executable = Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable");
@@ -49,7 +52,7 @@ internal static class SharedPatchTests
                 byte[] bytes = resource.ToArray();
                 if (!converge) bytes[0] ^= 71;
                 var first = chunks[0];
-                string digest = Hashes.Digest(bytes.AsSpan(0, first.Size).ToArray());
+                string digest = Hashes.DigestMemory(bytes.AsMemory(0, first.Size));
                 manifest.Entries.Insert(1, manifest.Entries[0] with
                 {
                     Name = info.DataDirectory + "/StreamingAssets/second.blk",
@@ -72,9 +75,7 @@ internal static class SharedPatchTests
                     foreach (var chunk in entry.Chunks)
                         if (chunk.Id == id)
                         {
-                            byte[] resource = Bytes(updated && !(divergent && client == "global"));
-                            if (updated && resized)
-                                resource = [.. resource, 123];
+                            byte[] resource = ResourceBytes(client);
                             if (!converge && entry.Name.EndsWith("/second.blk", StringComparison.Ordinal))
                                 resource[0] ^= 71;
                             return Task.FromResult(id.StartsWith("exe-", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable")
@@ -84,7 +85,7 @@ internal static class SharedPatchTests
         }
     }
     static string Resource(Workspace settings, string client) => Paths.Safe(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory + "/StreamingAssets/shared.blk");
-    static string Pool(Workspace settings, bool updated) => Paths.Safe(settings.SharedDir, "objects/" + Hashes.Digest(Source.Bytes(updated))[..2] + "/" + Hashes.Digest(Source.Bytes(updated)) + ".asset");
+    static string Pool(Workspace settings, bool updated) => settings.Layout.ObjectPath(Hashes.Digest(Source.Bytes(updated)));
     static Workspace Prepare(string root, bool second = false, bool bili = false)
     {
         var settings = TestFixtures.Workspace(root, "genshin",
@@ -117,7 +118,7 @@ internal static class SharedPatchTests
                 TransactionBoundary = phase =>
                 {
                     if (phase == "patch-backed-up")
-                        undoBytes = Directory.GetFiles(Path.Combine(settings.DataDir, "patches"), "*.undo").Sum(path => new FileInfo(path).Length);
+                        undoBytes = Directory.GetFiles(settings.Layout.Patches, "*.undo").Sum(path => new FileInfo(path).Length);
                     if (phase == "patch-written")
                         writes++;
                     if (phase == "patch-verified")
@@ -137,8 +138,8 @@ internal static class SharedPatchTests
             tests.Check("A completed patch commits both client versions and full file digests", settings.Clients.All(client => Paths.Version(client.Directory) == "2.0.0"
                 && Hashes.Digest(Resource(settings, client.Id)) == Hashes.Digest(Source.Bytes(true))));
             tests.Check("A patch retires the old pool name and all active undo data", !File.Exists(Pool(settings, false)) && Native.Stat(Pool(settings, true)).Id == identity
-                && !File.Exists(Path.Combine(settings.DataDir, "patches", "journal.json")) && !Directory.GetFiles(Path.Combine(settings.DataDir, "patches"), "*.undo").Any());
-            var cached = TestDatabase.PhysicalHashes(Path.Combine(settings.DataDir, "verification.db"));
+                && !File.Exists(settings.Layout.PatchJournal) && !Directory.GetFiles(settings.Layout.Patches, "*.undo").Any());
+            var cached = TestDatabase.PhysicalHashes(settings.Layout.VerificationDatabase);
             tests.Check("A completed shared patch retains the current fingerprint in the persistent verification cache", cached.ContainsKey(Native.Stat(Resource(settings, "cn")).Fingerprint));
         }
         var three = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ThreeClients"), bili: true);
@@ -154,7 +155,7 @@ internal static class SharedPatchTests
         {
             var fixture = Prepare(Path.Combine(temporaryRoot, "SharedPatch", phase));
             string original = Native.Stat(Resource(fixture, "cn")).Id;
-            bool rejected = false;
+            bool rejected;
             using (var source = new Source(true))
             using (var engine = new Engine(fixture, _ => { }, source: source)
             {
@@ -163,9 +164,8 @@ internal static class SharedPatchTests
                     TransactionBoundary = value => { if (value == phase) throw new IOException("patch fixture failure"); }
                 }
             })
-                try
-                { engine.Update().GetAwaiter().GetResult(); }
-                catch (IOException error) when (error.Message == "patch fixture failure") { rejected = true; }
+                rejected = TestRun.FailsWith(() => engine.Update().GetAwaiter().GetResult(),
+                    error => error is IOException { Message: "patch fixture failure" });
             Recover(fixture);
             tests.Check("Failure at " + phase + " restores old shared bytes and both client versions", rejected && Old(fixture, original));
             using var retry = new Source(true);
@@ -189,24 +189,16 @@ internal static class SharedPatchTests
             tests.Check(reason + " uses the normal reconstruction path", !patched && Native.Stat(Resource(fixture, "cn")).Id != original
                 && (alias == null || Hashes.Digest(alias) == Hashes.Digest(Source.Bytes(false))));
         }
-        var corrupt = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "Corrupt"));
-        string corruptIdentity = Native.Stat(Resource(corrupt, "cn")).Id;
-        bool failed = false;
-        using (var source = new Source(true, corrupt: true))
-        using (var engine = new Engine(corrupt, _ => { }, source: source) { Context = { IdleCheck = () => { } } })
-            try
-            { engine.Update().GetAwaiter().GetResult(); }
-            catch (InvalidDataException) { failed = true; }
-        tests.Check("Invalid downloaded patch bytes preserve the original shared file", failed && Old(corrupt, corruptIdentity));
-        var wrongDigest = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "WholeDigest"));
-        string wholeIdentity = Native.Stat(Resource(wrongDigest, "cn")).Id;
-        failed = false;
-        using (var source = new Source(true, wrongDigest: true))
-        using (var engine = new Engine(wrongDigest, _ => { }, source: source) { Context = { IdleCheck = () => { } } })
-            try
-            { engine.Update().GetAwaiter().GetResult(); }
-            catch (InvalidDataException) { failed = true; }
-        tests.Check("Whole-file validation rejects valid patch blocks with an incorrect final digest", failed && Old(wrongDigest, wholeIdentity));
+        foreach (bool corrupt in new[] { true, false })
+        {
+            var fixture = Prepare(Path.Combine(temporaryRoot, "SharedPatch", corrupt ? "Corrupt" : "WholeDigest"));
+            string original = Native.Stat(Resource(fixture, "cn")).Id;
+            using var engine = new Engine(fixture, _ => { }, source: new Source(true, corrupt: corrupt, wrongDigest: !corrupt))
+                { Context = { IdleCheck = () => { } } };
+            bool failed = TestRun.FailsWith<InvalidDataException>(() => engine.Update().GetAwaiter().GetResult());
+            tests.Check(corrupt ? "Invalid downloaded patch bytes preserve the original shared file"
+                : "Whole-file validation rejects valid patch blocks with an incorrect final digest", failed && Old(fixture, original));
+        }
         var cancelled = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "Cancelled"));
         string cancelledIdentity = Native.Stat(Resource(cancelled, "cn")).Id;
         using (var cancel = new CancellationTokenSource())
@@ -233,7 +225,7 @@ internal static class SharedPatchTests
             resumed.Update().GetAwaiter().GetResult();
             tests.Check("Killed patch at " + phase + " resumes without replacing the shared physical file", Native.Stat(Resource(fixture, "cn")).Id == original
                 && !File.Exists(fixture.Layout.TransactionFile)
-                && !Directory.GetFiles(Path.Combine(fixture.DataDir, "patches"), "*.undo").Any());
+                && !Directory.GetFiles(fixture.Layout.Patches, "*.undo").Any());
         }
         var lost = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "MissingRecords"));
         string lostIdentity = Native.Stat(Resource(lost, "cn")).Id;
@@ -260,7 +252,7 @@ internal static class SharedPatchTests
             var fixture = Prepare(Path.Combine(temporaryRoot, "SharedPatchDamaged", damage));
             string original = Native.Stat(Resource(fixture, "cn")).Id;
             Interrupt(fixture, "patch-written");
-            string journal = Path.Combine(fixture.DataDir, "patches", "journal.json");
+            string journal = fixture.Layout.PatchJournal;
             string undo = Directory.GetFiles(Path.GetDirectoryName(journal)!, "*.undo").Single();
             string pool = Pool(fixture, false), parked = Path.Combine(fixture.Root, "parked.asset"), alias = Path.Combine(fixture.Root, "unknown-link.asset");
             byte[] oldUndo = File.ReadAllBytes(undo), oldJournal = File.ReadAllBytes(journal);
@@ -273,10 +265,7 @@ internal static class SharedPatchTests
             if (damage == "unknown-link")
                 Native.Link(pool, alias);
             string before = Hashes.Digest(Resource(fixture, "cn"));
-            bool rejected = false;
-            try
-            { Recover(fixture); }
-            catch (Exception error) when (error is IOException or System.Text.Json.JsonException) { rejected = true; }
+            bool rejected = TestRun.FailsWith(() => Recover(fixture), error => error is IOException or System.Text.Json.JsonException);
             tests.Check("Recovery rejects " + damage + " without writing live bytes or deleting undo", rejected && File.Exists(journal) && File.Exists(undo)
                 && Hashes.Digest(Resource(fixture, "cn")) == before);
             if (damage == "undo")
@@ -303,7 +292,7 @@ internal static class SharedPatchTests
                 {
                     if (phase != "patch-restored")
                         return;
-                    string undo = Directory.GetFiles(Path.Combine(interruptedRestore.DataDir, "patches"), "*.undo").Single();
+                    string undo = Directory.GetFiles(interruptedRestore.Layout.Patches, "*.undo").Single();
                     try
                     { using var writer = File.Open(undo, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete); }
                     catch (IOException) { undoProtected = true; }
@@ -319,7 +308,7 @@ internal static class SharedPatchTests
         string? damagedUndo = null;
         byte[]? savedUndo = null;
         int verified = 0;
-        bool recoveryStopped = false;
+        bool recoveryStopped;
         using (var source = new Source(true, second: true))
         using (var engine = new Engine(multiple, _ => { }, source: source)
         {
@@ -329,16 +318,15 @@ internal static class SharedPatchTests
                 {
                     if (value != "patch-verified" || ++verified != 2)
                         return;
-                    damagedUndo = Directory.GetFiles(Path.Combine(multiple.DataDir, "patches"), "*-1.undo").Single();
+                    damagedUndo = Directory.GetFiles(multiple.Layout.Patches, "*-1.undo").Single();
                     savedUndo = File.ReadAllBytes(damagedUndo);
                     File.WriteAllBytes(damagedUndo, new byte[savedUndo.Length]);
                     throw new IOException("multi fixture failure");
                 }
             }
         })
-            try
-            { engine.Update().GetAwaiter().GetResult(); }
-            catch (IOException error) when (error.InnerException is AggregateException) { recoveryStopped = true; }
+            recoveryStopped = TestRun.FailsWith(() => engine.Update().GetAwaiter().GetResult(),
+                error => error is IOException { InnerException: AggregateException });
         tests.Check("All undo payloads are checked before restoring any file in a multi-file patch", recoveryStopped && verified == 2
             && Hashes.Digest(Resource(multiple, "cn")) == Hashes.Digest(Source.Bytes(true)));
         File.WriteAllBytes(damagedUndo!, savedUndo!);
@@ -415,7 +403,7 @@ internal static class SharedPatchTests
                 && Hashes.Digest(Resource(coldBad, "cn")) == Hashes.Digest(badBytes));
         }
         string tornIdentity = Native.Stat(Resource(torn, "cn")).Id;
-        bool interrupted = false;
+        bool interrupted;
         using (var source = new Source(true, second: true))
         using (var engine = new Engine(torn, _ => { }, source: source)
         {
@@ -425,22 +413,21 @@ internal static class SharedPatchTests
                 {
                     if (phase != "patch-verified")
                         return;
-                    using (var output = new FileStream(Path.Combine(torn.DataDir, "patches", "journal.records"), FileMode.Append))
+                    using (var output = new FileStream(torn.Layout.PatchRecords, FileMode.Append))
                         output.Write(new byte[] { 32, 0, 0, 0, 17 });
                     throw new IOException("torn record fixture");
                 }
             }
         })
-            try
-            { engine.Update().GetAwaiter().GetResult(); }
-            catch (IOException error) when (error.Message == "torn record fixture") { interrupted = true; }
+            interrupted = TestRun.FailsWith(() => engine.Update().GetAwaiter().GetResult(),
+                error => error is IOException { Message: "torn record fixture" });
         tests.Check("An incomplete speculative record permits rollback of all earlier live changes", interrupted && Old(torn, tornIdentity)
-            && !File.Exists(Path.Combine(torn.DataDir, "patches", "journal.records")));
+            && !File.Exists(torn.Layout.PatchRecords));
         var legacy = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "LegacyJournal"));
         string legacyIdentity = Native.Stat(Resource(legacy, "cn")).Id;
         Interrupt(legacy, "patch-written");
-        string legacyHeader = Path.Combine(legacy.DataDir, "patches", "journal.json");
-        string legacyRecords = Path.Combine(legacy.DataDir, "patches", "journal.records");
+        string legacyHeader = legacy.Layout.PatchJournal;
+        string legacyRecords = legacy.Layout.PatchRecords;
         var envelope = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(legacyHeader))!;
         var state = System.Text.Json.Nodes.JsonNode.Parse(envelope["payload"]!.GetValue<string>())!;
         tests.Check("New recovery headers contain no snapshots", state["schema"]!.GetValue<int>() == 2 && state["records"] == null);
@@ -452,8 +439,7 @@ internal static class SharedPatchTests
         File.Delete(legacyRecords);
         string legacyBytes = Hashes.Digest(Resource(legacy, "cn"));
         string snapshot = Hashes.Digest(legacyHeader);
-        bool legacyRejected = false;
-        try { Recover(legacy); } catch (IOException) { legacyRejected = true; }
+        bool legacyRejected = TestRun.FailsWith<IOException>(() => Recover(legacy));
         tests.Check("Snapshot-only journals are rejected with live bytes and undo intact", legacyRejected &&
             Native.Stat(Resource(legacy, "cn")).Id == legacyIdentity && Hashes.Digest(Resource(legacy, "cn")) == legacyBytes &&
             Hashes.Digest(legacyHeader) == snapshot && Directory.EnumerateFiles(legacy.Layout.Patches, "*.undo").Any());
@@ -466,7 +452,7 @@ internal static class SharedPatchTests
             damaged[0] ^= 71;
             damaged[BlockSize] ^= 39;
             File.WriteAllBytes(Second("cn"), damaged);
-            File.Delete(Path.Combine(repair.DataDir, "verification.db"));
+            File.Delete(repair.Layout.VerificationDatabase);
             long allowance = long.MaxValue;
             var estimates = new List<long>();
             bool spaceRejected = false;
@@ -560,13 +546,10 @@ internal static class SharedPatchTests
             damaged[0] ^= 93;
             File.WriteAllBytes(path, damaged);
             File.SetLastWriteTimeUtc(path, stamp);
-            bool requested = false, rejected = false;
-            try
-            {
-                patches.Apply(plans, transaction.Id, hashes, new IoScheduler(), (_, _, _, _) => { requested = true; return Task.CompletedTask; },
-                    () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult();
-            }
-            catch (IOException) { rejected = true; }
+            bool requested = false;
+            bool rejected = TestRun.FailsWith<IOException>(() => patches.Apply(plans, transaction.Id, hashes,
+                new IoScheduler(), (_, _, _, _) => { requested = true; return Task.CompletedTask; },
+                () => { }, _ => { }, new StageProgress(_ => { }), default).GetAwaiter().GetResult());
             tests.Check("A changed source with a restored timestamp cannot reuse the planned verification", plans.Count == 1 && rejected && !requested
                 && Hashes.Digest(path) == Hashes.Digest(damaged));
             patches.Finish(transaction.Id, false, () => { });

@@ -13,12 +13,12 @@ internal static class PatchPayloadTests
         for (int offset = 0; offset < original.Length; offset += 600007)
         {
             int size = Math.Min(600007, original.Length - offset);
-            old.Add(new() { Offset = offset, Size = size, Id = "part-" + offset, Md5 = Hashes.Digest(original.AsSpan(offset, size).ToArray()) });
+            old.Add(new() { Offset = offset, Size = size, Id = "part-" + offset, Md5 = Hashes.DigestMemory(original.AsMemory(offset, size)) });
         }
         int[] changed = [1, 3, old.Count - 1];
         foreach (int index in changed)
             target.AsSpan((int)old[index].Offset, old[index].Size).Fill((byte)(index + 41));
-        var chunks = old.Select(chunk => chunk with { Md5 = Hashes.Digest(target.AsSpan((int)chunk.Offset, chunk.Size).ToArray()) }).ToList();
+        var chunks = old.Select(chunk => chunk with { Md5 = Hashes.DigestMemory(target.AsMemory((int)chunk.Offset, chunk.Size)) }).ToList();
         var previous = new Entry { Name = "shared.blk", Md5 = Hashes.Digest(original), Size = original.Length, Chunks = old };
         var latest = previous with { Md5 = Hashes.Digest(target), Chunks = chunks };
         var changes = changed.Select(index => chunks[index]).ToArray();

@@ -116,29 +116,25 @@ internal static class JournalAndResourceIndexTests
         finally { File.SetAttributes(indexPath, FileAttributes.Normal); }
         string alias = Path.Combine(root, "index-alias");
         Native.Link(indexPath, alias);
-        bool rejected = false;
-        using (var index = new ResourceIndex(data))
-            try
-            { index.Add([], manifest, root, [], default); }
-            catch (IOException) { rejected = true; }
-        tests.Check("Persistent metadata never writes through a hardlinked index", rejected && Native.Stat(alias).Links == 2);
+        bool RejectsIndex(string directory)
+        {
+            using var index = new ResourceIndex(directory);
+            return TestRun.FailsWith<IOException>(() => index.Add([], manifest, root, [], default));
+        }
+        tests.Check("Persistent metadata never writes through a hardlinked index", RejectsIndex(data) && Native.Stat(alias).Links == 2);
         File.Delete(alias);
         string foreignDir = Path.Combine(root, "Foreign");
         Directory.CreateDirectory(foreignDir);
-        new TestDatabase(Path.Combine(foreignDir, "resources.db")).Execute("PRAGMA application_id=42; CREATE TABLE keep(value)");
-        string foreignDigest = Hashes.Digest(Path.Combine(foreignDir, "resources.db"));
-        rejected = false;
-        using (var index = new ResourceIndex(foreignDir))
-            try
-            { index.Add([], manifest, root, [], default); }
-            catch (IOException) { rejected = true; }
-        tests.Check("Foreign resource databases are preserved instead of being initialized", rejected && Hashes.Digest(Path.Combine(foreignDir, "resources.db")) == foreignDigest);
+        string foreignPath = Path.Combine(foreignDir, "resources.db");
+        new TestDatabase(foreignPath).Execute("PRAGMA application_id=42; CREATE TABLE keep(value)");
+        string foreignDigest = Hashes.Digest(foreignPath);
+        tests.Check("Foreign resource databases are preserved instead of being initialized", RejectsIndex(foreignDir) && Hashes.Digest(foreignPath) == foreignDigest);
 
         string scanRoot = Path.Combine(root, "Scan"), scanData = Path.Combine(root, "ScanData");
         Directory.CreateDirectory(Path.Combine(scanRoot, "sub"));
         var entries = new[] { One("sub/a", 0), One("sub/b", 1) };
         foreach (var entry in entries)
-            File.WriteAllBytes(Paths.Safe(scanRoot, entry.Name), content.AsSpan(entry == entries[0] ? 0 : 4096, 4096).ToArray());
+            File.WriteAllBytes(Paths.Safe(scanRoot, entry.Name), content.AsSpan(entry == entries[0] ? 0 : 4096, 4096));
         var journal = new TestJournal();
         int hashed = 0;
         using var resource = new ResourceIndex(scanData);
@@ -281,8 +277,8 @@ internal static class JournalAndResourceIndexTests
         var mixedSettings = TestFixtures.Workspace(Path.Combine(root, "MixedCheckpoint"), "genshin", "cn");
         byte[] checkedBytes = new byte[22 << 20];
         new Random(712).NextBytes(checkedBytes);
-        var checkedChunks = Enumerable.Range(0, 96).Select(i => new Chunk { Offset = i * 65536L, Size = 65536, Md5 = Hashes.Digest(checkedBytes.AsSpan(i * 65536, 65536).ToArray()) }).ToList();
-        checkedChunks.AddRange(Enumerable.Range(0, 2).Select(i => new Chunk { Offset = (6L + i * 8) << 20, Size = 8 << 20, Md5 = Hashes.Digest(checkedBytes.AsSpan((6 + i * 8) << 20, 8 << 20).ToArray()) }));
+        var checkedChunks = Enumerable.Range(0, 96).Select(i => new Chunk { Offset = i * 65536L, Size = 65536, Md5 = Hashes.DigestMemory(checkedBytes.AsMemory(i * 65536, 65536)) }).ToList();
+        checkedChunks.AddRange(Enumerable.Range(0, 2).Select(i => new Chunk { Offset = (6L + i * 8) << 20, Size = 8 << 20, Md5 = Hashes.DigestMemory(checkedBytes.AsMemory((6 + i * 8) << 20, 8 << 20)) }));
         var checkedEntry = new Entry { Name = "mixed", Size = checkedBytes.Length, Md5 = Hashes.Digest(checkedBytes), Chunks = checkedChunks };
         using (var reuse = new BlockReuse())
         {
@@ -321,12 +317,11 @@ internal static class JournalAndResourceIndexTests
         Directory.CreateDirectory(badRoot);
         string live = Path.Combine(badRoot, "live");
         File.WriteAllText(live, "original");
-        rejected = false;
+        bool rejected;
         using (var official = new StreamingOfficial(bad.Game, new Handler(encoded)))
         using (var engine = new Engine(bad, _ => { }, source: official))
-            try
-            { await engine.Reconstruct(entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, [], []); }
-            catch (InvalidDataException) { rejected = true; }
+            rejected = await TestRun.FailsWithAsync(() => engine.Reconstruct(
+                entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, [], []), error => error is InvalidDataException);
         tests.Check("A compressed-checksum failure cannot publish streamed but uncommitted bytes", rejected && File.ReadAllText(live) == "original");
         byte[] other = (byte[])large.Clone();
         other[0] ^= 1;
@@ -353,10 +348,8 @@ internal static class JournalAndResourceIndexTests
         using (var official = new StreamingOfficial(settings.Game, new Handler(encoded)))
         {
             int writes = 0;
-            bool stopped = false;
-            try
-            { await official.StreamChunk(entryLarge, chunk, (_, _, _) => { writes++; cancelled.Cancel(); return Task.CompletedTask; }, io, cancelled.Token); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(() => official.StreamChunk(entryLarge, chunk,
+                (_, _, _) => { writes++; cancelled.Cancel(); return Task.CompletedTask; }, io, cancelled.Token), error => error is OperationCanceledException);
             tests.Check("Streaming cancellation stops between pages and releases the transfer", stopped && writes == 1);
         }
         string direct = Path.Combine(root, "direct");

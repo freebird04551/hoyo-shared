@@ -10,8 +10,6 @@ internal sealed class TestRun
         Console.WriteLine("PASS " + name);
     }
 
-    public void Check(string name, Func<bool> check) => Check(name, check());
-
     public void Run(string name, Action test)
     {
         test();

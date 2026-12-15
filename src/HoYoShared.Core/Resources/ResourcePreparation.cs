@@ -93,7 +93,7 @@ internal sealed class ResourcePreparation : IDisposable
         token.ThrowIfCancellationRequested();
         if (Paths.Equal(ready, target)) return;
         context.BeforeWrite();
-        hashes.PublishVerified(ready, target, entry, true);
+        hashes.LinkVerified(ready, target, entry);
         reuse.Register(target, entry.Chunks);
     }
     public void Dispose() { Resolver.Dispose(); reuse.Dispose(); resourceIndex?.Dispose(); }

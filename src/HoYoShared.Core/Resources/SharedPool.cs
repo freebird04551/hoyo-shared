@@ -20,15 +20,12 @@ internal sealed class SharedPool(WorkspaceContext context)
             Json.Write(marker, new PoolMarker("HoYoSharedPool", 1, c.GameId));
         }
     }
-    public string ObjectPath(Entry e) => context.Layout.ObjectPath(e.Md5);
     public string Publish(string source, Entry e, Hashes hashes)
     {
         context.BeforeWrite();
-        string obj = ObjectPath(e);
+        string obj = c.Layout.ObjectPath(e.Md5);
         if (!hashes.Matches(obj, e))
-        {
-            hashes.PublishVerified(source, obj, e, true);
-        }
+            hashes.LinkVerified(source, obj, e);
         return obj;
     }
     public UpdateResult Share(ManifestCatalog catalog, Hashes hashes, string version)
@@ -89,7 +86,7 @@ internal sealed class SharedPool(WorkspaceContext context)
         foreach (var item in entries)
         {
             context.BeforeWrite();
-            hashes.PublishVerified(obj, item.Path, item.Entry, true);
+            hashes.LinkVerified(obj, item.Path, item.Entry);
         }
     }
     public void Collect()
