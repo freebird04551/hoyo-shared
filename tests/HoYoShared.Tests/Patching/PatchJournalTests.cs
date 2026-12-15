@@ -31,37 +31,22 @@ internal static class PatchJournalTests
         _ = continued.Read<Item>();
         continued.Append(new Item(3, "third"));
         tests.Check("Appending after a partial tail retains the complete committed prefix", new PatchJournal(path, seed).Read<Item>().Count == 3);
-        bool rejected = false;
-        try
-        { journal.Append(new Item(4, "foreign overwrite")); }
-        catch (IOException) { rejected = true; }
-        tests.Check("An unexpected journal tail cannot be silently overwritten", rejected);
-        rejected = false;
-        try
-        { _ = new PatchJournal(path, new string('b', 64)).Read<Item>(); }
-        catch (IOException) { rejected = true; }
-        tests.Check("Patch records cannot be transplanted to another transaction header", rejected);
+        tests.Check("An unexpected journal tail cannot be silently overwritten",
+            TestRun.FailsWith<IOException>(() => journal.Append(new Item(4, "foreign overwrite"))));
+        tests.Check("Patch records cannot be transplanted to another transaction header",
+            TestRun.FailsWith<IOException>(() => new PatchJournal(path, new string('b', 64)).Read<Item>()));
         byte[] damaged = File.ReadAllBytes(path);
         damaged[8] ^= 17;
         File.WriteAllBytes(path, damaged);
-        rejected = false;
-        try
-        { _ = new PatchJournal(path, seed).Read<Item>(); }
-        catch (IOException) { rejected = true; }
-        tests.Check("A complete corrupted patch record stops recovery", rejected);
+        tests.Check("A complete corrupted patch record stops recovery",
+            TestRun.FailsWith<IOException>(() => new PatchJournal(path, seed).Read<Item>()));
         File.WriteAllBytes(path, complete);
         string alias = Path.Combine(directory, "alias");
         Native.Link(path, alias);
-        rejected = false;
-        try
-        { _ = new PatchJournal(path, seed).Read<Item>(); }
-        catch (IOException) { rejected = true; }
-        tests.Check("A hard-linked patch journal cannot drive recovery", rejected);
-        rejected = false;
-        try
-        { journal.Append(new Item(3, "third")); }
-        catch (IOException) { rejected = true; }
-        tests.Check("A hard-linked patch journal cannot be appended", rejected);
+        tests.Check("A hard-linked patch journal cannot drive recovery",
+            TestRun.FailsWith<IOException>(() => new PatchJournal(path, seed).Read<Item>()));
+        tests.Check("A hard-linked patch journal cannot be appended",
+            TestRun.FailsWith<IOException>(() => journal.Append(new Item(3, "third"))));
         return tests.Passed;
     }
 }

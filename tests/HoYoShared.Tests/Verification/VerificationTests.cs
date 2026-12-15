@@ -17,12 +17,8 @@ internal static class VerificationTests
         tests.Check("A single large file reports incremental bytes before completion", () => samples[0] == 0 && samples[^1] == content.Length && samples.Any(x => x > 0 && x < content.Length) && samples.SequenceEqual(samples.Order()));
         using var cancelled = new CancellationTokenSource();
         long stoppedAt = 0;
-        bool didCancel = false;
-        try
-        {
-            Hashes.Digest(file, cancelled.Token, read => { stoppedAt = read; if (read > 0) cancelled.Cancel(); });
-        }
-        catch (OperationCanceledException) { didCancel = true; }
+        bool didCancel = TestRun.FailsWith<OperationCanceledException>(
+            () => Hashes.Digest(file, cancelled.Token, read => { stoppedAt = read; if (read > 0) cancelled.Cancel(); }));
         tests.Check("Cancellation interrupts inside a large file rather than waiting for its EOF", () => didCancel && stoppedAt > 0 && stoppedAt < content.Length);
         var empty = Path.Combine(root, "empty.bin");
         File.WriteAllBytes(empty, []);

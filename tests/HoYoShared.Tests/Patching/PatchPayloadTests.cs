@@ -50,10 +50,8 @@ internal static class PatchPayloadTests
             file.Position = 0;
             tests.Check("Written ranges and unchanged source bytes form the declared complete target", Convert.ToHexStringLower(MD5.HashData(file)) == latest.Md5);
             await RandomAccess.WriteAsync(file.SafeFileHandle, new byte[] { 0 }, changes[0].Offset + 4);
-            bool rejected = false;
-            try
-            { await payloads.Verify(file, (_, _) => { }, default); }
-            catch (InvalidDataException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => payloads.Verify(file, (_, _) => { }, default), error => error is InvalidDataException);
             tests.Check("Read-back rejects a changed byte after virtual target validation", rejected);
         }
         foreach (bool gap in new[] { false, true })

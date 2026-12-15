@@ -52,10 +52,8 @@ internal static class CatalogDeltaAndTransferTests
                 catch (OperationCanceledException) { stopped = true; }
                 tests.Check("Cancellation at the end of a catalog delta preserves the prior complete transaction", stopped && Contents() == baseline);
             }
-            bool duplicate = false;
-            try
-            { index.Add([], first with { Entries = [first.Entries[0], first.Entries[0] with { Name = "A" }] }, root, [], default); }
-            catch (InvalidDataException) { duplicate = true; }
+            bool duplicate = TestRun.FailsWith<InvalidDataException>(
+                () => index.Add([], first with { Entries = [first.Entries[0], first.Entries[0] with { Name = "A" }] }, root, [], default));
             tests.Check("Duplicate Windows file names cannot leave a partially applied source catalog", duplicate && Contents() == baseline);
             index.Add([], first, root, [], default);
             tests.Check("A failed or cancelled delta can be retried with the expected complete file set", db.Read("SELECT name FROM catalog_files ORDER BY name") == "a\nb\nempty\nremoved");
@@ -107,10 +105,8 @@ internal static class CatalogDeltaAndTransferTests
         using (var source = new MemoryStream(content, false))
         using (var stream = new DownloadStream(source, 12, TimeSpan.FromSeconds(2), _ => { }, false))
         {
-            bool rejected = false;
-            try
-            { await stream.Drain(default); }
-            catch (InvalidDataException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => stream.Drain(default), error => error is InvalidDataException);
             tests.Check("Draining with reused scratch still enforces the response byte limit", rejected);
         }
         using (var source = new MemoryStream(new byte[] { 1, 2 }, false))
@@ -130,10 +126,8 @@ internal static class CatalogDeltaAndTransferTests
             var read = stream.ReadAsync(caller, cancelRead ? cancel.Token : default).AsTask();
             await source.Entered.Task;
             cancel.Cancel();
-            bool stopped = false;
-            try
-            { await read.WaitAsync(TimeSpan.FromSeconds(5)); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(
+                () => read.WaitAsync(TimeSpan.FromSeconds(5)), error => error is OperationCanceledException);
             source.Release.SetResult();
             await source.Finished.Task;
             tests.Check("Uncooperative reads remain isolated after " + (cancelRead ? "per-read" : "lifetime") + " cancellation", stopped && caller.All(value => value == 0xa5));
@@ -142,10 +136,9 @@ internal static class CatalogDeltaAndTransferTests
         using (var stream = new DownloadStream(source, 1024, TimeSpan.FromMilliseconds(100), _ => { }, false))
         {
             byte[] caller = Enumerable.Repeat((byte)0xa5, 16).ToArray();
-            bool timedOut = false;
-            try
-            { await stream.ReadAsync(caller).AsTask().WaitAsync(TimeSpan.FromSeconds(5)); }
-            catch (TimeoutException) { timedOut = true; }
+            bool timedOut = await TestRun.FailsWithAsync(
+                () => stream.ReadAsync(caller).AsTask().WaitAsync(TimeSpan.FromSeconds(5)),
+                error => error is TimeoutException);
             bool rejected = false;
             try
             { _ = await stream.ReadAsync(caller); }
@@ -185,10 +178,8 @@ internal static class CatalogDeltaAndTransferTests
             session.Checkpoint();
             session.CloseData();
             tests.Check("Concurrent buffered and offset writes retain every byte across skipped empty flushes", Hashes.Digest(partial) == entryMixed.Md5);
-            bool rejected = false;
-            try
-            { await session.WriteRange(0, 0, bytes.AsMemory(0, 4096), default); }
-            catch (IOException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => session.WriteRange(0, 0, bytes.AsMemory(0, 4096), default), error => error is IOException);
             tests.Check("The offset fast path still rejects already committed chunks", rejected);
         }
         using (var reuse = new BlockReuse())

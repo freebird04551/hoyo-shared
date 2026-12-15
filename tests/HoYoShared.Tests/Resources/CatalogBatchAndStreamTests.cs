@@ -23,10 +23,8 @@ internal static class CatalogBatchAndStreamTests
         using (var cancel = new CancellationTokenSource())
         {
             cancel.Cancel();
-            bool stopped = false;
-            try
-            { CatalogSignatures.Create([], cancel.Token); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = TestRun.FailsWith<OperationCanceledException>(
+                () => CatalogSignatures.Create([], cancel.Token));
             tests.Check("Signature creation observes cancellation even for an empty catalog", stopped);
         }
         string root = Path.Combine(temporaryRoot, "CatalogBatchAndStream");
@@ -152,10 +150,8 @@ internal static class CatalogBatchAndStreamTests
             await Task.Delay(30);
             bool waiting = !flow.IsCompleted;
             source.Release.TrySetResult();
-            bool stopped = false;
-            try
-            { await flow.WaitAsync(TimeSpan.FromSeconds(5)); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(
+                () => flow.WaitAsync(TimeSpan.FromSeconds(5)), error => error is OperationCanceledException);
             tests.Check("Cancellation retains page ownership until an uncooperative input has stopped", waiting && stopped && writes == 0);
         }
         using (var source = new EndGateSource(bytes[..BlockPipeline.PageSize]))

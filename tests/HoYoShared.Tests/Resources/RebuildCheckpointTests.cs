@@ -80,10 +80,9 @@ internal static class RebuildCheckpointTests
             string first = Path.Combine(merged.Root, "first.bin"), second = Path.Combine(merged.Root, "second.bin");
             var shareable = entry with { Name = merged.Game.Client("cn").DataDirectory + "/StreamingAssets/shared.blk" };
             await engine.Reconstruct(shareable, first, [], [], hashes);
-            bool rejected = false;
-            try
-            { await engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes); }
-            catch (InvalidDataException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes),
+                error => error is InvalidDataException);
             tests.Check("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
         }
         string cancelledTarget = Path.Combine(cancelled.Root, "target.bin");
@@ -93,10 +92,9 @@ internal static class RebuildCheckpointTests
         using (var source = new Source(cancelled.Game))
         using (var engine = new Engine(cancelled, text => { if (text.StartsWith("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
         {
-            bool stopped = false;
-            try
-            { await engine.Reconstruct(entry, cancelledTarget, [], []); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(
+                () => engine.Reconstruct(entry, cancelledTarget, [], []),
+                error => error is OperationCanceledException);
             tests.Check("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
                 && Directory.EnumerateFiles(Path.Combine(cancelled.CacheDir, "rebuild"), "*.data").Count() == 1);
         }
@@ -169,15 +167,12 @@ internal static class RebuildCheckpointTests
                 return output.ToArray();
             }
             tests.Check("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await Download(chunk)).SequenceEqual(raw));
-            bool rejected = false;
-            try
-            { await Download(chunk with { CompressedMd5 = new string('0', 32) }); }
-            catch (InvalidDataException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => Download(chunk with { CompressedMd5 = new string('0', 32) }),
+                error => error is InvalidDataException);
             tests.Check("Streaming compressed-checksum failures never return decoded payloads", rejected);
-            rejected = false;
-            try
-            { await Download(chunk with { Size = 4 * 1024 * 1024 }); }
-            catch (InvalidDataException) { rejected = true; }
+            rejected = await TestRun.FailsWithAsync(
+                () => Download(chunk with { Size = 4 * 1024 * 1024 }), error => error is InvalidDataException);
             tests.Check("Streaming decompression refuses output larger than the declared resource", rejected);
         }
         foreach (bool removeRecord in new[] { false, true })

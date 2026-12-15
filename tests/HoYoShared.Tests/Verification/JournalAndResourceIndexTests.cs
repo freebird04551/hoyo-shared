@@ -76,10 +76,8 @@ internal static class JournalAndResourceIndexTests
             releaseRead.SetResult();
             await lead;
             await Task.WhenAll(queued);
-            bool stopped = false;
-            try
-            { await cancelledRead; }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(
+                () => cancelledRead, error => error is OperationCanceledException);
             tests.Check("Queued HDD reads follow source offsets and remove cancelled requests", stopped && order.SequenceEqual([100, 200, 300]));
         }
         string data = Path.Combine(root, "Index");
@@ -346,10 +344,8 @@ internal static class JournalAndResourceIndexTests
         {
             var failed = engine.Reconstruct(owner, failedTarget, [], []);
             var survived = engine.Reconstruct(entryLarge with { Chunks = [slow] }, survivor, [], []);
-            bool firstFailed = false;
-            try
-            { await failed; }
-            catch (InvalidDataException) { firstFailed = true; }
+            bool firstFailed = await TestRun.FailsWithAsync(
+                () => failed, error => error is InvalidDataException);
             await survived;
             tests.Check("A failed first consumer drains its writer while a sibling finishes the shared stream", firstFailed && handler.SlowRequests == 1 && File.ReadAllText(failedTarget) == "original" && Hashes.Digest(survivor) == chunk.Md5);
         }
@@ -371,10 +367,8 @@ internal static class JournalAndResourceIndexTests
         catch (Win32Exception error) when (error.NativeErrorCode is 1 or 5 or 50 or 87) { directAvailable = false; Console.WriteLine("INFO Direct I/O unavailable; buffered fallback retained"); tests.Check("Unsupported direct I/O keeps ordinary verification available", Hashes.Digest(direct) == chunk.Md5); }
         if (directAvailable)
         {
-            rejected = false;
-            try
-            { DirectReader.Digest(direct, large.Length, default, null, Native.Stat(sourcePath).Id); }
-            catch (IOException) { rejected = true; }
+            rejected = TestRun.FailsWith<IOException>(
+                () => DirectReader.Digest(direct, large.Length, default, null, Native.Stat(sourcePath).Id));
             using (var exclusive = File.OpenHandle(direct, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 tests.Check("Native direct verification rejects a different identity without leaking its guard", rejected && !exclusive.IsInvalid);
         }

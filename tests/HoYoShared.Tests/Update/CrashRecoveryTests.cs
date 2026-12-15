@@ -66,19 +66,26 @@ internal static class CrashRecoveryTests
         }
         return tests.Passed;
     }
-    internal static void Interrupt(Workspace settings, string boundary)
+    internal static void Interrupt(Workspace settings, string boundary) =>
+        Interrupt("--crash-child", settings.Root, settings.GameId, boundary);
+
+    internal static void Interrupt(string command, string root, params string[] arguments)
     {
+        string ready = Path.Combine(root, "ready.json");
         var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
-        foreach (string argument in new[] { typeof(CrashRecoveryTests).Assembly.Location, "--crash-child", settings.Root, settings.GameId, boundary }) start.ArgumentList.Add(argument);
+        start.ArgumentList.Add(typeof(CrashRecoveryTests).Assembly.Location);
+        start.ArgumentList.Add(command);
+        start.ArgumentList.Add(root);
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ?? throw new IOException("Cannot start crash-test child.");
         var error = process.StandardError.ReadToEndAsync();
         var output = process.StandardOutput.ReadToEndAsync();
         try
         {
             var timer = Stopwatch.StartNew();
-            while (!File.Exists(Path.Combine(settings.Root, "ready.json")) && !process.HasExited && timer.Elapsed < TimeSpan.FromSeconds(20)) Thread.Sleep(20);
-            if (!File.Exists(Path.Combine(settings.Root, "ready.json")))
-                throw new IOException("Child did not reach " + boundary + (process.HasExited ? ": " + error.GetAwaiter().GetResult() : " within timeout"));
+            while (!File.Exists(ready) && !process.HasExited && timer.Elapsed < TimeSpan.FromSeconds(20)) Thread.Sleep(20);
+            if (!File.Exists(ready))
+                throw new IOException(command + " did not reach " + string.Join(" ", arguments) + (process.HasExited ? ": " + error.GetAwaiter().GetResult() : " within timeout"));
         }
         finally
         {

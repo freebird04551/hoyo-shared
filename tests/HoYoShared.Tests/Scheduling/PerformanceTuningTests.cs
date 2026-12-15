@@ -26,10 +26,9 @@ internal static class PerformanceTuningTests
             tests.Check("A changed retry page is physically repaired rather than trusted", await session.WriteRange(0, 0, bytes.AsMemory(0, 1 << 20), default, 1 << 20) == 1 << 20);
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
-            bool stopped = false;
-            try
-            { await session.WriteRange(0, 0, bytes.AsMemory(0, 4096), cancel.Token, 4096); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(
+                () => session.WriteRange(0, 0, bytes.AsMemory(0, 4096), cancel.Token, 4096),
+                error => error is OperationCanceledException);
             tests.Check("Cancelled retry comparisons do not continue writing", stopped);
             await session.WriteRange(0, 1536 << 10, bytes.AsMemory(1536 << 10), default);
             session.Commit(0, default);

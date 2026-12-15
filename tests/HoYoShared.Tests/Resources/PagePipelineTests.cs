@@ -21,10 +21,9 @@ internal static class PagePipelineTests
         using (var input = new Fragmented(bytes[..(BlockPipeline.PageSize + 123)], 4093))
         {
             var sizes = new List<int>();
-            bool rejected = false;
-            try
-            { await BlockPipeline.Copy(input, chunk, (_, data, _) => { sizes.Add(data.Length); return Task.CompletedTask; }, io, default); }
-            catch (InvalidDataException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => BlockPipeline.Copy(input, chunk, (_, data, _) => { sizes.Add(data.Length); return Task.CompletedTask; }, io, default),
+                error => error is InvalidDataException);
             tests.Check("A truncated page is rejected without writing an incomplete destination page", rejected && sizes.Count <= 1 && sizes.All(size => size == BlockPipeline.PageSize));
         }
         foreach (int cancelRead in new[] { 3, 16 })
@@ -32,18 +31,16 @@ internal static class PagePipelineTests
             using (var input = new Fragmented(bytes, 65536) { ReadCompleted = count => { if (count == cancelRead) cancel.Cancel(); } })
             {
                 int writes = 0;
-                bool stopped = false;
-                try
-                { await BlockPipeline.Copy(input, chunk, (_, _, _) => { writes++; return Task.CompletedTask; }, io, cancel.Token); }
-                catch (OperationCanceledException) { stopped = true; }
+                bool stopped = await TestRun.FailsWithAsync(
+                    () => BlockPipeline.Copy(input, chunk, (_, _, _) => { writes++; return Task.CompletedTask; }, io, cancel.Token),
+                    error => error is OperationCanceledException);
                 tests.Check("Cancellation at fragment " + cancelRead + " stops before a destination write", stopped && writes == 0);
             }
         using (var input = new Fragmented(bytes.Concat(new byte[] { 9 }).ToArray(), 65536))
         {
-            bool rejected = false;
-            try
-            { await BlockPipeline.Copy(input, chunk, (_, _, _) => Task.CompletedTask, io, default); }
-            catch (InvalidDataException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => BlockPipeline.Copy(input, chunk, (_, _, _) => Task.CompletedTask, io, default),
+                error => error is InvalidDataException);
             tests.Check("Coalesced reads retain the extra-output guard", rejected);
         }
         using (var input = new Fragmented(bytes, 65536))
@@ -57,10 +54,9 @@ internal static class PagePipelineTests
         }
         using (var input = new Fragmented(bytes, 65536))
         {
-            bool rejected = false;
-            try
-            { await BlockPipeline.Copy(input, chunk with { Md5 = new string('0', 32) }, (_, _, _) => Task.CompletedTask, io, default); }
-            catch (InvalidDataException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(
+                () => BlockPipeline.Copy(input, chunk with { Md5 = new string('0', 32) }, (_, _, _) => Task.CompletedTask, io, default),
+                error => error is InvalidDataException);
             tests.Check("Coalescing retains the complete raw-block digest check", rejected);
         }
         string root = Path.Combine(temporaryRoot, "PagePipeline");
@@ -79,10 +75,8 @@ internal static class PagePipelineTests
             tests.Check("Newly allocated partial files skip content verification", await fresh.Verify(default, (_, _) => progress++) == 0 && progress == 0 && !fresh.Contains(0));
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
-            bool stopped = false;
-            try
-            { await fresh.Verify(cancel.Token, (_, _) => { }); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(
+                () => fresh.Verify(cancel.Token, (_, _) => { }), error => error is OperationCanceledException);
             tests.Check("Fresh-file verification still observes cancellation", stopped);
             for (int i = 0; i < chunks.Count; i++)
                 await fresh.Write(i, saved.AsMemory((int)chunks[i].Offset, chunks[i].Size), default);

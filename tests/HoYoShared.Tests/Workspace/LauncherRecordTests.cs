@@ -55,10 +55,8 @@ internal static class LauncherRecordTests
             int reads = 0;
             byte[] Read()
             { if (++reads == 2) cancelled.CancelAfter(10); return [0]; }
-            bool stopped = false;
-            try
-            { LauncherRecords.ReadSnapshots(Read, "hk4e_cn", cancelled.Token); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = TestRun.FailsWith<OperationCanceledException>(
+                () => LauncherRecords.ReadSnapshots(Read, "hk4e_cn", cancelled.Token));
             Assert(stopped && reads == 2);
         });
         tests.Run("Oversized installation record headers are rejected before allocation", () =>

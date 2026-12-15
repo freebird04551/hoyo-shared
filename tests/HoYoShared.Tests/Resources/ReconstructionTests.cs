@@ -71,9 +71,8 @@ internal static class ReconstructionTests
         using (var cancellation = new CancellationTokenSource())
         using (var hashes = new Hashes(Path.Combine(root, "CancelledCache"), progress: (_, bytes) => { if (bytes > 0) cancellation.Cancel(); }))
         {
-            bool stopped = false;
-            try { hashes.Matches(files[0], fileEntry, true, cancellation.Token); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = TestRun.FailsWith<OperationCanceledException>(
+                () => hashes.Matches(files[0], fileEntry, true, cancellation.Token));
             hashes.Save();
             tests.Check("A cancelled reconstruction token interrupts hashing independently of the workspace token", () => stopped && !File.Exists(Path.Combine(root, "CancelledCache", "verification.db")));
         }

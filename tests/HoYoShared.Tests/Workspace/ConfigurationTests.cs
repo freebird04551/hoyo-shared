@@ -30,9 +30,8 @@ internal static class ConfigurationTests
         using (var cancelled = new CancellationTokenSource())
         {
             cancelled.Cancel();
-            bool stopped = false;
-            try { WorkspaceLayout.AvailableRoot("starrail", proposed, cancelled.Token); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = TestRun.FailsWith<OperationCanceledException>(
+                () => WorkspaceLayout.AvailableRoot("starrail", proposed, cancelled.Token));
             tests.Check("Workspace selection honors cancellation", () => stopped);
         }
         var settings = TestFixtures.Workspace(root, "starrail", "cn");

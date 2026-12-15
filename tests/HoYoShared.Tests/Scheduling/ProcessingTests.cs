@@ -47,9 +47,8 @@ internal static class ProcessingTests
         int retries = 0;
         using (var network = new Official(GameCatalog.Get("genshin"), stalled) { ReadTimeout = TimeSpan.FromMilliseconds(25), RetryDelay = _ => TimeSpan.Zero, Progress = x => { if (x.Retry) retries++; } })
         {
-            bool timedOut = false;
-            try { network.Get("https://fixture.mihoyo.com/stalled", 1024, default).GetAwaiter().GetResult(); }
-            catch (TimeoutException) { timedOut = true; }
+            bool timedOut = TestRun.FailsWith<TimeoutException>(
+                () => network.Get("https://fixture.mihoyo.com/stalled", 1024, default).GetAwaiter().GetResult());
             tests.Check("A response body that stops returning data has a bounded timeout and retry count", () => timedOut && stalled.Calls == 4 && retries == 3);
         }
         using (var cancellation = new CancellationTokenSource())

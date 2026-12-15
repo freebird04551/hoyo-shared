@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.IO.Compression;
 using System.Text;
 using HoYoShared.Core;
 
@@ -8,21 +6,8 @@ internal static class SharedPatchTests
     const int BlockSize = 8192;
     internal sealed class Source(bool updated, bool corrupt = false, bool divergent = false, bool resized = false, bool moved = false, bool wrongDigest = false, bool second = false) : Official(GameCatalog.Get("genshin"))
     {
-        static readonly byte[] sdk = CreateSdk();
-        static byte[] CreateSdk()
-        {
-            byte[] login = Encoding.UTF8.GetBytes("independent login fixture");
-            const string name = "YuanShen_Data/Plugins/PCGameSDK.dll";
-            using var stream = new MemoryStream();
-            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
-            {
-                using (var output = zip.CreateEntry(name).Open())
-                    output.Write(login);
-                using var version = new StreamWriter(zip.CreateEntry("sdk_pkg_version").Open());
-                version.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { remoteName = name, md5 = Hashes.Digest(login), fileSize = login.Length }));
-            }
-            return stream.ToArray();
-        }
+        static readonly byte[] sdk = TestFixtures.SdkArchive(
+            "YuanShen_Data/Plugins/PCGameSDK.dll", Encoding.UTF8.GetBytes("independent login fixture"));
         public readonly List<string> Requests = [];
         public readonly List<string> Urls = [];
         public static byte[] Bytes(bool updated)
@@ -235,10 +220,8 @@ internal static class SharedPatchTests
         using (var engine = new Engine(cancelled, _ => { }, cancel.Token, source)
         { Context = { IdleCheck = () => { }, TransactionBoundary = value => { if (value == "patch-written") cancel.Cancel(); } } })
         {
-            bool stopped = false;
-            try
-            { engine.Update().GetAwaiter().GetResult(); }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = TestRun.FailsWith<OperationCanceledException>(
+                () => engine.Update().GetAwaiter().GetResult());
             tests.Check("Cancelling a live patch drains writes and restores old shared bytes", stopped && Old(cancelled, cancelledIdentity));
         }
         foreach (string phase in new[] { "patch-backed-up", "patch-written", "patch-flushed", "patch-verified", "backed-up", "switched", "committed", "patch-retired", "patch-journal-cleared" })
@@ -578,28 +561,6 @@ internal static class SharedPatchTests
     static void Interrupt(Workspace settings, string phase)
     {
         File.Delete(Path.Combine(settings.Root, "ready.json"));
-        var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
-        foreach (string value in new[] { typeof(SharedPatchTests).Assembly.Location, "--patch-child", settings.Root, phase })
-            start.ArgumentList.Add(value);
-        using var child = Process.Start(start) ?? throw new IOException("Cannot start patch child.");
-        var output = child.StandardOutput.ReadToEndAsync();
-        var error = child.StandardError.ReadToEndAsync();
-        try
-        {
-            var timer = Stopwatch.StartNew();
-            while (!File.Exists(Path.Combine(settings.Root, "ready.json")) && !child.HasExited && timer.Elapsed < TimeSpan.FromSeconds(20))
-                Thread.Sleep(20);
-            if (!File.Exists(Path.Combine(settings.Root, "ready.json")))
-                throw new IOException("Patch child did not reach " + phase + (child.HasExited ? error.GetAwaiter().GetResult() : " before timeout"));
-        }
-        finally
-        {
-            if (!child.HasExited)
-                child.Kill(entireProcessTree: true);
-            if (!child.WaitForExit(10000))
-                throw new IOException("Patch child did not terminate.");
-        }
-        _ = output.GetAwaiter().GetResult();
-        _ = error.GetAwaiter().GetResult();
+        CrashRecoveryTests.Interrupt("--patch-child", settings.Root, phase);
     }
 }
