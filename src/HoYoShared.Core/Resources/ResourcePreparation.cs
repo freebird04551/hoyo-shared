@@ -27,53 +27,48 @@ internal sealed class ResourcePreparation : IDisposable
     public void RefreshReads(IReadOnlySet<(string, int)> wanted, Dictionary<(string, int), List<LocalChunk>> index)
         => Resolver.Windows = TaskReadPlan.Create(wanted, index, Scheduler.Policy.WindowBytes);
     Workspace c => context.Workspace;
-    public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn, IReadOnlySet<(string, int)>? wanted = null)
+    public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn, IReadOnlySet<(string, int)> wanted)
     {
         var providers = new Dictionary<(string, int), (Entry, Chunk)>();
-        if (wanted?.Count == 0)
+        if (wanted.Count == 0)
             return providers;
         foreach (var e in cn.Entries)
             foreach (var ch in e.Chunks)
-                if (wanted == null || wanted.Contains((ch.Md5, ch.Size)))
+                if (wanted.Contains((ch.Md5, ch.Size)))
                     providers.TryAdd((ch.Md5, ch.Size), (e, ch));
         return providers;
     }
-    public static void AddIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest? meta, string root, CancellationToken token = default, Action<string>? report = null, string label = "查找本地资源", IReadOnlySet<(string, int)>? wanted = null)
+    public static void AddStageIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest manifest,
+        string root, IReadOnlySet<(string, int)> wanted, StageProgress scan, string label, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (meta is null)
-        {
-            report?.Invoke(label + "：暂无可用清单。");
-            return;
-        }
-        var scan = new StageProgress(report ?? (_ => { }));
         int candidates = 0;
-        scan.StartCount(label, meta.Entries.Count, "项");
         try
         {
-            foreach (var e in meta.Entries)
+            scan.StartCount(label, manifest.Entries.Count, "项");
+            foreach (var entry in manifest.Entries)
             {
                 token.ThrowIfCancellationRequested();
-                scan.Report($"候选块 {candidates} 个 · {e.Name}");
-                if (wanted != null && !e.Chunks.Any(ch => wanted.Contains((ch.Md5, ch.Size))))
-                { scan.Advance($"候选块 {candidates} 个 · {e.Name}"); continue; }
-                string p = Paths.Safe(root, e.Name);
-                if (File.Exists(p))
-                    foreach (var ch in e.Chunks)
+                scan.Report($"候选块 {candidates} 个 · {entry.Name}");
+                string? path = null;
+                foreach (var chunk in entry.Chunks)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var key = (chunk.Md5, chunk.Size);
+                    if (!wanted.Contains(key)) continue;
+                    if (path == null)
                     {
-                        token.ThrowIfCancellationRequested();
-                        if (wanted != null && !wanted.Contains((ch.Md5, ch.Size))) continue;
-                        if (ch.Offset < 0 || ch.Size < 0 || ch.Offset > e.Size - ch.Size || !Hashes.IsDigest(ch.Md5))
-                            continue;
-                        if (!index.TryGetValue((ch.Md5, ch.Size), out var list))
-                            index[(ch.Md5, ch.Size)] = list = [];
-                        if (list.Count < 4)
-                        {
-                            list.Add(new(p, ch.Offset));
-                            candidates++;
-                        }
+                        path = Paths.Safe(root, entry.Name);
+                        if (!File.Exists(path)) break;
                     }
-                scan.Advance($"候选块 {candidates} 个 · {e.Name}");
+                    if (chunk.Offset < 0 || chunk.Size < 0 || chunk.Offset > entry.Size - chunk.Size || !Hashes.IsDigest(chunk.Md5))
+                        continue;
+                    if (!index.TryGetValue(key, out var list)) index[key] = list = [];
+                    if (list.Count >= 4) continue;
+                    list.Add(new(path, chunk.Offset));
+                    candidates++;
+                }
+                scan.Advance($"候选块 {candidates} 个 · {entry.Name}");
             }
         }
         finally { scan.EndStage(); }

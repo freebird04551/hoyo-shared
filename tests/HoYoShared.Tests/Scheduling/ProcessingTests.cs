@@ -92,7 +92,7 @@ internal static class ProcessingTests
         using (var cancellation = new CancellationTokenSource())
         {
             var index = new Dictionary<(string, int), List<LocalChunk>>();
-            tests.Check("Resource indexing observes cancellation while walking manifest entries", () => TestRun.FailsWith<OperationCanceledException>(() => ResourcePreparation.AddIndex(index, Manifest(settings.Game.Client("cn")), settings.Clients[0].Directory, cancellation.Token, _ => cancellation.Cancel())));
+            tests.Check("Resource indexing observes cancellation while walking manifest entries", () => TestRun.FailsWith<OperationCanceledException>(() => TestFixtures.IndexAll(index, Manifest(settings.Game.Client("cn")), settings.Clients[0].Directory, cancellation.Token, _ => cancellation.Cancel())));
         }
         return tests.Passed;
     }

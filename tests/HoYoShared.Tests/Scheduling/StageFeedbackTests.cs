@@ -93,12 +93,18 @@ internal static class StageFeedbackTests
         File.WriteAllBytes(Path.Combine(indexRoot, existing.Name), data[existing.Md5]);
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         messages.Clear();
-        ResourcePreparation.AddIndex(index, new() { Entries = [existing, existing with { Name = "missing.bin" }] }, indexRoot, report: messages.Add);
+        TestFixtures.IndexAll(index, new() { Entries = [existing, existing with { Name = "missing.bin" }] }, indexRoot, report: messages.Add);
         tests.Check("Missing files count as checked index entries without registering unavailable chunks", () => messages[^1].StartsWith("查找本地资源 100.0% · 2/2 项")
             && messages[^1].Contains("候选块 1 个") && index.Count == 1);
         messages.Clear();
-        ResourcePreparation.AddIndex(index, null, indexRoot, report: messages.Add);
-        tests.Check("An unavailable manifest is reported without an invented percentage", () => messages.Count == 1 && messages[0].Contains("暂无可用清单") && !messages[0].Contains('%'));
+        var other = Entry("other.bin", "other");
+        File.WriteAllBytes(Path.Combine(indexRoot, other.Name), data[other.Md5]);
+        var wanted = new HashSet<(string, int)> { (other.Md5, other.Chunks[0].Size) };
+        index.Clear();
+        ResourcePreparation.AddStageIndex(index, new() { Entries = [existing, other] }, indexRoot, wanted,
+            new StageProgress(messages.Add), "整理更新索引", default);
+        tests.Check("Only remaining demand enters the staging index while progress covers all files",
+            wanted.SetEquals(index.Keys) && messages[^1].StartsWith("整理更新索引 100.0% · 2/2 项"));
         messages.Clear();
         var counter = new StageProgress(messages.Add);
         counter.StartCount("空间估算", 2, "项");

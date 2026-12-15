@@ -13,6 +13,13 @@ internal static class TestFixtures
         finally { engine.Resources.Resolver.Clear(); }
     }
 
+    public static void IndexAll(Dictionary<(string, int), List<LocalChunk>> index, Manifest manifest, string root,
+        CancellationToken token = default, Action<string>? report = null)
+    {
+        var wanted = manifest.Entries.SelectMany(file => file.Chunks).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
+        ResourcePreparation.AddStageIndex(index, manifest, root, wanted, new StageProgress(report ?? (_ => { })), "查找本地资源", token);
+    }
+
     // Preserve caller order. Some tests deliberately put the global client first.
     public static Workspace Workspace(string root, string game, params string[] regions) =>
         HoYoShared.Core.Workspace.Create(root, game, regions.Select(id => new ClientPath(id, Path.Combine(root, id switch

@@ -150,8 +150,8 @@ public sealed class Engine : IDisposable
             hashes.Save();
             demand.Finish(item.Region);
             if (wanted.Count == 0) continue;
-            ResourcePreparation.AddIndex(index, catalog[item.Region], item.Stage, ct, message => progress.Report(message, true),
-                "整理更新索引·" + c.Game.Client(item.Region).Name, wanted);
+            ResourcePreparation.AddStageIndex(index, catalog[item.Region], item.Stage, wanted, progress,
+                "整理更新索引·" + c.Game.Client(item.Region).Name, ct);
             Resources.RefreshReads(wanted, index);
         }
         foreach (var item in transaction.Items)

@@ -34,7 +34,11 @@ internal static class ManifestProtocolTests
             Name = entry.Name.Replace("GenshinImpact_Data", "YuanShen_Data"),
             Chunks = [chunk with { Id = "cn-id" }]
         };
-        tests.Check("CN chunk provider identity", ResourcePreparation.Providers(new() { Entries = [national] })[(md5, bytes.Length)].Item2.Id == "cn-id");
+        var wanted = new HashSet<(string, int)> { (md5, bytes.Length) };
+        var unrelated = TestFixtures.FileEntry("other.bin", [9, 8, 7], "https://fixture.mihoyo.com");
+        var providers = ResourcePreparation.Providers(new() { Entries = [national, entry, unrelated] }, wanted);
+        tests.Check("CN chunk provider identity", providers[(md5, bytes.Length)].Item2.Id == "cn-id");
+        tests.Check("Chunk providers exclude unrequested blocks", wanted.SetEquals(providers.Keys));
         using (var compressor = new Compressor())
         {
             byte[] compressed = compressor.Wrap(bytes).ToArray();

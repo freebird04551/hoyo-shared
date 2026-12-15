@@ -31,7 +31,7 @@ internal static class LocalResourceTests
         });
         tests.Run("Lock excludes second manager", () => { using var first = WorkspaceLease.Acquire(settings); Throws(() => { using var second = WorkspaceLease.Acquire(settings); }); });
         var index = new Dictionary<(string, int), List<LocalChunk>>();
-        ResourcePreparation.AddIndex(index, new()
+        TestFixtures.IndexAll(index, new()
         {
             Entries = [entry with { Name = "source.dat" }]
         }, root);
