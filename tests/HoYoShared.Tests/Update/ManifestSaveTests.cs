@@ -79,6 +79,8 @@ internal static class ManifestSaveTests
         string longFile = Path.Combine(deep, "资源.bin"); File.WriteAllBytes(longFile, [1]);
         tests.Check("Native path queries grow beyond the initial buffer without truncation", longFile.Length > 512 && Paths.Equal(Native.FinalPath(@"\\?\" + longFile), longFile));
         tests.Check("Small-buffer native path queries preserve short paths", Paths.Equal(Native.FinalPath(path), path));
+        Paths.DeleteTree(Path.Combine(root, "LongPath"), root);
+        tests.Check("Guarded cleanup supports ordinary paths longer than MAX_PATH", !Directory.Exists(Path.Combine(root, "LongPath")));
         bool missing = false;
         try { Native.FinalPath(Path.Combine(root, "absent")); } catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { missing = true; }
         tests.Check("Native path query failures retain their original error codes", missing);

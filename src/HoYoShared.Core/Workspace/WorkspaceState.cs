@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace HoYoShared.Core;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record SwitchItem(string Region, string Root, string Stage, string Backup, bool Existed);
+public sealed record SwitchItem(string Region, string Root, string Stage, string Backup, [property: JsonRequired] bool Existed);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items)

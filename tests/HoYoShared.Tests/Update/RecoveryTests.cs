@@ -39,8 +39,39 @@ internal static class RecoveryTests
                         items.All(item => Directory.Exists(item.Backup) && !Directory.Exists(item.Stage)));
             }
             Json.Write(layout.TransactionFile, transaction);
+            var first = items[0];
+            Json.Write(layout.TransactionFile, new { transaction.Schema, id, transaction.Phase,
+                Items = new[] { new { first.Region, first.Root, first.Stage, first.Backup } } });
+            tests.Check(gameId + " requires an explicit original-directory flag in recovery records",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && Directory.Exists(first.Root) && Directory.Exists(first.Backup));
+            Json.Write(layout.TransactionFile, transaction);
+            string displaced = first.Backup + ".saved";
+            Directory.Move(first.Backup, displaced);
+            tests.Check(gameId + " refuses a missing backup before moving any switched client",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x => Directory.Exists(x.Root)
+                    && !Directory.Exists(x.Stage)) && File.Exists(layout.TransactionFile));
+            Directory.Move(displaced, first.Backup);
+            var unexpected = transaction with { Items = [first with { Existed = false }, items[1]] };
+            Json.Write(layout.TransactionFile, unexpected);
+            tests.Check(gameId + " never restores an unexpected backup for a new client",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x =>
+                    Directory.Exists(x.Root) && !Directory.Exists(x.Stage) && Directory.Exists(x.Backup)));
+            Json.Write(layout.TransactionFile, transaction);
             // Simulate a crash partway through rolling back the last client.
             var last = items[^1];
+            using (var replaced = new Engine(settings, message =>
+            {
+                if (!message.StartsWith("恢复目录：")) return;
+                Directory.Move(last.Backup, displaced);
+                Directory.CreateDirectory(last.Backup);
+                File.WriteAllText(Path.Combine(last.Backup, "foreign.txt"), "keep");
+            }))
+                tests.Check(gameId + " rejects a backup replaced after rollback preflight",
+                    TestRun.FailsWith<IOException>(replaced.Transactions.Recover)
+                    && File.ReadAllText(Path.Combine(last.Backup, "foreign.txt")) == "keep"
+                    && items.All(x => Directory.Exists(x.Root) && !Directory.Exists(x.Stage)));
+            Directory.Move(last.Backup, last.Backup + ".foreign");
+            Directory.Move(displaced, last.Backup);
             Directory.Move(last.Root, last.Stage);
             Directory.Move(last.Backup, last.Root);
             tests.Run(gameId + " resumes a partially completed rollback and can recover repeatedly", () =>
@@ -101,6 +132,30 @@ internal static class RecoveryTests
             File.WriteAllText(ini, config.Replace($"game_biz={info.RecordBiz}", ""));
             RetainsBackups("a missing committed game identifier");
             File.WriteAllText(ini, config);
+            Json.Write(layout.TransactionFile, unexpected with { Phase = "committed" });
+            RetainsBackups("an unexpected backup for a committed new client");
+            Json.Write(layout.TransactionFile, transaction with { Phase = "committed" });
+            using (var changed = new Engine(settings, message =>
+            {
+                if (message.StartsWith("清理本次更新备份")) File.Delete(exe);
+            }))
+                tests.Check(gameId + " rechecks committed clients after the cleanup notification",
+                    TestRun.FailsWith<IOException>(changed.Transactions.Recover) && !File.Exists(exe)
+                    && items.All(x => Directory.Exists(x.Backup)) && File.Exists(layout.TransactionFile));
+            File.WriteAllText(exe, "program");
+            using (var changed = new Engine(settings, message =>
+            {
+                if (!message.StartsWith("清理本次更新备份")) return;
+                Directory.Move(first.Backup, displaced);
+                Directory.CreateDirectory(first.Backup);
+                File.WriteAllText(Path.Combine(first.Backup, "keep.txt"), "personal");
+            }))
+                tests.Check(gameId + " keeps a substituted backup and the remaining originals",
+                    TestRun.FailsWith<IOException>(changed.Transactions.Recover)
+                    && File.ReadAllText(Path.Combine(first.Backup, "keep.txt")) == "personal"
+                    && Directory.Exists(items[1].Backup) && File.Exists(layout.TransactionFile));
+            Directory.Move(first.Backup, first.Backup + ".foreign");
+            Directory.Move(displaced, first.Backup);
             tests.Run(gameId + " clears only its committed backups after ownership is confirmed", () =>
             {
                 engine.Transactions.Recover();

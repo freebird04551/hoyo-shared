@@ -8,6 +8,37 @@ internal static class ReleaseSafetyTests
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "ReleaseSafety");
+        string tree = Path.Combine(root, "cleanup"), child = Path.Combine(tree, "sub"), outside = Path.Combine(root, "outside");
+        Directory.CreateDirectory(child);
+        Directory.CreateDirectory(outside);
+        string sentinel = Path.Combine(outside, "keep.txt");
+        File.WriteAllText(sentinel, "keep");
+        bool linked = false;
+        try
+        {
+            bool failed = TestRun.FailsWith<IOException>(() => Paths.DeleteTree(tree, root, progress: message =>
+            {
+                if (message != "检查清理目录：" + child) return;
+                Directory.Move(child, child + ".saved");
+                TestDirectory.CreateJunction(child, outside);
+                linked = true;
+            }));
+            tests.Check("A junction substituted during cleanup cannot redirect deletion",
+                failed && linked && File.ReadAllText(sentinel) == "keep");
+        }
+        finally { if (linked) Directory.Delete(child); }
+        string victim = Path.Combine(tree, "victim.txt");
+        File.WriteAllText(victim, "owned");
+        tests.Check("Cleanup rejects a new file at a previously checked name",
+            TestRun.FailsWith<IOException>(() => Paths.DeleteTree(tree, root, progress: message =>
+            {
+                if (message != "检查清理目录：" + victim) return;
+                File.Move(victim, Path.Combine(outside, "original.txt"));
+                File.WriteAllText(victim, "replacement");
+            })) && File.ReadAllText(victim) == "replacement");
+        tests.Check("Cleanup normalizes parent traversal before checking the allowed directory",
+            TestRun.FailsWith<IOException>(() => Paths.DeleteTree(Path.Combine(tree, ".."), tree))
+            && File.ReadAllText(sentinel) == "keep");
         var settings = TestFixtures.Workspace(root, "genshin", "cn", "global");
         foreach (var client in settings.Clients) Directory.CreateDirectory(client.Directory);
         foreach (string folder in new[] { settings.CacheDir, settings.DataDir, settings.SharedDir, settings.BackupDir }) Directory.CreateDirectory(folder);

@@ -15,20 +15,24 @@ internal sealed class ResumeJournal(string root, string identity, int count)
     long BaseSize => FixedHeader + (long)BitmapSize + DigestSize;
     long Limit => BaseSize + Math.Max(64 * 1024, (long)BitmapSize * 16);
     long committed;
+    string? journalId;
     uint sequence;
     byte[] chain = [];
 
-    static void Validate(string file)
+    static string? Validate(string file)
     {
-        if (Native.TryStat(file) is { Links: not 1 }) throw new IOException("续做记录不能使用硬链接。");
+        var info = Native.TryStat(file);
+        if (info is { Links: not 1 }) throw new IOException("续做记录不能使用硬链接。");
+        return info?.Id;
     }
     public bool[] Read()
     {
         committed = 0; sequence = 0; chain = [];
         var result = new bool[count];
-        Validate(path);
-        if (!File.Exists(path)) return result;
+        journalId = Validate(path);
+        if (journalId == null) return result;
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Native.ConfirmPrivateFile(input.SafeFileHandle, path, journalId);
         if (input.Length < BaseSize) return result;
         byte[] header = new byte[checked(FixedHeader + BitmapSize)];
         input.ReadExactly(header);
@@ -55,10 +59,12 @@ internal sealed class ResumeJournal(string root, string identity, int count)
     public void Append(IReadOnlyCollection<int> changed, bool[] completed)
     {
         if (changed.Count == 0) return;
-        Validate(path);
-        if (committed == 0 || committed + (long)changed.Count * RecordSize > Limit || !File.Exists(path))
+        string? id = Validate(path);
+        if (id != null && id != journalId) throw new IOException("续做记录已被替换，已停止写入。");
+        if (committed == 0 || committed + (long)changed.Count * RecordSize > Limit || id == null)
         { Snapshot(completed); return; }
         using var output = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None);
+        Native.ConfirmPrivateFile(output.SafeFileHandle, path, id);
         output.SetLength(committed); output.Position = committed;
         byte[] nextChain = chain;
         uint nextSequence = sequence;
@@ -76,21 +82,29 @@ internal sealed class ResumeJournal(string root, string identity, int count)
     }
     void Snapshot(bool[] completed)
     {
-        Validate(temporary);
+        string? id = Validate(temporary);
         byte[] header = new byte[checked(FixedHeader + BitmapSize)];
         "HYRSM001"u8.CopyTo(header); identityBytes.CopyTo(header, 8);
         BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(40), count);
         BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(44), BitmapSize);
         for (int i = 0; i < count; i++) if (completed[i]) header[FixedHeader + i / 8] |= (byte)(1 << (i % 8));
         byte[] digest = SHA256.HashData(header).AsSpan(0, DigestSize).ToArray();
-        try
+        using (var output = new FileStream(temporary, id == null ? FileMode.CreateNew : FileMode.Open, FileAccess.Write, FileShare.None))
         {
-            using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-            { output.Write(header); output.Write(digest); output.Flush(true); }
-            File.Move(temporary, path, true);
-            committed = BaseSize; sequence = 0; chain = digest;
+            id = Native.ConfirmPrivateFile(output.SafeFileHandle, temporary, id);
+            output.SetLength(0);
+            output.Write(header); output.Write(digest); output.Flush(true);
         }
-        finally { File.Delete(temporary); }
+        string? previous = Validate(path);
+        if (previous != null && previous != journalId || Validate(temporary) != id)
+            throw new IOException("续做记录已被替换，已停止发布。");
+        File.Move(temporary, path, previous != null);
+        journalId = id;
+        committed = BaseSize; sequence = 0; chain = digest;
     }
-    public void Delete() { File.Delete(path); File.Delete(temporary); }
+    public void Delete()
+    {
+        if (journalId != null && Validate(path) == journalId) Native.DeleteName(path, journalId);
+        if (Validate(temporary) is { } id) Native.DeleteName(temporary, id);
+    }
 }

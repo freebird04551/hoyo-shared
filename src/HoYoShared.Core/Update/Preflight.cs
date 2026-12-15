@@ -36,9 +36,12 @@ internal static class Preflight
             report("检查目录权限：" + parent);
             string probe = Paths.Safe(parent, ".hoyo-preflight-" + Guid.NewGuid().ToString("N"));
             string renamed = probe + "-renamed";
+            string? owned = null;
             try
             {
+                if (Path.Exists(probe) || Path.Exists(renamed)) throw new IOException("检测目录已被占用。");
                 Directory.CreateDirectory(probe);
+                owned = Native.CleanupId(probe);
                 string file = Path.Combine(probe, "source");
                 File.WriteAllBytes(file, [1, 2, 3, 4]);
                 Native.Link(file, Path.Combine(probe, "linked"));
@@ -49,8 +52,9 @@ internal static class Preflight
             { throw new IOException("无法准备更新目录，请检查文件夹权限和文件占用：" + parent, error); }
             finally
             {
-                if (Directory.Exists(probe)) Paths.DeleteTree(probe, parent);
-                if (Directory.Exists(renamed)) Paths.DeleteTree(renamed, parent);
+                if (owned != null)
+                    foreach (var path in new[] { probe, renamed })
+                        if (Directory.Exists(path) && Native.CleanupId(path) == owned) Paths.DeleteTree(path, parent);
             }
         }
         foreach (var client in settings.Clients)

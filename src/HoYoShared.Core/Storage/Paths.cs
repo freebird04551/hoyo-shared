@@ -69,9 +69,19 @@ public static class Paths
     }
     public static IEnumerable<string> Files(string root, CancellationToken token = default, Action<string>? visited = null)
     {
+        foreach (var (path, directory) in Walk(root, token))
+        {
+            visited?.Invoke(path);
+            if (!directory) yield return path;
+        }
+    }
+    static IEnumerable<(string Path, bool Directory)> Walk(string root, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         if (!Directory.Exists(root))
             yield break;
+        if (Native.IsReparsePoint(root))
+            throw new IOException("目录中存在链接，已停止：" + root);
         OperationMetrics.Active.Value?.Scan();
         foreach (var p in Directory.EnumerateFileSystemEntries(root))
         {
@@ -79,41 +89,43 @@ public static class Paths
             var a = File.GetAttributes(p);
             if ((a & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("目录中存在链接，已停止：" + p);
-            visited?.Invoke(p);
-            if ((a & FileAttributes.Directory) != 0)
-            {
-                foreach (var q in Files(p, token, visited))
-                    yield return q;
-            }
-            else
-                yield return p;
+            bool directory = (a & FileAttributes.Directory) != 0;
+            yield return (p, directory);
+            if (directory)
+                foreach (var q in Walk(p, token)) yield return q;
         }
     }
     public static void DeleteTree(string path, string expectedParent, CancellationToken token = default, Action<string>? progress = null)
     {
-        if (!Paths.Equal(Path.GetDirectoryName(path)!, expectedParent) || !Paths.Equal(path, Canonical(path)))
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent) || !Equal(path, Canonical(path)))
             throw new IOException("清理目录超出预期范围。");
-        var directories = new List<string>();
-        var files = Files(path, token, entry =>
+        token.ThrowIfCancellationRequested();
+        if (!Directory.Exists(path)) return;
+        var directories = new List<(string Path, string Id)> { (path, Native.CleanupId(path)) };
+        var files = new List<(string Path, string Id)>();
+        foreach (var (entry, directory) in Walk(path, token))
         {
+            (directory ? directories : files).Add((entry, Native.CleanupId(entry)));
             progress?.Invoke("检查清理目录：" + entry);
-            if (Directory.Exists(entry))
-                directories.Add(entry);
-        }).ToList(); // Validate the complete tree before mutation.
-        if (!Directory.Exists(path))
-            return;
-        directories.Add(path);
-        foreach (var file in files)
+        }
+        // A parent may have been replaced while walking its children.
+        foreach (var (directory, id) in directories)
         {
             token.ThrowIfCancellationRequested();
-            Native.DeleteName(file);
+            if (Native.CleanupId(directory) != id) throw new IOException("清理目录已被替换：" + directory);
+        }
+        foreach (var (file, id) in files)
+        {
+            token.ThrowIfCancellationRequested();
+            Native.DeleteName(file, id);
             progress?.Invoke("清理文件：" + file);
         }
-        foreach (var directory in directories.OrderByDescending(x => x.Length))
+        directories.Reverse();
+        foreach (var (directory, id) in directories)
         {
             token.ThrowIfCancellationRequested();
-            File.SetAttributes(directory, File.GetAttributes(directory) & ~FileAttributes.ReadOnly);
-            Directory.Delete(directory);
+            Native.DeleteName(directory, id);
             progress?.Invoke("清理目录：" + directory);
         }
     }

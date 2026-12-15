@@ -106,8 +106,9 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
                 completed = journal.Read();
                 if (!discover)
                     Array.Clear(completed);
-                file = new(DataPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.Asynchronous);
+                file = new(DataPath, info == null ? FileMode.CreateNew : FileMode.Open, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.Asynchronous);
                 handle = file.SafeFileHandle;
+                Native.ConfirmPrivateFile(handle, DataPath, info?.Id);
                 sparse = info == null ? Native.MakeSparse(handle) : File.GetAttributes(DataPath).HasFlag(FileAttributes.SparseFile);
                 if (file.Length != entry.Size)
                     file.SetLength(entry.Size);

@@ -10,6 +10,12 @@ internal static class PublicationJournalTests
         string identity = new string('a', 64), path = Path.Combine(root, identity + ".journal");
         bool[] completed = new bool[8192];
         var journal = new ResumeJournal(root, identity, completed.Length);
+        string foreign = Path.Combine(root, "personal.txt"), next = Path.ChangeExtension(path, ".next");
+        File.WriteAllText(foreign, "keep");
+        Native.Link(foreign, next);
+        tests.Check("Resume snapshots never truncate a hardlinked temporary file",
+            TestRun.FailsWith<IOException>(() => journal.Append([3], completed)) && File.ReadAllText(foreign) == "keep" && File.Exists(next));
+        File.Delete(next);
         journal.Read(); completed[3] = true; journal.Append([3], completed);
         byte[] snapshot = File.ReadAllBytes(path);
         completed[7] = true; journal.Append([7], completed);
@@ -51,6 +57,11 @@ internal static class PublicationJournalTests
         string alias = Path.Combine(root, "journal-alias"); Native.Link(path, alias);
         bool rejected = TestRun.FailsWith<IOException>(() => new ResumeJournal(root, identity, completed.Length).Read());
         tests.Check("A linked resume journal is rejected without modifying the other name", rejected && File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(alias)));
+        File.Delete(path);
+        File.WriteAllText(path, "replacement");
+        bool refused = TestRun.FailsWith<IOException>(() => journal.Append([1], completed));
+        journal.Delete();
+        tests.Check("Resume append and retirement preserve a substituted journal", refused && File.ReadAllText(path) == "replacement");
 
         string data = Path.Combine(root, "Data"), source = Path.Combine(root, "source"), target = Path.Combine(root, "target");
         byte[] content = new byte[2 * 1024 * 1024]; new Random(913).NextBytes(content);

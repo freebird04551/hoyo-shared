@@ -27,6 +27,33 @@ internal static class CrashRecoveryTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        var edited = Prepare(Path.Combine(temporaryRoot, "ChangedSettings"), "genshin");
+        using (var engine = new Engine(edited, _ => { }, source: Source(edited))
+        {
+            Context = { IdleCheck = () => { }, TransactionBoundary = phase =>
+            {
+                if (phase == "prepared") Json.Write(edited.Layout.ConfigFile, edited.Config with { Languages = ["ja-jp"] });
+            } }
+        })
+            tests.Check("A settings change during preparation stops the switch and preserves the edit",
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                && Transaction.Read(edited.Layout)?.Phase == "building" && Workspace.Load(edited.Root).Config.Languages.Single() == "ja-jp"
+                && edited.Clients.All(x => Paths.Version(x.Directory) == "1.0.0"));
+
+        var replaced = Prepare(Path.Combine(temporaryRoot, "ChangedClient"), "genshin");
+        string live = replaced.Clients[0].Directory;
+        using (var engine = new Engine(replaced, message =>
+        {
+            if (!message.StartsWith("切换目录：") || Directory.Exists(live + ".saved")) return;
+            Directory.Move(live, live + ".saved");
+            Directory.CreateDirectory(live);
+            File.WriteAllText(Path.Combine(live, "foreign.txt"), "keep");
+        }, source: Source(replaced)) { Context = { IdleCheck = () => { } } })
+            tests.Check("A client replaced at the switch notification is never moved into backups",
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                && File.ReadAllText(Path.Combine(live, "foreign.txt")) == "keep" && Paths.Version(live + ".saved") == "1.0.0"
+                && !Directory.EnumerateFileSystemEntries(replaced.BackupDir).Any());
+
         foreach (string stop in new[] { "backed-up", "switched" })
         {
             var clients = Prepare(Path.Combine(temporaryRoot, "SwitchCancel", stop), "genshin");

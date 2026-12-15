@@ -45,10 +45,16 @@ public static partial class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CopyFileExW(string source, string target, CopyProgress progress, IntPtr data, ref int cancel, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumeInformationW(string path, System.Text.StringBuilder? name, uint count, out uint serial, out uint max, out uint flags, System.Text.StringBuilder format, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumePathNameW(string path, System.Text.StringBuilder output, uint length);
-    static SafeFileHandle Open(string p)
+    static SafeFileHandle Open(string p, uint access = 0, uint flags = 0x02000000)
     {
         OperationMetrics.Active.Value?.Opened();
-        var h = CreateFileW(p, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        // CreateFileW does not inherit the runtime's long-path handling.
+        if (p.Length >= 248 && !p.StartsWith(@"\\?\"))
+        {
+            string full = Path.GetFullPath(p);
+            p = full.StartsWith(@"\\") ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+        }
+        var h = CreateFileW(p, access, 7, IntPtr.Zero, 3, flags, IntPtr.Zero);
         if (h.IsInvalid)
             throw new Win32Exception(Marshal.GetLastWin32Error(), p);
         return h;
@@ -134,6 +140,15 @@ public static partial class Native
     }
     internal static FileStamp Stamp(SafeFileHandle handle) => Stamp(handle, RegularFile(handle));
     internal static FileInfo Stat(SafeFileHandle handle) => Stat(handle, RegularFile(handle));
+    internal static string ConfirmPrivateFile(SafeFileHandle handle, string path, string? expectedId)
+    {
+        ConfirmPath(handle, path);
+        var info = RegularFile(handle);
+        string id = PhysicalId(handle);
+        if (info.Links != 1 || expectedId != null && id != expectedId)
+            throw new IOException("重建缓存已被替换或存在硬链接：" + path);
+        return id;
+    }
     static Info ReadInfo(SafeFileHandle handle, string? path = null)
     {
         OperationMetrics.Active.Value?.Metadata();
@@ -172,15 +187,19 @@ public static partial class Native
         if (confirmPath) ConfirmPath(h, p);
         return read(h, i);
     }
-    static FileStamp Stamp(SafeFileHandle h, Info i)
+    static string PhysicalId(SafeFileHandle h)
     {
         OperationMetrics.Active.Value?.Metadata();
-        long length = ((long)i.SizeHigh << 32) | i.SizeLow;
-        long time = ((long)(uint)i.Write.dwHighDateTime << 32) | (uint)i.Write.dwLowDateTime;
         if (!GetFileInformationByHandleEx(h, 18, out Identity identity, (uint)Marshal.SizeOf<Identity>()))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         UInt128 index = ((UInt128)identity.High << 64) | identity.Low;
-        string id = $"{identity.Volume}:{index}";
+        return $"{identity.Volume}:{index}";
+    }
+    static FileStamp Stamp(SafeFileHandle h, Info i)
+    {
+        long length = ((long)i.SizeHigh << 32) | i.SizeLow;
+        long time = ((long)(uint)i.Write.dwHighDateTime << 32) | (uint)i.Write.dwLowDateTime;
+        string id = PhysicalId(h);
         return new(id, $"{id}:{length}:{time}", length, ChangeTime(h));
     }
     static FileInfo Stat(SafeFileHandle h, Info i)
@@ -257,16 +276,24 @@ public static partial class Native
         }
         finally { if (File.Exists(tmp)) DeleteName(tmp); }
     }
-    internal static void DeleteName(string path)
+    internal static string CleanupId(string path)
     {
-        if ((File.GetAttributes(path) & FileAttributes.ReadOnly) == 0)
-        { File.Delete(path); return; }
+        using var handle = Open(path, flags: 0x02200000);
+        ConfirmPath(handle, path);
+        if ((ReadInfo(handle).Attributes & 0x400) != 0) throw new IOException("清理目录中存在链接：" + path);
+        return PhysicalId(handle);
+    }
+    internal static void DeleteName(string path, string? expectedId = null)
+    {
+        // Check the resolved path and identity on the same handle used for deletion.
+        using var handle = Open(path, 0x10000, 0x02200000);
+        ConfirmPath(handle, path);
+        var attributes = (FileAttributes)ReadInfo(handle).Attributes;
+        if (attributes.HasFlag(FileAttributes.ReparsePoint)
+            || (expectedId == null ? attributes.HasFlag(FileAttributes.Directory) : PhysicalId(handle) != expectedId))
+            throw new IOException("清理对象已被替换：" + path);
         // Remove only this name. Clearing the read-only attribute first would
         // also change every remaining hard link to the same file.
-        OperationMetrics.Active.Value?.Opened();
-        using var handle = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
-        if (handle.IsInvalid)
-            throw new Win32Exception(Marshal.GetLastWin32Error(), path);
         uint flags = 0x13; // DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
         if (!SetFileInformationByHandle(handle, 21, ref flags, 4))
             throw new Win32Exception(Marshal.GetLastWin32Error(), path);
