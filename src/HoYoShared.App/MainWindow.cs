@@ -16,7 +16,7 @@ public sealed partial class MainWindow : Window
     public static readonly DependencyProperty IsPageLoadingProperty = PageLoadingKey.DependencyProperty;
     public bool IsPageLoading => (bool)GetValue(IsPageLoadingProperty);
     sealed record GameTab(GameDefinition Game, BitmapImage Icon);
-    readonly Dictionary<string, PageLog> logs = [];
+    readonly Dictionary<string, PageLog> logs = GameCatalog.All.ToDictionary(item => item.Id, _ => new PageLog());
     GameDefinition game;
     PageLog History => logs[game.Id];
     ClientField[] clients = [];
@@ -48,7 +48,6 @@ public sealed partial class MainWindow : Window
         games.ItemsSource = GameCatalog.All.Select(item => new GameTab(item,
             new BitmapImage(new Uri($"pack://application:,,,/HoYoShared;component/GameIcons/{item.Id}.png")))).ToArray();
         games.SelectedValue = game;
-        logs[game.Id] = new();
         locations.Expanded += (_, _) => QueueHeightFit();
         locations.Collapsed += (_, _) => QueueHeightFit();
         void FitLogHeight() => logCard.Height = Math.Max(logCard.MinHeight,
@@ -144,7 +143,6 @@ public sealed partial class MainWindow : Window
         {
             game = page.Game;
             games.SelectedValue = game;
-            logs.TryAdd(game.Id, new());
             RenderLog();
             scroll.ScrollToTop();
         }

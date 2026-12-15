@@ -112,6 +112,7 @@
         </Setter>
     </Style>
     <Style TargetType="TabItem">
+        <Setter Property="AutomationProperties.Name" Value="{Binding Game.Name}" />
         <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
         <Setter Property="Padding" Value="9,8" />
         <Setter Property="Margin" Value="0" />

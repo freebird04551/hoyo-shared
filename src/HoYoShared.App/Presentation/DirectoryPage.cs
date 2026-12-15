@@ -29,22 +29,20 @@ internal sealed record DirectoryPage(GameDefinition Game, Workspace? Config, str
     {
         var installed = saved?.Clients.ToDictionary(x => x.Id, x => x.Directory) ?? detected;
         var paths = suggest ? detected : installed;
-        var fields = game.Clients.Select(client => new ClientField(client, paths.GetValueOrDefault(client.Id, ""))).ToArray();
-        return new(game, saved, root, fields, DescribeClients(game, installed), notes);
-    }
-
-    static string DescribeClients(GameDefinition game, IReadOnlyDictionary<string, string> directories)
-    {
+        var fields = new ClientField[game.Clients.Count];
         var labels = new List<string>();
-        foreach (var client in game.Clients)
+        for (int i = 0; i < game.Clients.Count; i++)
         {
-            string? directory = directories.GetValueOrDefault(client.Id);
+            var client = game.Clients[i];
+            fields[i] = new(client, paths.GetValueOrDefault(client.Id, ""));
+            string? directory = installed.GetValueOrDefault(client.Id);
             if (string.IsNullOrEmpty(directory)) continue;
             string version = Paths.Version(directory);
             labels.Add(client.Name + " " + (version.Length == 0 ? "未安装完成" : version));
         }
-        return labels.Count == 0
+        string versions = labels.Count == 0
             ? "请先通过官方启动器安装至少一个区服，然后点击“重新识别”；已安装的游戏可手动选择目录。"
             : string.Join(" · ", labels);
+        return new(game, saved, root, fields, versions, notes);
     }
 }

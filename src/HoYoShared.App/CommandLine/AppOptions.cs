@@ -29,8 +29,7 @@ internal sealed record AppOptions(string? Root, string? Output, ManagerAction? A
                     root = Paths.UserDirectory(Value());
                     break;
                 case "--game":
-                    game = Value();
-                    _ = GameCatalog.Get(game);
+                    game = GameCatalog.Get(Value()).Id;
                     break;
                 case "--output":
                     output = Value();

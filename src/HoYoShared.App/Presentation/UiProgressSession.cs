@@ -11,7 +11,6 @@ internal sealed class UiProgressSession : IDisposable
     readonly Func<bool> active;
     readonly Stopwatch waiting = Stopwatch.StartNew();
     string latest;
-    bool finished;
     public UiProgressSession(Dispatcher dispatcher, string initial, Action<string> status, Func<bool> active)
     {
         this.status = status;
@@ -34,9 +33,8 @@ internal sealed class UiProgressSession : IDisposable
     }
     public void Dispose()
     {
-        if (finished) return;
+        if (!timer.IsEnabled) return;
         timer.Stop();
         Flush(true);
-        finished = true;
     }
 }

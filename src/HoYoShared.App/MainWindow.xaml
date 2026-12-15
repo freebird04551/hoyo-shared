@@ -37,11 +37,6 @@
         </Border>
         <TabControl x:Name="games" DockPanel.Dock="Top" Margin="14,12,14,0" BorderThickness="0" Padding="0"
                     Background="{StaticResource WindowBackground}" SelectedValuePath="Game">
-            <TabControl.ItemContainerStyle>
-                <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
-                    <Setter Property="AutomationProperties.Name" Value="{Binding Game.Name}" />
-                </Style>
-            </TabControl.ItemContainerStyle>
             <TabControl.ItemTemplate>
                 <DataTemplate>
                     <StackPanel Orientation="Horizontal">
