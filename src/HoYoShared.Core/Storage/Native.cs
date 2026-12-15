@@ -283,6 +283,27 @@ public static partial class Native
         if ((ReadInfo(handle).Attributes & 0x400) != 0) throw new IOException("清理目录中存在链接：" + path);
         return PhysicalId(handle);
     }
+    internal static string? DirectoryId(string path)
+    {
+        SafeFileHandle handle;
+        try { handle = Open(path, flags: 0x02200000); }
+        catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { return null; }
+        using (handle) return DirectoryId(handle, path);
+    }
+    static string DirectoryId(SafeFileHandle handle, string path)
+    {
+        ConfirmPath(handle, path);
+        if ((ReadInfo(handle).Attributes & 0x410) != 0x10)
+            throw new IOException("更新目录不是普通目录：" + path);
+        return PhysicalId(handle);
+    }
+    internal static void MoveDirectory(string source, string target, string expectedId)
+    {
+        using var handle = Open(source, 0x10000, 0x02200000);
+        if (DirectoryId(handle, source) != expectedId)
+            throw new IOException("切换前目录已被替换：" + source);
+        Rename(handle, target, 0); // Never replace an occupied destination.
+    }
     internal static void DeleteName(string path, string? expectedId = null)
     {
         // Check the resolved path and identity on the same handle used for deletion.
@@ -302,6 +323,11 @@ public static partial class Native
     {
         if (!File.Exists(target) || !File.GetAttributes(target).HasFlag(FileAttributes.ReadOnly))
         { File.Move(source, target, true); return; }
+        using var handle = Open(source, 0x10000, 0x00200000);
+        Rename(handle, target, 0x41); // REPLACE_IF_EXISTS | IGNORE_READONLY_ATTRIBUTE
+    }
+    static void Rename(SafeFileHandle handle, string target, int flags)
+    {
         byte[] name = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(target));
         int offset = (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Name));
         int size = checked(offset + name.Length + 2);
@@ -309,12 +335,10 @@ public static partial class Native
         try
         {
             Marshal.Copy(new byte[size], 0, buffer, size);
-            Marshal.WriteInt32(buffer, 0, 0x41); // REPLACE_IF_EXISTS | IGNORE_READONLY_ATTRIBUTE
+            Marshal.WriteInt32(buffer, 0, flags);
             Marshal.WriteInt32(buffer, (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Length)), name.Length);
             Marshal.Copy(name, 0, IntPtr.Add(buffer, offset), name.Length);
-            OperationMetrics.Active.Value?.Opened();
-            using var handle = CreateFileW(source, 0x10000, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
-            if (handle.IsInvalid || !SetFileInformationByHandle(handle, 22, buffer, (uint)size))
+            if (!SetFileInformationByHandle(handle, 22, buffer, (uint)size))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), target);
         }
         finally { Marshal.FreeHGlobal(buffer); }

@@ -28,15 +28,22 @@ internal static class RecoveryTests
             Directory.Move(last.Stage, last.Root);
             using var engine = new Engine(settings, _ => { });
 
-            foreach (object invalid in new object[] { new { id, phase = "switching", items }, transaction with { Schema = 3 } })
+            var legacy = items.Select(x => new { x.Region, x.Root, x.Stage, x.Backup, x.Existed }).ToArray();
+            foreach (object invalid in new object[] { new { id, phase = "switching", items },
+                new { schema = 2, id, transaction.Phase, items = legacy },
+                transaction with { Schema = Transaction.CurrentSchema + 1 } })
             {
                 Json.Write(layout.TransactionFile, invalid);
                 string before = File.ReadAllText(layout.TransactionFile);
                 tests.Check(gameId + " refuses unsupported transactions before directory recovery", TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(layout.TransactionFile) == before &&
                         items.All(item => Directory.Exists(item.Backup) && !Directory.Exists(item.Stage)));
             }
+            Json.Write(layout.TransactionFile, new { transaction.Schema, id, transaction.Phase, items = legacy });
+            tests.Check(gameId + " rejects current transactions missing directory identities",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x =>
+                    Directory.Exists(x.Root) && Directory.Exists(x.Backup) && !Directory.Exists(x.Stage)));
             Json.Write(layout.TransactionFile, new { transaction.Schema, id, transaction.Phase,
-                Items = new[] { new { first.Region, first.Root, first.Stage, first.Backup } } });
+                Items = new[] { new { first.Region, first.Root, first.Stage, first.Backup, first.OriginalId, first.StageId } } });
             tests.Check(gameId + " requires an explicit original-directory flag in recovery records",
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && Directory.Exists(first.Root) && Directory.Exists(first.Backup));
             Json.Write(layout.TransactionFile, transaction);
@@ -46,7 +53,7 @@ internal static class RecoveryTests
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x => Directory.Exists(x.Root)
                     && !Directory.Exists(x.Stage)) && File.Exists(layout.TransactionFile));
             Directory.Move(displaced, first.Backup);
-            var unexpected = transaction with { Items = [first with { Existed = false }, last] };
+            var unexpected = transaction with { Items = [first with { Existed = false, OriginalId = null }, last] };
             Json.Write(layout.TransactionFile, unexpected);
             tests.Check(gameId + " never restores an unexpected backup for a new client",
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x =>

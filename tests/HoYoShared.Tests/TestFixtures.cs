@@ -48,13 +48,15 @@ internal static class TestFixtures
     {
         string id = Guid.NewGuid().ToString("N");
         var layout = workspace.Layout;
-        var items = workspace.Clients.Select(x => new SwitchItem(x.Id, x.Directory,
-            layout.Stage(x.Id), layout.Backup(id, x.Id), true)).ToList();
-        foreach (var item in items)
+        var items = new List<SwitchItem>();
+        foreach (var client in workspace.Clients)
         {
-            Directory.CreateDirectory(item.Stage);
-            Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker),
-                new StageMarker(WorkspaceLayout.MarkerTool, id, item.Region, workspace.GameId));
+            string stage = layout.Stage(client.Id);
+            Directory.CreateDirectory(stage);
+            Json.Write(Path.Combine(stage, WorkspaceLayout.StageMarker),
+                new StageMarker(WorkspaceLayout.MarkerTool, id, client.Id, workspace.GameId));
+            items.Add(new(client.Id, client.Directory, stage, layout.Backup(id, client.Id), true)
+                { OriginalId = Native.Stat(client.Directory).Id, StageId = Native.Stat(stage).Id });
         }
         Directory.Move(items[0].Root, items[0].Backup);
         Directory.Move(items[0].Stage, items[0].Root);

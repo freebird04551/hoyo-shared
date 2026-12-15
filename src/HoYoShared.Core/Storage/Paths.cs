@@ -96,13 +96,17 @@ public static class Paths
         }
     }
     public static void DeleteTree(string path, string expectedParent, CancellationToken token = default, Action<string>? progress = null)
+        => DeleteTree(path, expectedParent, token, progress, null);
+    internal static void DeleteTree(string path, string expectedParent, CancellationToken token, Action<string>? progress, string? expectedId)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent) || !Equal(path, Canonical(path)))
             throw new IOException("清理目录超出预期范围。");
         token.ThrowIfCancellationRequested();
-        if (!Directory.Exists(path)) return;
-        var directories = new List<(string Path, string Id)> { (path, Native.CleanupId(path)) };
+        string? rootId = Native.DirectoryId(path);
+        if (expectedId != null && rootId != expectedId) throw new IOException("清理目录已被替换：" + path);
+        if (rootId == null) return;
+        var directories = new List<(string Path, string Id)> { (path, rootId) };
         var files = new List<(string Path, string Id)>();
         foreach (var (entry, directory) in Walk(path, token))
         {

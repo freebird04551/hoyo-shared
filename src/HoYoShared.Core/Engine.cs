@@ -49,8 +49,7 @@ public sealed class Engine : IDisposable
         if (!readiness.Values.All(value => value) || transaction != null)
         {
             OperationMetrics.Active.Value?.Next("plan");
-            transaction = Transactions.Create(readiness, transaction);
-            Transactions.Begin(transaction);
+            transaction = Transactions.Begin(readiness, transaction);
             var sources = new PreparationSources(c, transaction, catalog, hashes, sdkCache);
             progress.Report("规划共享资源局部更新…", true);
             var patches = PatchPlanner.Create(c, catalog, hashes, transaction, ct);

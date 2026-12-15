@@ -4,12 +4,17 @@ using System.Text.Json.Serialization;
 namespace HoYoShared.Core;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record SwitchItem(string Region, string Root, string Stage, string Backup, [property: JsonRequired] bool Existed);
+public sealed record SwitchItem(string Region, string Root, string Stage, string Backup, [property: JsonRequired] bool Existed)
+{
+    [JsonRequired] public string? OriginalId { get; init; }
+    [JsonRequired] public string StageId { get; init; } = "";
+}
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items)
 {
-    [JsonRequired] public int Schema { get; init; } = 2;
+    internal const int CurrentSchema = 3;
+    [JsonRequired] public int Schema { get; init; } = CurrentSchema;
 
     internal bool OwnsStage(string directory, string region, string gameId) =>
         Json.Read<StageMarker>(Paths.Safe(directory, WorkspaceLayout.StageMarker)) is { Tool: WorkspaceLayout.MarkerTool } marker
@@ -18,11 +23,16 @@ public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items
     internal static Transaction? Read(WorkspaceLayout layout)
     {
         string file = layout.TransactionFile;
-        if (!File.Exists(file)) return null;
+        using var input = Json.OpenExisting(file);
+        if (input == null) return null;
+        Native.ConfirmPath(input.SafeFileHandle, file);
         try
         {
-            if (Native.Stat(file).Links != 1 || Json.Read<Transaction>(file) is not
-                { Schema: 2, Phase: "building" or "switching" or "committed" } transaction)
+            if (Native.Stat(input.SafeFileHandle).Links != 1 || JsonSerializer.Deserialize<Transaction>(input, Json.Options) is not
+                { Schema: CurrentSchema, Phase: "building" or "switching" or "committed", Items: { Count: > 0 } } transaction
+                || transaction.Items.Any(x => x == null || string.IsNullOrWhiteSpace(x.StageId)
+                    || x.Existed != (x.OriginalId != null) || x.Existed && string.IsNullOrWhiteSpace(x.OriginalId)
+                    || x.OriginalId == x.StageId))
                 throw new IOException("无法识别更新事务版本或阶段，请保留备份并使用原版本恢复。");
             return transaction;
         }
