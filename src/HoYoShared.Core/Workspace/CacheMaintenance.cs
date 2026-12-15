@@ -15,15 +15,17 @@ internal static class CacheMaintenance
             removed += size;
             report($"清理下载缓存：已清理 {removed / 1048576.0:F1} MiB");
         }
-        var currentChunks = manifests.SelectMany(x => x.Entries).SelectMany(x => x.Chunks).Select(x => x.Md5).ToHashSet(StringComparer.Ordinal);
+        HashSet<string>? currentChunks = null;
         string chunks = Paths.Safe(settings.CacheDir, WorkspaceLayout.ChunksFolder);
-        if (Directory.Exists(chunks))
+        if (Directory.Exists(chunks) && (clearChunks || manifests.Count > 0))
             foreach (string path in Directory.EnumerateFiles(chunks))
             {
                 token.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(path);
-                if ((name.Length == 38 && name.EndsWith(".chunk", StringComparison.Ordinal) || name.Length == 39 && name.EndsWith(".zchunk", StringComparison.Ordinal)) && Hashes.IsDigest(name[..32])
-                    && (clearChunks || manifests.Count > 0 && !currentChunks.Contains(name[..32])))
+                if (name.Length <= 32 || name.AsSpan(32) is not (".chunk" or ".zchunk") || !Hashes.IsDigest(name[..32])) continue;
+                if (!clearChunks)
+                    currentChunks ??= manifests.SelectMany(m => m.Entries).SelectMany(e => e.Chunks).Select(c => c.Md5).ToHashSet();
+                if (currentChunks == null || !currentChunks.Contains(name[..32]))
                     Delete(Paths.Safe(chunks, name));
             }
         if (manifests.Count == 0) return removed;
@@ -39,8 +41,8 @@ internal static class CacheMaintenance
                 string name = Path.GetFileName(path);
                 if (!Hashes.IsDigest(name) || activeSdk.Contains(name)) continue;
                 string directory = Paths.Safe(packages, name);
-                var marker = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"));
-                if (marker is not { Tool: "HoYoSharedSdk" } || marker.GameId != settings.GameId || marker.Package?.Md5 != name)
+                var marker = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, SdkPackageCache.MarkerFile));
+                if (marker is not { Tool: SdkPackageCache.ToolName } || marker.GameId != settings.GameId || marker.Package?.Md5 != name)
                 { unknown.Add(name); continue; }
                 long size = Paths.Files(directory, token).Sum(file => new FileInfo(file).Length);
                 Paths.DeleteTree(directory, packages, token, report);
@@ -53,7 +55,7 @@ internal static class CacheMaintenance
                 string name = Path.GetFileName(path), hash = Path.GetFileNameWithoutExtension(name);
                 if (!name.EndsWith(".zip", StringComparison.Ordinal) || !Hashes.IsDigest(hash) || activeSdk.Contains(hash) || unknown.Contains(hash)) continue;
                 string archive = Paths.Safe(packages, name);
-                if (owned.Contains(hash) || new FileInfo(archive).Length <= 256L * 1024 * 1024 && Hashes.Digest(archive, token) == hash) Delete(archive);
+                if (owned.Contains(hash) || new FileInfo(archive).Length <= ChannelSdk.MaxArchiveBytes && Hashes.Digest(archive, token) == hash) Delete(archive);
             }
         }
         // Missing reference lists mean the installed metadata cannot yet prove

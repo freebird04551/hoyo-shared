@@ -58,6 +58,7 @@ public sealed record Manifest
 
 public sealed record ChannelSdk
 {
+    internal const int MaxArchiveBytes = 256 * 1024 * 1024;
     public string Version { get; init; } = "";
     public string Url { get; init; } = "";
     public string Md5 { get; init; } = "";

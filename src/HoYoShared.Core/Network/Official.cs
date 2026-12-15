@@ -150,7 +150,8 @@ public class Official : IDisposable
         var manifests = build.GetProperty("manifests").EnumerateArray().Where(item => wanted.Contains(item.GetProperty("matching_field").GetString()!)).ToArray();
         if (manifests.Select(x => x.GetProperty("matching_field").GetString()).Distinct().Count() != manifests.Length)
             throw new InvalidDataException("官方资源分类重复。");
-        async Task<List<Entry>> ReadCategory(JsonElement item)
+        var cachedManifests = new List<string>(manifests.Length);
+        async Task<(string CacheName, List<Entry> Entries)> ReadCategory(JsonElement item)
         {
             string category = item.GetProperty("matching_field").GetString()!;
             var m = item.GetProperty("manifest");
@@ -176,24 +177,19 @@ public class Official : IDisposable
             var chunkDownload = item.GetProperty("chunk_download").Deserialize<Download>(Json.Options)!;
             if (chunkDownload.Encryption != 0 || chunkDownload.Compression is not 0 and not 1)
                 throw new InvalidDataException("官方资源格式变化。");
-            var result = new List<Entry>();
-            foreach (var e in parsed)
+            return (Path.GetFileName(file), parsed.ConvertAll(entry =>
             {
                 ct.ThrowIfCancellationRequested();
-                ManifestParser.Validate(e);
-                result.Add(e with
-                {
-                    Category = category,
-                    Download = chunkDownload
-                });
-            }
-            return result;
+                ManifestParser.Validate(entry);
+                return entry with { Category = category, Download = chunkDownload };
+            }));
         }
         foreach (var batch in manifests.Chunk(6))
-        {
-            foreach (var categoryEntries in await Task.WhenAll(batch.Select(ReadCategory)))
-                entries.AddRange(categoryEntries);
-        }
+            foreach (var (cacheName, files) in await Task.WhenAll(batch.Select(ReadCategory)))
+            {
+                cachedManifests.Add(cacheName);
+                entries.AddRange(files);
+            }
         if (!wanted.SetEquals(manifests.Select(item => item.GetProperty("matching_field").GetString()!)) || entries.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new InvalidDataException("官方清单分类缺失或路径重复。");
         ChannelSdk? sdk = null;
@@ -207,14 +203,14 @@ public class Official : IDisposable
             var pkg = info.GetProperty("channel_sdk_pkg");
             sdk = new() { Version = info.GetProperty("version").GetString()!, Url = pkg.GetProperty("url").GetString()!, Md5 = pkg.GetProperty("md5").GetString()!.ToLowerInvariant(), Size = long.Parse(pkg.GetProperty("size").ToString()), PkgVersionFileName = info.GetProperty("pkg_version_file_name").GetString()! };
             ValidateUrl(new Uri(sdk.Url));
-            if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > 256 * 1024 * 1024)
+            if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > ChannelSdk.MaxArchiveBytes)
                 throw new InvalidDataException("B服 SDK 校验信息无效。");
         }
         return new()
         {
             Version = version,
             Entries = entries,
-            CachedManifests = manifests.Select(item => $"manifest-{region}-{item.GetProperty("matching_field").GetString()}-{item.GetProperty("manifest").GetProperty("checksum").GetString()!.ToLowerInvariant()}.json").ToList(),
+            CachedManifests = cachedManifests,
             FullOnlyCategories = branch.GetProperty("categories").EnumerateArray().Where(x => !x.GetProperty("scenarios").EnumerateArray().Any(s => s.GetString() == "CATEGORY_SCENARIO_BASE")).Select(x => x.GetProperty("matching_field").GetString()!).ToList(),
             Sdk = sdk
         };

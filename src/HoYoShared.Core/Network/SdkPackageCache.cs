@@ -7,6 +7,7 @@ public sealed record SdkCacheMarker(string Tool, ChannelSdk Package, string Game
 
 public sealed class SdkPackageCache(Official official, string cacheDirectory, GameDefinition game)
 {
+    internal const string MarkerFile = ".hoyo-sdk-cache.json", ToolName = "HoYoSharedSdk";
     string Root => Paths.Safe(cacheDirectory, WorkspaceLayout.SdkFolder);
     public string FilePath(ChannelSdk sdk, Entry file) => Paths.Safe(Paths.Safe(Root, sdk.Md5), file.Name);
 
@@ -16,11 +17,11 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
             return manifest;
         var progress = new StageProgress(report);
         progress.Report("校验 B服登录组件缓存…", true);
-        if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > 256 * 1024 * 1024)
+        if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > ChannelSdk.MaxArchiveBytes)
             throw new InvalidDataException("登录组件的下载信息无效。");
         string directory = Paths.Safe(Root, sdk.Md5);
-        var saved = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, ".hoyo-sdk-cache.json"));
-        bool owned = saved != null && saved.Tool == "HoYoSharedSdk" && saved.GameId == game.Id;
+        var saved = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, MarkerFile));
+        bool owned = saved != null && saved.Tool == ToolName && saved.GameId == game.Id;
         if (owned && saved!.Package is { Files: { Count: > 0 } } package && package.Md5 == sdk.Md5 && package.Version == sdk.Version)
         {
             bool valid = true;
@@ -116,7 +117,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
             if (!listed.SetEquals(files.Where(e => !e.Name.Equals(sdk.PkgVersionFileName, StringComparison.OrdinalIgnoreCase)).Select(e => e.Name)))
                 throw new InvalidDataException("登录组件文件不完整。");
             var resolved = sdk with { Files = files };
-            Json.Write(Path.Combine(stage, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", resolved, game.Id));
+            Json.Write(Path.Combine(stage, MarkerFile), new SdkCacheMarker(ToolName, resolved, game.Id));
             token.ThrowIfCancellationRequested();
             progress.Report("正在保存已校验的登录组件，请稍候…", true);
             if (Directory.Exists(directory))
