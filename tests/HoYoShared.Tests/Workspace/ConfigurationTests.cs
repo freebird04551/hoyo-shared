@@ -6,6 +6,7 @@ internal static class ConfigurationTests
     {
         var tests = new TestRun();
         static bool Reject(Action action) => TestRun.FailsWith(action, e => e is IOException or System.Text.Json.JsonException);
+        CheckClientConfig(tests, Path.Combine(temporaryRoot, "ClientConfig"));
         string root = Path.Combine(temporaryRoot, "Configuration");
         tests.Check("User directories normalize quotes, slashes and parent segments", () => Paths.Equal(Paths.UserDirectory("  \"" + Path.Combine(root, "unused", "..", "管理 目录").Replace('\\', '/') + "\"  "), Path.Combine(root, "管理 目录")));
         foreach (string invalid in new[] { "", "relative", "E:relative", @"\relative", @"\\server\share", @"E:\", @"E:\folder:stream", @"E:\folder.\child", @"E:\folder \child", @"E:\CON\child", "E:\\bad\nname" })
@@ -97,5 +98,32 @@ internal static class ConfigurationTests
         File.Delete(current.Layout.ConfigFile);
         tests.Check("A removed profile invalidates loaded workspace operations", () => Reject(current.EnsureCurrent));
         return tests.Passed;
+    }
+
+    static void CheckClientConfig(TestRun tests, string directory)
+    {
+        var game = GameCatalog.Get("genshin");
+        var cn = game.Client("cn");
+        var bili = game.Client("bili");
+        Directory.CreateDirectory(Path.Combine(directory, cn.DataDirectory));
+        File.WriteAllBytes(Path.Combine(directory, cn.Executable), []);
+        string file = Path.Combine(directory, "config.ini");
+        tests.Check("An absent client config has empty fields and cannot certify a full install",
+            Paths.Version(directory) == "" && new ClientConfig(directory)["channel"] == "" && !Discovery.IsChannel(directory, cn));
+
+        File.WriteAllText(file, "[Other]\nchannel=14\n \uFEFF[gEnErAl] \n Game_Version = 1.2.3 \nCHANNEL=1\nchannel=14\n" +
+            "sdk_version= \nSDK_VERSION=ignored\ncustom = a=b\n[Other]\ngame_biz=ignore\n[General]\nCPS = mihoyo\n");
+        var config = new ClientConfig(directory);
+        tests.Check("General keys ignore case, BOM and whitespace and keep the first value including blanks",
+            config["game_version"] == "1.2.3" && config["Channel"] == "1" && config["SDK_VERSION"] == ""
+            && config["game_biz"] == "" && config["cps"] == "mihoyo" && config["custom"] == "a=b");
+        tests.Check("Single and multi-field reads agree across sections and duplicate keys",
+            new[] { "Game_Version", "channel", "SDK_VERSION", "game_biz", "cps", "custom" }
+                .All(key => Paths.ConfigValue(directory, key) == config[key]));
+        tests.Check("Identical client filenames still require the correct channel",
+            Discovery.IsChannel(directory, cn) && !Discovery.IsChannel(directory, bili));
+        File.WriteAllText(file, "[General]\ngame_version=1.2.3\nchannel=14\ncps=bilibili\n");
+        tests.Check("A later probe reads the new channel without changing an earlier snapshot",
+            config["channel"] == "1" && !Discovery.IsChannel(directory, cn) && Discovery.IsChannel(directory, bili));
     }
 }

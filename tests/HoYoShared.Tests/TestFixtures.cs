@@ -82,12 +82,16 @@ internal static class TestFixtures
     };
 }
 
-internal sealed class TestJournal : IChangeJournal
+internal sealed class TestJournal(Action<string>? onCapture = null) : IChangeJournal
 {
     public JournalPoint Point = new(1, 0, 10);
     public List<FileChange> Changes = [];
     public bool Lost, Unavailable;
-    public JournalPoint? Capture(string root) => Unavailable ? null : Point;
+    public JournalPoint? Capture(string root)
+    {
+        onCapture?.Invoke(root);
+        return Unavailable ? null : Point;
+    }
     public IReadOnlyList<FileChange>? Read(string root, JournalPoint previous, JournalPoint current, CancellationToken token) =>
         Lost || previous.Id != current.Id || previous.Next < current.First ? null : Changes;
 }

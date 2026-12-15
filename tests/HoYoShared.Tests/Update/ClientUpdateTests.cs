@@ -44,6 +44,19 @@ internal static class ClientUpdateTests
                 Assert(Native.Stat(resourcePath).Id == oldIdentity && Native.Stat(resourcePath).Links == 3 && fake.Requests.Count == requests
                     && Native.Stat(Path.Combine(setup.ClientDirectory("cn"), "YuanShen.exe")).Id == executableIdentity);
             });
+            await tests.RunAsync("Readiness rechecks the client version after scanning even when every file matches", async () =>
+            {
+                string client = setup.ClientDirectory("cn");
+                bool changed = false;
+                updater.Context.Journal = new TestJournal(directory =>
+                {
+                    if (changed || !Paths.Equal(directory, client)) return;
+                    File.WriteAllText(Path.Combine(client, "config.ini"), "[General]\ngame_version=0.9.0\nchannel=1\n");
+                    changed = true;
+                }) { Unavailable = true };
+                await updater.Update();
+                Assert(changed && Paths.Version(client) == cnFiles.Version && fake.Requests.Count == requests);
+            });
         }
         await tests.RunAsync("Shared operation entry returns local check results", async () =>
         {
