@@ -55,10 +55,9 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             var files = meta.Files.ToList();
             var checkedFiles = await new VerificationScan(hashes, resources.Scheduler, verification, resources.Index, context.Journal).Run(client.Directory, files,
                 (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct);
-            int ok = checkedFiles.Count(value => value);
             List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();
             results.Add(new(client.Info.Id, Paths.Version(client.Directory),
-                ManifestVersion: meta.Version, VerifiedFiles: ok, FailedFiles: failed));
+                ManifestVersion: meta.Version, VerifiedFiles: files.Count - failed.Count, FailedFiles: failed));
         }
         hashes.Save();
         return new(results, pending != null);

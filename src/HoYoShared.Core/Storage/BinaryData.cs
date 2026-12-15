@@ -2,6 +2,15 @@ namespace HoYoShared.Core;
 
 internal static class BinaryData
 {
+    public static ReadOnlySpan<byte> Blob(ReadOnlySpan<byte> bytes, ref int position, string invalidLength)
+    {
+        int length = checked((int)Varint(bytes, ref position));
+        if (length > bytes.Length - position)
+            throw new InvalidDataException(invalidLength);
+        var value = bytes.Slice(position, length);
+        position += length;
+        return value;
+    }
     public static ulong Varint(ReadOnlySpan<byte> bytes, ref int position)
     {
         ulong value = 0;

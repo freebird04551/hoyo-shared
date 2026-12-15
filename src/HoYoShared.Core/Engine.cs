@@ -78,8 +78,7 @@ public sealed class Engine : IDisposable
                 return false;
             var files = catalog.Files(client.Info.Id);
             var checkedFiles = await scanner.Run(client.Directory, files, "核对" + client.Info.Name, false, true, ct);
-            int failed = Array.FindIndex(checkedFiles, ok => !ok);
-            if (failed >= 0)
+            if (checkedFiles.Contains(false))
             {
                 Context.Log($"{client.Info.Name}需要补齐或修复资源。");
                 return false;

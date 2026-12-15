@@ -6,15 +6,6 @@ namespace HoYoShared.Core;
 
 internal static class LauncherRecords
 {
-    static ReadOnlySpan<byte> Blob(ReadOnlySpan<byte> bytes, ref int pos)
-    {
-        int n = checked((int)BinaryData.Varint(bytes, ref pos));
-        if (n > bytes.Length - pos)
-            throw new InvalidDataException("记录长度无效。");
-        var b = bytes.Slice(pos, n);
-        pos += n;
-        return b;
-    }
     // HYP's local MMKV map: four-byte payload length, placeholder varint,
     // key/value pairs. Last write wins; empty values are tombstones.
     public static JsonDocument? Parse(byte[] bytes, string biz)
@@ -30,15 +21,15 @@ internal static class LauncherRecords
         byte[]? found = null;
         while (pos < end)
         {
-            string key = Encoding.UTF8.GetString(Blob(data, ref pos));
-            var value = Blob(data, ref pos);
+            string key = Encoding.UTF8.GetString(BinaryData.Blob(data, ref pos, "记录长度无效。"));
+            var value = BinaryData.Blob(data, ref pos, "记录长度无效。");
             if (key == biz)
                 found = value.Length == 0 ? null : value.ToArray();
         }
         if (found is null)
             return null;
         pos = 0;
-        var json = Blob(found, ref pos);
+        var json = BinaryData.Blob(found, ref pos, "记录长度无效。");
         if (pos != found.Length)
             throw new InvalidDataException("启动器记录格式变化。");
         var record = JsonDocument.Parse(json.ToArray());

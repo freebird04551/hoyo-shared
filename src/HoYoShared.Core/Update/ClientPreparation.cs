@@ -7,9 +7,9 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    void WriteConfig(string source, string stage, string region, string version, string? sdkVersion)
+    void WriteConfig(SwitchItem item, Manifest latest)
     {
-        string config = Path.Combine(source, "config.ini");
+        string config = Path.Combine(item.Root, "config.ini");
         var text = File.Exists(config) ? File.ReadLines(config).ToList() : [];
         int begin = text.FindIndex(x => x.Trim().TrimStart('\uFEFF').Equals("[General]", StringComparison.OrdinalIgnoreCase));
         if (begin < 0)
@@ -20,9 +20,9 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         int end = text.FindIndex(begin + 1, x => x.TrimStart().StartsWith('['));
         if (end < 0)
             end = text.Count;
-        var client = c.Game.Client(region);
-        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
-        if (sdkVersion != null)
+        var client = c.Game.Client(item.Region);
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", latest.Version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
+        if (latest.Sdk?.Version is { } sdkVersion)
             values["sdk_version"] = sdkVersion;
         values["game_biz"] = client.RecordBiz;
         for (int i = end - 1; i > begin; i--)
@@ -31,21 +31,18 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             if (eq < 0)
                 continue;
             string key = text[i][..eq].Trim();
-            if (key == "wpf_version" && !text[i][(eq + 1)..].Trim().StartsWith(version + "."))
+            if (key == "wpf_version" && !text[i][(eq + 1)..].Trim().StartsWith(latest.Version + "."))
             {
                 text.RemoveAt(i);
                 end--;
                 continue;
             }
-            if (values.TryGetValue(key, out var v))
-            {
-                if (!key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase) || region == "bili")
-                    text[i] = key + "=" + v;
-                values.Remove(key);
-            }
+            if (values.Remove(key, out var value) &&
+                (item.Region == "bili" || !key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase)))
+                text[i] = key + "=" + value;
         }
         text.InsertRange(end, values.Select(x => x.Key + "=" + x.Value));
-        File.WriteAllLines(Path.Combine(stage, "config.ini"), text, new System.Text.UTF8Encoding(false));
+        File.WriteAllLines(Path.Combine(item.Stage, "config.ini"), text, new System.Text.UTF8Encoding(false));
     }
     IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null)
     {
@@ -69,7 +66,6 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Action<long> checkSpace)
     {
         var item = client.Item;
-        var latest = client.Manifest;
         var files = TaskReadPlan.Order(client.Files.Select(file => file.Entry), index).ToList();
         var kept = files.Select(x => x.Name).Concat(client.Runtime.Select(x => x.Name))
             .Append("config.ini").Append(WorkspaceLayout.StageMarker).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -153,7 +149,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         }
         CopyRuntime(client, sources.Catalog, checkSpace);
         progress.Report("写入客户端版本配置：" + c.Game.Client(item.Region).Name, true);
-        WriteConfig(item.Root, item.Stage, item.Region, latest.Version, latest.Sdk?.Version);
+        WriteConfig(item, sources.Catalog[item.Region]);
         c.Game.WriteAudioRecord(item.Stage, c.Game.Client(item.Region), sources.Catalog.Files(item.Region), c.Config.Languages.ToArray());
     }
     void CopyRuntime(PlannedClient client, ManifestCatalog catalog, Action<long> checkSpace)
@@ -225,7 +221,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                     context.BeforeWrite();
                     progress.Advance($"已核对运行文件：{file.Name}");
                 }
-                clients.Add(new(plan.Item, sources.Catalog[plan.Item.Region], files.MoveToImmutable(), plan.Runtime));
+                clients.Add(new(plan.Item, files.MoveToImmutable(), plan.Runtime));
             }
         }
         finally { progress.EndStage(); }

@@ -5,7 +5,7 @@ namespace HoYoShared.Core;
 internal enum FilePreparation { Reuse, Rebuild, Patch }
 internal sealed record PlannedFile(Entry Entry, FilePreparation Preparation, long WriteBytes);
 internal sealed record RuntimeFile(string Name, long Length);
-internal sealed record PlannedClient(SwitchItem Item, Manifest Manifest, ImmutableArray<PlannedFile> Files, ImmutableArray<RuntimeFile> Runtime)
+internal sealed record PlannedClient(SwitchItem Item, ImmutableArray<PlannedFile> Files, ImmutableArray<RuntimeFile> Runtime)
 {
     public long RuntimeBytes { get; } = Runtime.Sum(file => file.Length);
     public long RequiredBytes => checked(RuntimeBytes + Files.Sum(file => file.WriteBytes));

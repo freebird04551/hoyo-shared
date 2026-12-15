@@ -20,9 +20,7 @@ internal sealed class ChunkCache(string directory)
                 if (compressed ? file.Length > 80L * 1024 * 1024 + 1024 : file.Length != chunk.Size) continue;
                 await BlockPipeline.Decode(file, compressed, chunk, write, io, token); return true;
             }
-            catch (InvalidDataException) { }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
+            catch (Exception e) when (e is InvalidDataException or FileNotFoundException or DirectoryNotFoundException) { }
         }
         return false;
     }
@@ -57,9 +55,8 @@ internal sealed class ChunkCache(string directory)
                 }
                 finally { if (compressed) Buffers.Return(data); }
             }
-            catch (InvalidDataException) { /* A damaged disposable block can be downloaded again. */ }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
+            catch (Exception e) when (e is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            { /* A damaged disposable block can be downloaded again. */ }
         }
         return null;
     }

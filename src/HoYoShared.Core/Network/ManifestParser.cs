@@ -21,11 +21,7 @@ internal static class ManifestParser
                     fields.Add(new(n, BinaryData.Varint(data, ref pos), null));
                     break;
                 case 2:
-                    int len = checked((int)BinaryData.Varint(data, ref pos));
-                    if (len > data.Length - pos)
-                        throw new InvalidDataException("清单字段截断。");
-                    fields.Add(new(n, 0, data.AsSpan(pos, len).ToArray()));
-                    pos += len;
+                    fields.Add(new(n, 0, BinaryData.Blob(data, ref pos, "清单字段截断。").ToArray()));
                     break;
                 case 1:
                 case 5:
