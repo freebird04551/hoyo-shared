@@ -2,11 +2,9 @@ using HoYoShared.Core;
 
 internal static class ChunkRequestTests
 {
-    public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
-    static async Task<int> RunAsync(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         var requests = new ChunkRequests<byte[]>();
         byte[] bytes = [1, 2, 3];
         var key = (Hashes.Digest(bytes), bytes.Length);
@@ -20,12 +18,12 @@ internal static class ChunkRequestTests
         cancelled.Cancel();
         bool stopped = false;
         try { await first; } catch (OperationCanceledException) { stopped = true; }
-        Test("Cancelling one consumer leaves the shared read alive for its other consumers", stopped && reads == 1 && followers.All(x => !x.IsCompleted));
+        tests.Check("Cancelling one consumer leaves the shared read alive for its other consumers", stopped && reads == 1 && followers.All(x => !x.IsCompleted));
         release.SetResult();
         var results = await Task.WhenAll(followers);
-        Test("Concurrent consumers share one verified payload without copying the buffer", reads == 1 && results.All(x => ReferenceEquals(x, bytes)));
+        tests.Check("Concurrent consumers share one verified payload without copying the buffer", reads == 1 && results.All(x => ReferenceEquals(x, bytes)));
         await requests.Get(key, Read, timeout.Token);
-        Test("Completed payloads are released rather than kept in an unbounded memory cache", reads == 2);
+        tests.Check("Completed payloads are released rather than kept in an unbounded memory cache", reads == 2);
 
         using var allCancelled = new CancellationTokenSource();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -40,8 +38,8 @@ internal static class ChunkRequestTests
         await entered.Task.WaitAsync(timeout.Token);
         allCancelled.Cancel();
         try { await Task.WhenAll(cancelledTasks).WaitAsync(timeout.Token); } catch (OperationCanceledException) { }
-        Test("The last cancelled consumer cancels and drains the underlying read", drained && cancelledTasks.All(x => x.IsCanceled) && !timeout.IsCancellationRequested);
-        Test("An all-cancelled chunk can be requested again", ReferenceEquals(await requests.Get(key, Read, timeout.Token), bytes));
+        tests.Check("The last cancelled consumer cancels and drains the underlying read", drained && cancelledTasks.All(x => x.IsCanceled) && !timeout.IsCancellationRequested);
+        tests.Check("An all-cancelled chunk can be requested again", ReferenceEquals(await requests.Get(key, Read, timeout.Token), bytes));
 
         var fail = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         int attempts = 0;
@@ -50,8 +48,8 @@ internal static class ChunkRequestTests
         var error = new InvalidDataException("shared chunk failed");
         fail.SetException(error);
         try { await Task.WhenAll(failing); } catch (InvalidDataException) { }
-        Test("A failed shared request reaches every consumer without duplicate retries", attempts == 1 && failing.All(x => ReferenceEquals(x.Exception!.InnerException, error)));
-        Test("Failed requests are removed so a later attempt can succeed", ReferenceEquals(await requests.Get(key, Read, timeout.Token), bytes));
+        tests.Check("A failed shared request reaches every consumer without duplicate retries", attempts == 1 && failing.All(x => ReferenceEquals(x.Exception!.InnerException, error)));
+        tests.Check("Failed requests are removed so a later attempt can succeed", ReferenceEquals(await requests.Get(key, Read, timeout.Token), bytes));
 
         string root = Path.Combine(temporaryRoot, "SharedChunkIntegration");
         var settings = TestFixtures.Workspace(root, "genshin", "cn");
@@ -59,8 +57,8 @@ internal static class ChunkRequestTests
         File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
         using var source = new RepeatedSource(settings.Game);
         using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } }) await engine.Update();
-        Test("Two rebuilt files download their eight concurrent identical chunks only once", source.Requests == 1);
-        Test("Request sharing retains whole-file verification without a duplicate chunk-cache write", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5)
+        tests.Check("Two rebuilt files download their eight concurrent identical chunks only once", source.Requests == 1);
+        tests.Check("Request sharing retains whole-file verification without a duplicate chunk-cache write", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5)
             && !File.Exists(Paths.Safe(settings.CacheDir, "chunks/" + source.Chunk.Md5 + ".chunk"))
             && !Paths.Files(settings.CacheDir).Any(path => path.EndsWith(".part")));
         using var blocked = new StalledSource(settings.Game);
@@ -75,14 +73,14 @@ internal static class ChunkRequestTests
         try
         {
             await blocked.Stopping.Task.WaitAsync(timeout.Token);
-            Test("The shared file producer keeps its lease and waits for a cancelled transfer",
+            tests.Check("The shared file producer keeps its lease and waits for a cancelled transfer",
                 !pending.IsCompleted && pendingEngine.Resources.Scheduler.ReservedBytes > 0);
         }
         finally { blocked.Release.TrySetResult(); }
         try { await pending.WaitAsync(timeout.Token); } catch (OperationCanceledException) { }
-        Test("Cancelled file publication drains all payloads before returning",
+        tests.Check("Cancelled file publication drains all payloads before returning",
             pending.IsCanceled && pendingEngine.Resources.Scheduler.ReservedBytes == 0 && !File.Exists(Path.Combine(root, "cancel.bin")));
-        return passed;
+        return tests.Passed;
     }
 
     sealed class StalledSource(GameDefinition game) : Official(game)

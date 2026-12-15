@@ -4,11 +4,9 @@ using ZstdSharp;
 
 internal static class ChunkCacheAndReadWindowTests
 {
-    public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
-    static async Task<int> RunAsync(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         void Seed(string directory, string md5, byte[] content, bool compressed = false)
         { string path = Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk")); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
         string root = Path.Combine(temporaryRoot, "ChunkCacheAndReadWindow"); Directory.CreateDirectory(root);
@@ -17,12 +15,12 @@ internal static class ChunkCacheAndReadWindowTests
         var probe = new FormattingProbe();
         progress.StartCount("核对", 10000, "项");
         progress.Report($"跳过 {probe}"); progress.Bytes($"跳过 {probe}", 1, 2);
-        Test("Throttled progress skips interpolation and phase formatting", probe.Calls == 0);
+        tests.Check("Throttled progress skips interpolation and phase formatting", probe.Calls == 0);
         progress.Report($"强制 {probe}", true);
-        Test("Forced progress still renders its complete message", probe.Calls == 1 && messages[^1].Contains("probe"));
+        tests.Check("Forced progress still renders its complete message", probe.Calls == 1 && messages[^1].Contains("probe"));
         progress.StartCount("完成", 2, "项");
         progress.Advance($"first {probe}"); progress.Advance($"last {probe}");
-        Test("Skipped progress formatting never skips item counts or the final message", probe.Calls == 2 && messages[^1].Contains("2/2 项") && messages[^1].Contains("100.0%") && messages[^1].Contains("last probe"));
+        tests.Check("Skipped progress formatting never skips item counts or the final message", probe.Calls == 2 && messages[^1].Contains("2/2 项") && messages[^1].Contains("100.0%") && messages[^1].Contains("last probe"));
 
         byte[] bytes = new byte[65536]; new Random(49).NextBytes(bytes.AsSpan(0, 1024));
         for (int i = 1024; i < bytes.Length; i += 1024) bytes.AsSpan(0, 1024).CopyTo(bytes.AsSpan(i, 1024));
@@ -32,12 +30,12 @@ internal static class ChunkCacheAndReadWindowTests
         var cache = new ChunkCache(Path.Combine(root, "Cache"));
         string compressedPath = Paths.Safe(Path.Combine(root, "Cache"), "chunks/" + chunk.Md5 + ".zchunk");
         Seed(Path.Combine(root, "Cache"), chunk.Md5, encoded, true);
-        Test("Compressed cached blocks are decoded and checked against the raw checksum", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
+        tests.Check("Compressed cached blocks are decoded and checked against the raw checksum", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
         var pool = new ReadBufferPool();
         var pooledCache = new ChunkCache(Path.Combine(root, "Cache")) { Buffers = pool };
         byte[] decoded = (await pooledCache.Read(chunk, default))!;
-        Test("Compressed reads decode only the file bytes and return an independent checked result", decoded.SequenceEqual(bytes) && pool.Rents == 1 && pool.Returns == 1);
-        Test("Later compressed reads reuse temporary buffers without changing earlier results", (await pooledCache.Read(chunk, default))!.SequenceEqual(bytes)
+        tests.Check("Compressed reads decode only the file bytes and return an independent checked result", decoded.SequenceEqual(bytes) && pool.Rents == 1 && pool.Returns == 1);
+        tests.Check("Later compressed reads reuse temporary buffers without changing earlier results", (await pooledCache.Read(chunk, default))!.SequenceEqual(bytes)
             && decoded.SequenceEqual(bytes) && pool.Rents == 2 && pool.Returns == 2 && pool.Allocations == 1);
         using (var cancelRead = new CancellationTokenSource())
         {
@@ -45,27 +43,27 @@ internal static class ChunkCacheAndReadWindowTests
             string identity = Native.Stat(compressedPath).Fingerprint;
             try { await pooledCache.Read(chunk, cancelRead.Token, (read, _) => { if (read > 0) cancelRead.Cancel(); }); }
             catch (OperationCanceledException) { stopped = true; }
-            Test("Cancelling a pooled read returns its buffer and preserves the cache", stopped && pool.Rents == pool.Returns && Native.Stat(compressedPath).Fingerprint == identity);
+            tests.Check("Cancelling a pooled read returns its buffer and preserves the cache", stopped && pool.Rents == pool.Returns && Native.Stat(compressedPath).Fingerprint == identity);
         }
         bool callbackFailed = false;
         try { await pooledCache.Read(chunk, default, (_, _) => throw new IOException("Injected progress failure")); }
         catch (IOException error) when (error.Message == "Injected progress failure") { callbackFailed = true; }
-        Test("Read callback failures also return rented compression buffers", callbackFailed && pool.Rents == pool.Returns);
+        tests.Check("Read callback failures also return rented compression buffers", callbackFailed && pool.Rents == pool.Returns);
         File.WriteAllBytes(compressedPath, [1, 2, 3]);
-        Test("Damaged compressed caches are rejected and their rented buffers returned", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
+        tests.Check("Damaged compressed caches are rejected and their rented buffers returned", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
         File.WriteAllBytes(compressedPath, compressor.Wrap(bytes.Reverse().ToArray()).ToArray());
-        Test("Decodable compressed blocks with the wrong raw checksum release their buffers", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
+        tests.Check("Decodable compressed blocks with the wrong raw checksum release their buffers", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
         Seed(Path.Combine(root, "Cache"), chunk.Md5, bytes);
-        Test("Valid raw cache blocks remain usable after a compressed cache is damaged", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
+        tests.Check("Valid raw cache blocks remain usable after a compressed cache is damaged", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
         var tiny = new Chunk { Id = "tiny", Size = 3, Md5 = Hashes.Digest([1, 2, 3]) };
         Seed(Path.Combine(root, "Cache"), tiny.Md5, [1, 2, 3]);
         int rents = pool.Rents;
-        Test("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
+        tests.Check("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         using (var cancel = new CancellationTokenSource())
         {
             bool stopped = false;
             try { await cache.Read(chunk, cancel.Token, (read, _) => { if (read > 0) cancel.Cancel(); }); } catch (OperationCanceledException) { stopped = true; }
-            Test("Cancelling cached block reads leaves resumable cache files intact", stopped && File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
+            tests.Check("Cancelling cached block reads leaves resumable cache files intact", stopped && File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
         }
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Maintenance"), "genshin", "cn");
@@ -74,9 +72,9 @@ internal static class ChunkCacheAndReadWindowTests
         string current = Paths.Safe(settings.CacheDir, "chunks/" + chunk.Md5 + ".zchunk");
         string unknown = Paths.Safe(settings.CacheDir, "chunks/notes.zchunk"); File.WriteAllText(unknown, "keep");
         CacheMaintenance.Run(settings, [new() { Entries = [new() { Chunks = [chunk] }] }], false, default, _ => { });
-        Test("Automatic cleanup retains referenced compressed blocks and removes obsolete raw blocks", File.Exists(current) && !File.Exists(Paths.Safe(settings.CacheDir, "chunks/" + tiny.Md5 + ".chunk")));
+        tests.Check("Automatic cleanup retains referenced compressed blocks and removes obsolete raw blocks", File.Exists(current) && !File.Exists(Paths.Safe(settings.CacheDir, "chunks/" + tiny.Md5 + ".chunk")));
         CacheMaintenance.Run(settings, [], true, default, _ => { });
-        Test("Manual cache cleaning handles compressed blocks while preserving unknown names", !File.Exists(current) && File.ReadAllText(unknown) == "keep");
+        tests.Check("Manual cache cleaning handles compressed blocks while preserving unknown names", !File.Exists(current) && File.ReadAllText(unknown) == "keep");
 
         byte[] localBytes = new byte[1024 * 1024]; new Random(95).NextBytes(localBytes);
         string localPath = Path.Combine(root, "source.bin"); File.WriteAllBytes(localPath, localBytes);
@@ -89,12 +87,12 @@ internal static class ChunkCacheAndReadWindowTests
         {
             foreach (var part in parts)
                 if (Hashes.DigestMemory(await reader.Read(localPath, part.Offset, part.Size, default, plans[(part.Md5, part.Size)])) != part.Md5) throw new Exception("Wrong coalesced bytes");
-            Test("Adjacent planned blocks share bounded reads while every block keeps its own checksum", calls == (localBytes.Length + LocalReadPlan.MaxBytes - 1) / LocalReadPlan.MaxBytes && plans.Count == parts.Count && plans.Values.All(x => x.Size <= LocalReadPlan.MaxBytes));
+            tests.Check("Adjacent planned blocks share bounded reads while every block keeps its own checksum", calls == (localBytes.Length + LocalReadPlan.MaxBytes - 1) / LocalReadPlan.MaxBytes && plans.Count == parts.Count && plans.Values.All(x => x.Size <= LocalReadPlan.MaxBytes));
             reader.Clear();
-            Test("Releasing local read windows allows the source to be reopened exclusively", CanOpenExclusively(localPath));
+            tests.Check("Releasing local read windows allows the source to be reopened exclusively", CanOpenExclusively(localPath));
         }
         var gaps = parts.Take(3).ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(localPath, x.Offset * 2) });
-        Test("Non-adjacent source ranges are not merged or read ahead", TaskReadPlan.Create([new Entry { Chunks = parts.Take(3).ToList() }], gaps, LocalReadPlan.MaxBytes).Count == 0);
+        tests.Check("Non-adjacent source ranges are not merged or read ahead", TaskReadPlan.Create([new Entry { Chunks = parts.Take(3).ToList() }], gaps, LocalReadPlan.MaxBytes).Count == 0);
         using (var firstCancelled = new CancellationTokenSource())
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
         using (var release = new ManualResetEventSlim())
@@ -113,7 +111,7 @@ internal static class ChunkCacheAndReadWindowTests
             firstCancelled.Cancel(); release.Set();
             bool stopped = false;
             try { await first; } catch (OperationCanceledException) { stopped = true; }
-            Test("Cancelling one block keeps a shared adjacent read alive for its other consumer", stopped
+            tests.Check("Cancelling one block keeps a shared adjacent read alive for its other consumer", stopped
                 && (await second).Span.SequenceEqual(localBytes[4096..8192]) && reads == 1);
         }
         string shortPath = Path.Combine(root, "short.bin"); File.WriteAllBytes(shortPath, localBytes[..6000]);
@@ -123,7 +121,7 @@ internal static class ChunkCacheAndReadWindowTests
             ReadOnlyMemory<byte> first = await reader.Read(shortPath, 0, 4096, default, plan);
             bool rejected = false;
             try { await reader.Read(shortPath, 8192, 4096, default, plan); } catch (EndOfStreamException) { rejected = true; }
-            Test("A truncated batch still provides valid prefix blocks and rejects missing ranges", first.Span.SequenceEqual(localBytes[..4096]) && rejected);
+            tests.Check("A truncated batch still provides valid prefix blocks and rejects missing ranges", first.Span.SequenceEqual(localBytes[..4096]) && rejected);
         }
 
         var resume = TestFixtures.Workspace(Path.Combine(root, "Resume"), "genshin", "cn");
@@ -135,7 +133,7 @@ internal static class ChunkCacheAndReadWindowTests
         {
             bool stopped = false;
             try { await engine.Reconstruct(resource, output, [], []); } catch (OperationCanceledException) { stopped = true; }
-            Test("Cancellation keeps the original target and verified partial without a second block-cache write", stopped && File.ReadAllText(output) == "original"
+            tests.Check("Cancellation keeps the original target and verified partial without a second block-cache write", stopped && File.ReadAllText(output) == "original"
                 && Paths.Files(Path.Combine(resume.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))
                 && !File.Exists(Paths.Safe(resume.CacheDir, "chunks/" + chunk.Md5 + ".zchunk")) && !File.Exists(output + ".hoyo-part"));
         }
@@ -143,7 +141,7 @@ internal static class ChunkCacheAndReadWindowTests
         using (var engine = new Engine(resume, _ => { }, source: source))
         {
             await engine.Reconstruct(resource, output, [], []);
-            Test("Cancelled reconstruction resumes from its verified partial without another download", source.Requests == 0 && Hashes.Digest(output) == resource.Md5);
+            tests.Check("Cancelled reconstruction resumes from its verified partial without another download", source.Requests == 0 && Hashes.Digest(output) == resource.Md5);
         }
         string damaged = Path.Combine(root, "damaged-source.bin");
         byte[] damagedBytes = localBytes.ToArray(); damagedBytes[0] ^= 1; File.WriteAllBytes(damaged, damagedBytes);
@@ -154,9 +152,9 @@ internal static class ChunkCacheAndReadWindowTests
         {
             string target = Path.Combine(root, "fallback.bin");
             await engine.Reconstruct(rebuilt, target, fallback, []);
-            Test("A corrupt member of a batched read falls back independently without discarding valid members", source.Requests == 0 && Hashes.Digest(target) == rebuilt.Md5);
+            tests.Check("A corrupt member of a batched read falls back independently without discarding valid members", source.Requests == 0 && Hashes.Digest(target) == rebuilt.Md5);
         }
-        return passed;
+        return tests.Passed;
     }
     static bool CanOpenExclusively(string path) { using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return true; }
     sealed class ReadBufferPool : ArrayPool<byte>

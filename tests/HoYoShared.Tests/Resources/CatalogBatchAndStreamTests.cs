@@ -6,23 +6,20 @@ using ZstdSharp;
 
 internal static class CatalogBatchAndStreamTests
 {
-    public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
-    static async Task<int> RunAsync(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, bool ok)
-        { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         Entry[] metadata = [new() { Name = "目录/a'<>.blk", Size = 2, Md5 = "<>&\"", Chunks = [new() { Offset = 0, Size = 2, Md5 = "abc" }] }, new() { Name = "empty", Md5 = Hashes.Digest([]) }];
         var signatures = CatalogSignatures.Create(metadata, default);
         var reference = metadata.Select(entry => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { entry.Size, entry.Md5, Chunks = entry.Chunks.Select(chunk => new { chunk.Offset, chunk.Size, chunk.Md5 }) })))).ToArray();
-        Test("Streamed per-file signatures exactly retain the existing JSON digest format", signatures.Files.SequenceEqual(reference));
-        Test("Composite catalog signatures are deterministic", signatures.Catalog == CatalogSignatures.Create(metadata, default).Catalog);
-        Test("Renaming a source changes only its catalog identity", signatures.Catalog != CatalogSignatures.Create([metadata[0] with { Name = "other" }, metadata[1]], default).Catalog
+        tests.Check("Streamed per-file signatures exactly retain the existing JSON digest format", signatures.Files.SequenceEqual(reference));
+        tests.Check("Composite catalog signatures are deterministic", signatures.Catalog == CatalogSignatures.Create(metadata, default).Catalog);
+        tests.Check("Renaming a source changes only its catalog identity", signatures.Catalog != CatalogSignatures.Create([metadata[0] with { Name = "other" }, metadata[1]], default).Catalog
             && signatures.Files.SequenceEqual(CatalogSignatures.Create([metadata[0] with { Name = "other" }, metadata[1]], default).Files));
-        Test("Catalog composition preserves source ordering", signatures.Catalog != CatalogSignatures.Create(metadata.Reverse().ToArray(), default).Catalog);
+        tests.Check("Catalog composition preserves source ordering", signatures.Catalog != CatalogSignatures.Create(metadata.Reverse().ToArray(), default).Catalog);
         foreach (var changed in new[] { metadata[0] with { Size = 3 }, metadata[0] with { Md5 = "different" }, metadata[0] with { Chunks = [metadata[0].Chunks[0] with { Offset = 1 }] } })
-            Test("Streamed catalog signatures include " + (changed.Size != 2 ? "file size" : changed.Md5 != metadata[0].Md5 ? "file digest" : "chunk layout"), signatures.Catalog != CatalogSignatures.Create([changed, metadata[1]], default).Catalog);
+            tests.Check("Streamed catalog signatures include " + (changed.Size != 2 ? "file size" : changed.Md5 != metadata[0].Md5 ? "file digest" : "chunk layout"), signatures.Catalog != CatalogSignatures.Create([changed, metadata[1]], default).Catalog);
         using (var cancel = new CancellationTokenSource())
         {
             cancel.Cancel();
@@ -30,7 +27,7 @@ internal static class CatalogBatchAndStreamTests
             try
             { CatalogSignatures.Create([], cancel.Token); }
             catch (OperationCanceledException) { stopped = true; }
-            Test("Signature creation observes cancellation even for an empty catalog", stopped);
+            tests.Check("Signature creation observes cancellation even for an empty catalog", stopped);
         }
         string root = Path.Combine(temporaryRoot, "CatalogBatchAndStream");
         Directory.CreateDirectory(root);
@@ -57,13 +54,13 @@ internal static class CatalogBatchAndStreamTests
         using (var index = new ResourceIndex(data))
         {
             index.Add([], manifest, root, [], default);
-            Test("Batched inserts retain every row across full and partial batches and quoted names", Read("SELECT count(*) FROM blocks") == "321" && Read("SELECT count(*) FROM catalog_files") == "4");
+            tests.Check("Batched inserts retain every row across full and partial batches and quoted names", Read("SELECT count(*) FROM blocks") == "321" && Read("SELECT count(*) FROM catalog_files") == "4");
             var found = new Dictionary<(string, int), List<LocalChunk>>();
             index.Add(found, manifest, root, [(65.ToString("x32"), 4)], default);
-            Test("Batched block rows retain their source names and offsets", found[(65.ToString("x32"), 4)].Count == 2 && found[(65.ToString("x32"), 4)].All(chunk => chunk.Offset == 256));
+            tests.Check("Batched block rows retain their source names and offsets", found[(65.ToString("x32"), 4)].Count == 2 && found[(65.ToString("x32"), 4)].All(chunk => chunk.Offset == 256));
             string fingerprint = Native.Stat(database).Fingerprint;
             index.Add([], manifest, root, [], default);
-            Test("Streamed signatures keep identical catalog updates free of database writes", Native.Stat(database).Fingerprint == fingerprint);
+            tests.Check("Streamed signatures keep identical catalog updates free of database writes", Native.Stat(database).Fingerprint == fingerprint);
             string oldSignature = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest.Entries.Select(entry =>
                 new { entry.Name, entry.Size, entry.Md5, Chunks = entry.Chunks.Select(chunk => new { chunk.Offset, chunk.Size, chunk.Md5 }) }))));
             using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
@@ -75,7 +72,7 @@ internal static class CatalogBatchAndStreamTests
                 command.ExecuteNonQuery();
             }
             index.Add([], manifest, root, [], default);
-            Test("Changing catalog composition reuses existing per-file signatures without rewriting block rows", Read("SELECT count(*) FROM audit") == "0" && Read("SELECT signature FROM catalogs") == CatalogSignatures.Create(manifest.Entries, default).Catalog);
+            tests.Check("Changing catalog composition reuses existing per-file signatures without rewriting block rows", Read("SELECT count(*) FROM audit") == "0" && Read("SELECT signature FROM catalogs") == CatalogSignatures.Create(manifest.Entries, default).Catalog);
             string before = Read("SELECT signature FROM catalogs");
             using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
             {
@@ -88,7 +85,7 @@ internal static class CatalogBatchAndStreamTests
             try
             { index.Add([], manifest with { Entries = manifest.Entries.Append(BatchEntry("failure", 130)).ToList() }, root, [], default); }
             catch (SqliteException) { failed = true; }
-            Test("A later SQL batch failure rolls back earlier batches and all catalog signatures", failed && Read("SELECT count(*) FROM blocks") == "321" && Read("SELECT count(*) FROM catalog_files") == "4" && Read("SELECT signature FROM catalogs") == before);
+            tests.Check("A later SQL batch failure rolls back earlier batches and all catalog signatures", failed && Read("SELECT count(*) FROM blocks") == "321" && Read("SELECT count(*) FROM catalog_files") == "4" && Read("SELECT signature FROM catalogs") == before);
         }
 
         byte[] bytes = new byte[4 * BlockPipeline.PageSize];
@@ -112,7 +109,7 @@ internal static class CatalogBatchAndStreamTests
                 overlapped = !flow.IsCompleted && source.Position <= 2L * BlockPipeline.PageSize;
             }
             finally { release.TrySetResult(); await flow; }
-            Test("Reads overlap a blocked destination without exceeding the two-page raw buffer bound", overlapped && output.ToArray().SequenceEqual(bytes));
+            tests.Check("Reads overlap a blocked destination without exceeding the two-page raw buffer bound", overlapped && output.ToArray().SequenceEqual(bytes));
         }
         using (var compressor = new Compressor())
         {
@@ -123,7 +120,7 @@ internal static class CatalogBatchAndStreamTests
                 using var source = new MemoryStream(encoded, false);
                 using var output = new MemoryStream();
                 await BlockPipeline.Decode(source, true, expected, (_, page, token) => output.WriteAsync(page, token).AsTask(), io, default);
-                Test("Bounded streaming decode retains " + (raw[0] == 0 ? "high compression" : "fragmented output") + " content and its partial final page", output.ToArray().SequenceEqual(raw));
+                tests.Check("Bounded streaming decode retains " + (raw[0] == 0 ? "high compression" : "fragmented output") + " content and its partial final page", output.ToArray().SequenceEqual(raw));
                 foreach (byte[] invalid in new[] { encoded[..^1], encoded.Concat(new byte[] { 1, 2, 3 }).ToArray() })
                 {
                     bool rejected = false;
@@ -131,7 +128,7 @@ internal static class CatalogBatchAndStreamTests
                     try
                     { await BlockPipeline.Decode(broken, true, expected, (_, _, _) => Task.CompletedTask, io, default); }
                     catch (Exception error) when (error is InvalidDataException or EndOfStreamException) { rejected = true; }
-                    Test("Compressed pipeline rejects " + (invalid.Length < encoded.Length ? "a truncated frame" : "an invalid trailing frame") + " at output size " + raw.Length, rejected);
+                    tests.Check("Compressed pipeline rejects " + (invalid.Length < encoded.Length ? "a truncated frame" : "an invalid trailing frame") + " at output size " + raw.Length, rejected);
                 }
             }
             byte[] encodedEmpty = compressor.Wrap(Array.Empty<byte>()).ToArray();
@@ -139,7 +136,7 @@ internal static class CatalogBatchAndStreamTests
             {
                 int writes = 0;
                 await BlockPipeline.Decode(source, true, new() { Md5 = Hashes.Digest([]) }, (_, _, _) => { writes++; return Task.CompletedTask; }, io, default);
-                Test("An empty compressed frame is validated without destination writes", writes == 0);
+                tests.Check("An empty compressed frame is validated without destination writes", writes == 0);
             }
             byte[] frames = compressor.Wrap(bytes.AsSpan(0, BlockPipeline.PageSize)).ToArray()
                 .Concat(compressor.Wrap(bytes.AsSpan(BlockPipeline.PageSize, BlockPipeline.PageSize)).ToArray()).ToArray();
@@ -147,7 +144,7 @@ internal static class CatalogBatchAndStreamTests
             using (var output = new MemoryStream())
             {
                 await BlockPipeline.Decode(source, true, new() { Size = 2 * BlockPipeline.PageSize, Md5 = Hashes.Digest(bytes[..(2 * BlockPipeline.PageSize)]) }, (_, page, token) => output.WriteAsync(page, token).AsTask(), io, default);
-                Test("Streaming decode retains concatenated compressed frames", output.ToArray().SequenceEqual(bytes[..(2 * BlockPipeline.PageSize)]));
+                tests.Check("Streaming decode retains concatenated compressed frames", output.ToArray().SequenceEqual(bytes[..(2 * BlockPipeline.PageSize)]));
             }
             int lanes = Math.Clamp(Environment.ProcessorCount, 1, 8);
             var entered = Enumerable.Range(0, lanes).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
@@ -165,7 +162,7 @@ internal static class CatalogBatchAndStreamTests
                 independent = await io.Decode(() => Task.FromResult(42), default, 1).WaitAsync(TimeSpan.FromSeconds(5)) == 42;
             }
             finally { release.TrySetResult(); await Task.WhenAll(flows); }
-            Test("Blocked compressed input never holds CPU decode permits", independent);
+            tests.Check("Blocked compressed input never holds CPU decode permits", independent);
         }
         using (var cancel = new CancellationTokenSource())
         using (var source = new LateSource())
@@ -181,7 +178,7 @@ internal static class CatalogBatchAndStreamTests
             try
             { await flow.WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (OperationCanceledException) { stopped = true; }
-            Test("Cancellation retains page ownership until an uncooperative input has stopped", waiting && stopped && writes == 0);
+            tests.Check("Cancellation retains page ownership until an uncooperative input has stopped", waiting && stopped && writes == 0);
         }
         using (var source = new EndGateSource(bytes[..BlockPipeline.PageSize]))
         {
@@ -197,9 +194,9 @@ internal static class CatalogBatchAndStreamTests
             try
             { await flow.WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (BlockWriteFailure error) { terminal = ReferenceEquals(error.InnerException, failure); }
-            Test("Destination failures remain terminal and drain the writer even when an upstream digest also fails", drained && terminal);
+            tests.Check("Destination failures remain terminal and drain the writer even when an upstream digest also fails", drained && terminal);
         }
-        return passed;
+        return tests.Passed;
     }
     sealed class OverlapSource(byte[] bytes) : MemoryStream(bytes, false)
     {

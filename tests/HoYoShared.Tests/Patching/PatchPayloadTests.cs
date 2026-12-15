@@ -3,12 +3,9 @@ using HoYoShared.Core;
 
 internal static class PatchPayloadTests
 {
-    public static int Run(string root) => RunAsync(root).GetAwaiter().GetResult();
-    static async Task<int> RunAsync(string root)
+    public static async Task<int> RunAsync(string root)
     {
-        int passed = 0;
-        void Test(string name, bool ok)
-        { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         byte[] original = new byte[3 * BlockPipeline.PageSize + 257];
         new Random(28114).NextBytes(original);
         byte[] target = original.ToArray();
@@ -44,20 +41,20 @@ internal static class PatchPayloadTests
                 original.AsSpan(offset, count).CopyTo(buffer);
                 payloads.Append(hash, buffer, count, offset);
             }
-            Test("Virtual target hashing covers split pages, nonadjacent changes, retries and a partial tail", Convert.ToHexStringLower(hash.GetHashAndReset()) == latest.Md5);
+            tests.Check("Virtual target hashing covers split pages, nonadjacent changes, retries and a partial tail", Convert.ToHexStringLower(hash.GetHashAndReset()) == latest.Md5);
             string path = Path.Combine(root, "payload-image.bin");
             await File.WriteAllBytesAsync(path, original);
             using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete, 1, FileOptions.Asynchronous);
             await payloads.Write((chunk, offset, bytes, token) => RandomAccess.WriteAsync(file.SafeFileHandle, bytes, chunk.Offset + offset, token).AsTask(), default);
             await payloads.Verify(file, (_, _) => { }, default);
             file.Position = 0;
-            Test("Written ranges and unchanged source bytes form the declared complete target", Convert.ToHexStringLower(MD5.HashData(file)) == latest.Md5);
+            tests.Check("Written ranges and unchanged source bytes form the declared complete target", Convert.ToHexStringLower(MD5.HashData(file)) == latest.Md5);
             await RandomAccess.WriteAsync(file.SafeFileHandle, new byte[] { 0 }, changes[0].Offset + 4);
             bool rejected = false;
             try
             { await payloads.Verify(file, (_, _) => { }, default); }
             catch (InvalidDataException) { rejected = true; }
-            Test("Read-back rejects a changed byte after virtual target validation", rejected);
+            tests.Check("Read-back rejects a changed byte after virtual target validation", rejected);
         }
         foreach (bool gap in new[] { false, true })
         {
@@ -68,7 +65,7 @@ internal static class PatchPayloadTests
                 { await write(gap ? 1 : 0, target.AsMemory((int)chunk.Offset, 3), token); }, default);
             }
             catch (InvalidDataException) { rejected = true; }
-            Test("Replacement capture rejects " + (gap ? "a gap" : "truncation"), rejected);
+            tests.Check("Replacement capture rejects " + (gap ? "a gap" : "truncation"), rejected);
         }
         bool oversized = false;
         try
@@ -77,7 +74,7 @@ internal static class PatchPayloadTests
             using var payloads = await PatchPayloads.Read(large, io, Transfer, default);
         }
         catch (ArgumentOutOfRangeException) { oversized = true; }
-        Test("Replacement memory has a hard size limit before allocating payloads", oversized);
+        tests.Check("Replacement memory has a hard size limit before allocating payloads", oversized);
         var cancelledIo = new IoScheduler();
         using (var cancel = new CancellationTokenSource())
         {
@@ -87,19 +84,19 @@ internal static class PatchPayloadTests
             { entered.TrySetResult(); await release.Task; await write(0, target.AsMemory((int)chunk.Offset, chunk.Size), token); }, cancel.Token);
             await entered.Task;
             cancel.Cancel();
-            Test("Replacement cancellation waits for active providers to drain", !task.IsCompleted);
+            tests.Check("Replacement cancellation waits for active providers to drain", !task.IsCompleted);
             release.TrySetResult();
             bool stopped = false;
             try
             { using var payloads = await task; }
             catch (OperationCanceledException) { stopped = true; }
             using var budget = await cancelledIo.Reserve(cancelledIo.Policy.PayloadBytes, default).WaitAsync(TimeSpan.FromSeconds(2));
-            Test("Cancelled replacement capture returns its complete memory budget", stopped);
+            tests.Check("Cancelled replacement capture returns its complete memory budget", stopped);
         }
         string pinned = Path.Combine(root, "held-patch.bin"), alias = Path.Combine(root, "held-alias.bin");
         var low = new MemoryPolicy(() => 0);
         var high = new MemoryPolicy(() => 16L << 30);
-        Test("Patch retention grows with available memory within its hard maximum", PatchPayloads.Limit(low) >= 32 * 1024 * 1024
+        tests.Check("Patch retention grows with available memory within its hard maximum", PatchPayloads.Limit(low) >= 32 * 1024 * 1024
             && PatchPayloads.Limit(low) < PatchPayloads.Limit(high) && PatchPayloads.Limit(high) == PatchPayloads.MaximumBytes);
         var bounded = new IoScheduler { Policy = low };
         var largeChunk = changes[0] with { Offset = 0, Size = 40 * 1024 * 1024 };
@@ -111,11 +108,11 @@ internal static class PatchPayloadTests
                 await write(offset, page.AsMemory(0, Math.Min(page.Length, chunk.Size - offset)), token);
         }, default))
         {
-            Test("More than 32 MiB can be captured under the low-memory aggregate budget", bounded.TryReserve(low.PayloadBytes) == null);
-            Test("Speculative capture declines immediately when active providers own the remaining budget", PatchPayloads.TryRead(plan, bounded, Transfer, default) == null);
+            tests.Check("More than 32 MiB can be captured under the low-memory aggregate budget", bounded.TryReserve(low.PayloadBytes) == null);
+            tests.Check("Speculative capture declines immediately when active providers own the remaining budget", PatchPayloads.TryRead(plan, bounded, Transfer, default) == null);
         }
         using (var restored = bounded.TryReserve(low.PayloadBytes))
-            Test("Large capture returns retained bytes and all provider headroom", restored != null);
+            tests.Check("Large capture returns retained bytes and all provider headroom", restored != null);
         var nextPlan = plan with { Latest = latest with { Name = "next.blk" } };
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -129,14 +126,14 @@ internal static class PatchPayloadTests
         using (var current = await pipeline.Next())
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            Test("Next-file providers start while the current payload remains available", current != null);
+            tests.Check("Next-file providers start while the current payload remains available", current != null);
             var draining = pipeline.DisposeAsync().AsTask();
-            Test("Disposing speculative prefetch waits for uncooperative active providers", !draining.IsCompleted);
+            tests.Check("Disposing speculative prefetch waits for uncooperative active providers", !draining.IsCompleted);
             resume.TrySetResult();
             await draining;
         }
         using (var restored = pipelineIo.TryReserve(pipelineIo.Policy.PayloadBytes))
-            Test("Cancelling speculative prefetch returns the complete aggregate memory budget", restored != null);
+            tests.Check("Cancelling speculative prefetch returns the complete aggregate memory budget", restored != null);
         await using (var failed = new PatchPrefetch([plan, nextPlan], io, (entry, chunk, write, token) =>
             entry.Name == "next.blk" ? Task.FromException(new InvalidDataException("prefetch fixture")) : Transfer(entry, chunk, write, token), default))
         {
@@ -145,7 +142,7 @@ internal static class PatchPayloadTests
             try
             { using var next = await failed.Next(); }
             catch (InvalidDataException error) when (error.Message == "prefetch fixture") { rejected = true; }
-            Test("A speculative failure is reported when its file is consumed", current != null && rejected);
+            tests.Check("A speculative failure is reported when its file is consumed", current != null && rejected);
         }
         var queuedBudget = new IoBudget(10);
         using (var held = queuedBudget.TryAcquire(6))
@@ -153,7 +150,7 @@ internal static class PatchPayloadTests
         {
             var waiting = queuedBudget.Acquire(8, queued.Token);
             using var bypass = queuedBudget.TryAcquire(1);
-            Test("Nonblocking memory acquisition never bypasses queued consumers", held != null && bypass == null);
+            tests.Check("Nonblocking memory acquisition never bypasses queued consumers", held != null && bypass == null);
             queued.Cancel();
             try
             { using var unused = await waiting; }
@@ -167,21 +164,21 @@ internal static class PatchPayloadTests
             {
                 using (var view = hashes.VerifyForPublish(pinned, latest))
                 {
-                    Test("An exclusive verified file lends a live publication view", view != null);
+                    tests.Check("An exclusive verified file lends a live publication view", view != null);
                     view!.Publish(alias, true);
                 }
                 bool blocked = false;
                 try
                 { using var writer = File.Open(pinned, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete); }
                 catch (IOException) { blocked = true; }
-                Test("Disposing a borrowed view retains the original file protection", blocked && pin.HasLinks([pinned, alias]));
-                Test("Held views reject a different declared digest", !hashes.Matches(pinned, latest with { Md5 = new string('f', 32) }));
+                tests.Check("Disposing a borrowed view retains the original file protection", blocked && pin.HasLinks([pinned, alias]));
+                tests.Check("Held views reject a different declared digest", !hashes.Matches(pinned, latest with { Md5 = new string('f', 32) }));
                 using var forced = hashes.VerifyForPublish(alias, latest, true);
-                Test("Forced verification still reads successfully through the protected file object", forced != null);
+                tests.Check("Forced verification still reads successfully through the protected file object", forced != null);
             }
             using var readable = File.OpenRead(pinned);
-            Test("Releasing the owner closes the held stream and unregisters borrowed views", !file.CanRead && readable.Length == target.Length);
+            tests.Check("Releasing the owner closes the held stream and unregisters borrowed views", !file.CanRead && readable.Length == target.Length);
         }
-        return passed;
+        return tests.Passed;
     }
 }

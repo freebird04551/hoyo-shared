@@ -6,9 +6,7 @@ internal static class CrashRecoveryTests
 {
     public static int Child(string root, string gameId, string boundary)
     {
-        string relative = Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(root));
-        if (!relative.Split(Path.DirectorySeparatorChar)[0].StartsWith("HoYoSharedTests-", StringComparison.Ordinal))
-            throw new IOException("Crash tests may only use an isolated test directory.");
+        TestDirectory.RequireTestRoot(root);
         var settings = Workspace.Load(root);
         if (settings.GameId != gameId) throw new IOException("Unexpected crash-test game.");
         using var engine = new Engine(settings, _ => { }, source: new Source(settings.Game))
@@ -29,8 +27,7 @@ internal static class CrashRecoveryTests
 
     public static int Run(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, Func<bool> check) { if (!check()) throw new Exception(name); Console.WriteLine("PASS " + name); passed++; }
+        var tests = new TestRun();
         foreach (var game in GameCatalog.All)
             foreach (string boundary in new[] { "building", "prepared", "backed-up", "switched", "committed" })
             {
@@ -39,12 +36,12 @@ internal static class CrashRecoveryTests
                 var reused = settings.Clients.ToDictionary(x => x.Id, x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id);
                 Interrupt(settings, boundary);
                 using (var engine = new Engine(settings, _ => { })) engine.Transactions.Recover();
-                Test(game.Id + " recovers after a real process kill at " + boundary, () => settings.ClientsInOrder.All(x => boundary == "committed"
+                tests.Check(game.Id + " recovers after a real process kill at " + boundary, () => settings.ClientsInOrder.All(x => boundary == "committed"
                     ? Paths.Version(x.Directory) == "2.0.0"
                     : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id])
                     && settings.Clients.All(x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Id]));
                 using (var engine = new Engine(settings, _ => { }, source: new Source(game)) { Context = { IdleCheck = () => { } } }) engine.Update().GetAwaiter().GetResult();
-                Test(game.Id + " resumes to a complete shared installation after " + boundary, () => !File.Exists(settings.Layout.TransactionFile)
+                tests.Check(game.Id + " resumes to a complete shared installation after " + boundary, () => !File.Exists(settings.Layout.TransactionFile)
                     && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0" && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data"
                         && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Info.Id]
                         && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Links == 1)
@@ -63,11 +60,11 @@ internal static class CrashRecoveryTests
             })
                 try { engine.Update().GetAwaiter().GetResult(); }
                 catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == code) { failed = true; }
-            Test("Injected I/O failure " + code + " leaves all original clients intact", () => failed && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"));
+            tests.Check("Injected I/O failure " + code + " leaves all original clients intact", () => failed && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"));
             using (var engine = new Engine(settings, _ => { }, source: new Source(settings.Game)) { Context = { IdleCheck = () => { } } }) engine.Update().GetAwaiter().GetResult();
-            Test("An update resumes after injected I/O failure " + code, () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && !File.Exists(settings.Layout.TransactionFile));
+            tests.Check("An update resumes after injected I/O failure " + code, () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && !File.Exists(settings.Layout.TransactionFile));
         }
-        return passed;
+        return tests.Passed;
     }
     internal static void Interrupt(Workspace settings, string boundary)
     {

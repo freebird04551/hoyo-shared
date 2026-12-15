@@ -4,12 +4,9 @@ using Microsoft.Data.Sqlite;
 
 internal static class PerformanceTuningTests
 {
-    public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
-    static async Task<int> RunAsync(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, bool ok)
-        { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "PerformanceTuning");
         Workspace At(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn");
         byte[] bytes = new byte[2 << 20];
@@ -21,24 +18,24 @@ internal static class PerformanceTuningTests
         {
             var store = new RebuildStore(settings, reuse);
             using var session = store.Open(entry, Path.Combine(settings.Root, "target"));
-            Test("Fresh streamed pages are written without a comparison read", await session.WriteRange(0, 0, bytes.AsMemory(0, 1 << 20), default) == 1 << 20);
-            Test("Identical retry pages avoid every repeated destination byte", await session.WriteRange(0, 0, bytes.AsMemory(0, 1 << 20), default, 1 << 20) == 0);
-            Test("Different retry page boundaries reuse the matching prefix and write only the new tail", await session.WriteRange(0, 512 << 10, bytes.AsMemory(512 << 10, 1 << 20), default, 512 << 10) == 512 << 10);
+            tests.Check("Fresh streamed pages are written without a comparison read", await session.WriteRange(0, 0, bytes.AsMemory(0, 1 << 20), default) == 1 << 20);
+            tests.Check("Identical retry pages avoid every repeated destination byte", await session.WriteRange(0, 0, bytes.AsMemory(0, 1 << 20), default, 1 << 20) == 0);
+            tests.Check("Different retry page boundaries reuse the matching prefix and write only the new tail", await session.WriteRange(0, 512 << 10, bytes.AsMemory(512 << 10, 1 << 20), default, 512 << 10) == 512 << 10);
             byte[] damaged = bytes[..(1 << 20)];
             damaged[0] ^= 1;
             await session.WriteRange(0, 0, damaged, default, damaged.Length);
-            Test("A changed retry page is physically repaired rather than trusted", await session.WriteRange(0, 0, bytes.AsMemory(0, 1 << 20), default, 1 << 20) == 1 << 20);
+            tests.Check("A changed retry page is physically repaired rather than trusted", await session.WriteRange(0, 0, bytes.AsMemory(0, 1 << 20), default, 1 << 20) == 1 << 20);
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
             bool stopped = false;
             try
             { await session.WriteRange(0, 0, bytes.AsMemory(0, 4096), cancel.Token, 4096); }
             catch (OperationCanceledException) { stopped = true; }
-            Test("Cancelled retry comparisons do not continue writing", stopped);
+            tests.Check("Cancelled retry comparisons do not continue writing", stopped);
             await session.WriteRange(0, 1536 << 10, bytes.AsMemory(1536 << 10), default);
             session.Commit(0, default);
             session.CloseData();
-            Test("Mixed reused and rewritten pages still produce the declared complete file", Hashes.Digest(session.DataPath) == entry.Md5);
+            tests.Check("Mixed reused and rewritten pages still produce the declared complete file", Hashes.Digest(session.DataPath) == entry.Md5);
         }
         byte[] large = new byte[8 << 20];
         new Random(519).NextBytes(large);
@@ -51,7 +48,7 @@ internal static class PerformanceTuningTests
         {
             string target = Path.Combine(retrySettings.Root, "large");
             await engine.Reconstruct(largeEntry, target, [], []);
-            Test("A real streamed timeout retries and publishes a fully checked file", handler.Requests == 2 && Hashes.Digest(target) == largeEntry.Md5);
+            tests.Check("A real streamed timeout retries and publishes a fully checked file", handler.Requests == 2 && Hashes.Digest(target) == largeEntry.Md5);
         }
         foreach (bool fail in new[] { false, true })
         {
@@ -66,9 +63,9 @@ internal static class PerformanceTuningTests
                 try
                 { await engine.Reconstruct(source.Entry, target, [], []); }
                 catch (InvalidDataException) { rejected = true; }
-            Test(fail ? "A failed ready tail cancels a blocked head and preserves the original target" : "Ready chunks replenish prefetch while the first chunk is still blocked",
+            tests.Check(fail ? "A failed ready tail cancels a blocked head and preserves the original target" : "Ready chunks replenish prefetch while the first chunk is still blocked",
                 fail ? rejected && source.Active == 0 && File.ReadAllText(target) == "original" : source.BeyondInitial && Hashes.Digest(target) == source.Entry.Md5);
-            Test("Completion-driven prefetch keeps its active requests bounded", source.Peak <= 8 && !timeout.IsCancellationRequested);
+            tests.Check("Completion-driven prefetch keeps its active requests bounded", source.Peak <= 8 && !timeout.IsCancellationRequested);
         }
 
         var maintenanceSettings = At("Maintenance");
@@ -80,7 +77,7 @@ internal static class PerformanceTuningTests
         File.WriteAllBytes(live, bytes);
         Native.Link(live, pooled);
         var manifests = new Dictionary<string, Manifest> { ["cn"] = new() { Version = "1.0.0", Entries = [entry] } };
-        var journal = new Journal();
+        var journal = new TestJournal();
         using (var index = new ResourceIndex(maintenanceSettings.DataDir))
         {
             MaintenanceScan NewScan() => new(maintenanceSettings, index, journal, default);
@@ -92,48 +89,48 @@ internal static class PerformanceTuningTests
                 hashes.Keep([live, pooled], scan.Observed);
                 scan.Save();
             }
-            Test("Cleanup starts with a full scan when no reliable checkpoint exists", !NewScan().CanSkip(manifests));
+            tests.Check("Cleanup starts with a full scan when no reliable checkpoint exists", !NewScan().CanSkip(manifests));
             Baseline();
             index.Prune([maintenanceSettings.ClientDirectory("cn")]);
             string database = Path.Combine(maintenanceSettings.DataDir, "resources.db"), identity = Native.Stat(database).Fingerprint;
             journal.Point = new(1, 0, 20);
-            Test("Reliable unchanged coverage skips pool, cache and hash-index cleanup", NewScan().CanSkip(manifests));
-            Test("Skipping cleanup does not rewrite its checkpoint", Native.Stat(database).Fingerprint == identity);
+            tests.Check("Reliable unchanged coverage skips pool, cache and hash-index cleanup", NewScan().CanSkip(manifests));
+            tests.Check("Skipping cleanup does not rewrite its checkpoint", Native.Stat(database).Fingerprint == identity);
             journal.Changes = [new("unrelated", "unrelated-parent", "other", 0x100)];
-            Test("Unrelated volume changes do not invalidate cleanup coverage", NewScan().CanSkip(manifests));
+            tests.Check("Unrelated volume changes do not invalidate cleanup coverage", NewScan().CanSkip(manifests));
             journal.Changes = [new(Native.Stat(live).Id, "outside", "alias", 0x10000)];
-            Test("Hardlink changes outside watched directories still invalidate known cleanup files", !NewScan().CanSkip(manifests));
+            tests.Check("Hardlink changes outside watched directories still invalidate known cleanup files", !NewScan().CanSkip(manifests));
             journal.Changes = [new("new-cache", Native.Stat(maintenanceSettings.CacheDir).Id, "cache", 0x100)];
-            Test("New cache entries invalidate the incremental cleanup checkpoint", !NewScan().CanSkip(manifests));
+            tests.Check("New cache entries invalidate the incremental cleanup checkpoint", !NewScan().CanSkip(manifests));
             journal.Changes = [new("nested-cache", Native.Stat(nestedCache).Id, "cache", 0x100)];
-            Test("Nested cache directory changes also invalidate cleanup coverage", !NewScan().CanSkip(manifests));
+            tests.Check("Nested cache directory changes also invalidate cleanup coverage", !NewScan().CanSkip(manifests));
             journal.Changes = [new(Native.Stat(maintenanceSettings.Root).Id, "outside", "moved", 0x1000)];
-            Test("Ancestor renames force complete cleanup", !NewScan().CanSkip(manifests));
+            tests.Check("Ancestor renames force complete cleanup", !NewScan().CanSkip(manifests));
             journal.Changes = [];
             string movedCache = maintenanceSettings.CacheDir + ".saved";
             Directory.Move(maintenanceSettings.CacheDir, movedCache);
-            Test("A missing previously watched directory forces complete cleanup", !NewScan().CanSkip(manifests));
+            tests.Check("A missing previously watched directory forces complete cleanup", !NewScan().CanSkip(manifests));
             Directory.CreateDirectory(maintenanceSettings.CacheDir);
-            Test("Replacing a directory is detected from its actual identity even without matching change names", !NewScan().CanSkip(manifests));
+            tests.Check("Replacing a directory is detected from its actual identity even without matching change names", !NewScan().CanSkip(manifests));
             Directory.Delete(maintenanceSettings.CacheDir);
             Directory.Move(movedCache, maintenanceSettings.CacheDir);
             manifests["cn"] = manifests["cn"] with { Version = "2.0.0" };
-            Test("Changed resource selections or versions force complete cleanup", !NewScan().CanSkip(manifests));
+            tests.Check("Changed resource selections or versions force complete cleanup", !NewScan().CanSkip(manifests));
             manifests["cn"] = manifests["cn"] with { Version = "1.0.0" };
             journal.Lost = true;
-            Test("Lost journal coverage falls back to complete cleanup", !NewScan().CanSkip(manifests));
+            tests.Check("Lost journal coverage falls back to complete cleanup", !NewScan().CanSkip(manifests));
             journal.Lost = false;
             journal.Point = new(2, 0, 30);
-            Test("Recreated journals cannot certify an older cleanup checkpoint", !NewScan().CanSkip(manifests));
+            tests.Check("Recreated journals cannot certify an older cleanup checkpoint", !NewScan().CanSkip(manifests));
             Baseline();
             var during = NewScan();
             during.CanSkip(manifests);
             during.Observed(Native.Stat(live));
             journal.Point = new(2, 0, 40);
             during.Save();
-            Test("Cleanup checkpoints retain their starting cursor across concurrent changes", index.Snapshot<MaintenanceSnapshot>(MaintenanceScan.Key)!.Point.Next == 30);
+            tests.Check("Cleanup checkpoints retain their starting cursor across concurrent changes", index.Snapshot<MaintenanceSnapshot>(MaintenanceScan.Key)!.Point.Next == 30);
             journal.Changes = [new(Native.Stat(live).Id, "outside", "alias", 0x100)];
-            Test("Changes during cleanup remain visible on the next invocation", !NewScan().CanSkip(manifests));
+            tests.Check("Changes during cleanup remain visible on the next invocation", !NewScan().CanSkip(manifests));
             journal.Changes = [];
             using (var databaseConnection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
             {
@@ -143,13 +140,13 @@ internal static class PerformanceTuningTests
                 command.Parameters.AddWithValue("$root", MaintenanceScan.Key);
                 command.ExecuteNonQuery();
             }
-            Test("A damaged cleanup snapshot never suppresses the full scan", !NewScan().CanSkip(manifests));
+            tests.Check("A damaged cleanup snapshot never suppresses the full scan", !NewScan().CanSkip(manifests));
             journal.Unavailable = true;
             identity = Native.Stat(database).Fingerprint;
             var unavailable = NewScan();
             bool skipped = unavailable.CanSkip(manifests);
             unavailable.Save();
-            Test("Unavailable native journal permissions keep full cleanup without new cache writes", !skipped && Native.Stat(database).Fingerprint == identity);
+            tests.Check("Unavailable native journal permissions keep full cleanup without new cache writes", !skipped && Native.Stat(database).Fingerprint == identity);
         }
 
         string updateRoot = Path.Combine(root, "EndToEnd");
@@ -163,7 +160,7 @@ internal static class PerformanceTuningTests
                 foreach (var file in source.For(client.Info.Id).Entries)
                 { string path = Paths.Safe(client.Directory, file.Name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, source.Bytes[file.Md5]); }
             }
-            var updateJournal = new Journal();
+            var updateJournal = new TestJournal();
             var messages = new List<string>();
             async Task Update()
             {
@@ -174,18 +171,18 @@ internal static class PerformanceTuningTests
             await Update();
             messages.Clear();
             await Update();
-            Test("Unchanged complete maintenance skips the pool walk end to end", !messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
+            tests.Check("Unchanged complete maintenance skips the pool walk end to end", !messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
             string bucket = Directory.EnumerateDirectories(Path.Combine(updateSettings.SharedDir, "objects")).First();
             string orphan = Path.Combine(bucket, Path.GetFileName(bucket) + new string('0', 30) + ".asset");
             File.WriteAllBytes(orphan, [1, 2, 3]);
             updateJournal.Changes = [new(Native.Stat(orphan).Id, Native.Stat(bucket).Id, Path.GetFileName(orphan), 0x100)];
             messages.Clear();
             await Update();
-            Test("An invalidated cleanup checkpoint reclaims a newly orphaned owned pool object", !File.Exists(orphan) && messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
+            tests.Check("An invalidated cleanup checkpoint reclaims a newly orphaned owned pool object", !File.Exists(orphan) && messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
             updateJournal.Unavailable = true;
             messages.Clear();
             await Update();
-            Test("Complete updates still run the normal cleanup when journal access is unavailable", messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
+            tests.Check("Complete updates still run the normal cleanup when journal access is unavailable", messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
         }
 
         double clock = 0;
@@ -199,47 +196,41 @@ internal static class PerformanceTuningTests
         }
         var plateau = new ConcurrencyFeedback(8, 2, 50, () => clock);
         Window(plateau, 320, 20);
-        Test("Saturated aggregate throughput can probe one additional permit", plateau.Limit == 3);
+        tests.Check("Saturated aggregate throughput can probe one additional permit", plateau.Limit == 3);
         Window(plateau, 320, 22);
-        Test("More concurrency without throughput gain returns to the prior limit", plateau.Limit == 2);
+        tests.Check("More concurrency without throughput gain returns to the prior limit", plateau.Limit == 2);
         for (int i = 0; i < 4; i++)
             Window(plateau, 320, 20);
-        Test("Rejected concurrency probes cool down before being tried again", plateau.Limit == 2);
+        tests.Check("Rejected concurrency probes cool down before being tried again", plateau.Limit == 2);
         Window(plateau, 320, 20);
         Window(plateau, 320, 20);
-        Test("A throughput plateau also probes lower concurrency and retains equal throughput", plateau.Limit == 1);
+        tests.Check("A throughput plateau also probes lower concurrency and retains equal throughput", plateau.Limit == 1);
         var faster = new ConcurrencyFeedback(8, 2, 50, () => clock);
         Window(faster, 320, 20);
         Window(faster, 250, 25);
-        Test("Higher aggregate throughput can justify slightly slower individual requests", faster.Limit == 3);
+        tests.Check("Higher aggregate throughput can justify slightly slower individual requests", faster.Limit == 3);
         var tail = new ConcurrencyFeedback(8, 2, 50, () => clock);
         Window(tail, 320, 20);
         Window(tail, 250, 100);
-        Test("Excessive tail latency rejects an otherwise faster concurrency probe", tail.Limit == 2);
+        tests.Check("Excessive tail latency rejects an otherwise faster concurrency probe", tail.Limit == 2);
         var lower = new ConcurrencyFeedback(8, 4, 10, () => clock);
         Window(lower, 320, 100);
         Window(lower, 320, 60);
-        Test("A lower concurrency preserving throughput is retained under sustained latency", lower.Limit == 3);
+        tests.Check("A lower concurrency preserving throughput is retained under sustained latency", lower.Limit == 3);
         var lowerLoss = new ConcurrencyFeedback(8, 4, 10, () => clock);
         Window(lowerLoss, 320, 100);
         Window(lowerLoss, 500, 40);
-        Test("Lower concurrency is rejected when aggregate throughput falls substantially", lowerLoss.Limit == 4);
+        tests.Check("Lower concurrency is rejected when aggregate throughput falls substantially", lowerLoss.Limit == 4);
         var noWork = new ConcurrencyFeedback(8, 2, 50, () => clock);
         Window(noWork, 320, 20, true, 0);
-        Test("Skipped writes and zero-byte operations do not manufacture throughput gains", noWork.Limit == 2);
+        tests.Check("Skipped writes and zero-byte operations do not manufacture throughput gains", noWork.Limit == 2);
         var underloaded = new ConcurrencyFeedback(8, 2, 50, () => clock);
         Window(underloaded, 320, 20, false);
-        Test("Unsaturated workloads do not grow the concurrency limit", underloaded.Limit == 2);
-        Test("Memory pressure immediately constrains the measured concurrency", faster.Constrain(1) == 1);
+        tests.Check("Unsaturated workloads do not grow the concurrency limit", underloaded.Limit == 2);
+        tests.Check("Memory pressure immediately constrains the measured concurrency", faster.Constrain(1) == 1);
         faster.Started();
-        Test("A failed operation backs off without consuming a permanent permit", faster.Completed(0, 10, false) == 1);
-        return passed;
-    }
-    sealed class Journal : IChangeJournal
-    {
-        public JournalPoint Point = new(1, 0, 10); public List<FileChange> Changes = []; public bool Lost, Unavailable;
-        public JournalPoint? Capture(string root) => Unavailable ? null : Point;
-        public IReadOnlyList<FileChange>? Read(string root, JournalPoint previous, JournalPoint current, CancellationToken token) => Lost || previous.Id != current.Id || previous.Next < current.First ? null : Changes;
+        tests.Check("A failed operation backs off without consuming a permanent permit", faster.Completed(0, 10, false) == 1);
+        return tests.Passed;
     }
     sealed class RetryHandler(byte[] bytes) : HttpMessageHandler
     {

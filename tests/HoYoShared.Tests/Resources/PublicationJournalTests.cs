@@ -4,8 +4,7 @@ internal static class PublicationJournalTests
 {
     public static int Run(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "PublicationJournal");
         Directory.CreateDirectory(root);
         string identity = new string('a', 64), path = Path.Combine(root, identity + ".journal");
@@ -17,42 +16,42 @@ internal static class PublicationJournalTests
         byte[] first = File.ReadAllBytes(path);
         completed[3] = false; journal.Append([3], completed);
         byte[] second = File.ReadAllBytes(path);
-        Test("Resume changes append without rewriting the committed snapshot", first.Length == snapshot.Length + 24 && second.Length == first.Length + 24 && second.AsSpan(0, snapshot.Length).SequenceEqual(snapshot));
+        tests.Check("Resume changes append without rewriting the committed snapshot", first.Length == snapshot.Length + 24 && second.Length == first.Length + 24 && second.AsSpan(0, snapshot.Length).SequenceEqual(snapshot));
         var recovered = new ResumeJournal(root, identity, completed.Length).Read();
-        Test("Resume journal replays completion and invalidation records", !recovered[3] && recovered[7] && recovered.Count(x => x) == 1);
+        tests.Check("Resume journal replays completion and invalidation records", !recovered[3] && recovered[7] && recovered.Count(x => x) == 1);
         foreach (int bytes in new[] { 1, 8, 23 })
         {
             File.WriteAllBytes(path, second[..(first.Length + bytes)]);
             var reader = new ResumeJournal(root, identity, completed.Length);
             var flags = reader.Read();
-            Test("A torn resume tail preserves its verified prefix at " + bytes + " bytes", flags[3] && flags[7]);
+            tests.Check("A torn resume tail preserves its verified prefix at " + bytes + " bytes", flags[3] && flags[7]);
             flags[9] = true; reader.Append([9], flags);
             recovered = new ResumeJournal(root, identity, completed.Length).Read();
-            Test("A resume append replaces only the torn tail at " + bytes + " bytes", recovered[3] && recovered[7] && recovered[9]);
+            tests.Check("A resume append replaces only the torn tail at " + bytes + " bytes", recovered[3] && recovered[7] && recovered[9]);
         }
         byte[] corrupt = (byte[])second.Clone(); corrupt[^1] ^= 1; File.WriteAllBytes(path, corrupt);
         recovered = new ResumeJournal(root, identity, completed.Length).Read();
-        Test("A corrupt resume record is ignored after the valid prefix", recovered[3] && recovered[7]);
+        tests.Check("A corrupt resume record is ignored after the valid prefix", recovered[3] && recovered[7]);
         File.WriteAllBytes(path, snapshot.Concat(second.AsSpan(first.Length).ToArray()).ToArray());
         recovered = new ResumeJournal(root, identity, completed.Length).Read();
-        Test("An out-of-order resume record cannot advance the bitmap", recovered[3] && !recovered[7]);
+        tests.Check("An out-of-order resume record cannot advance the bitmap", recovered[3] && !recovered[7]);
         File.WriteAllBytes(path, second);
         journal = new(root, identity, completed.Length); journal.Read();
         File.WriteAllBytes(path, [1]);
         recovered = journal.Read();
         journal.Append([11], recovered);
-        Test("A reread of a truncated journal discards stale in-memory chain state", new ResumeJournal(root, identity, completed.Length).Read().All(x => !x));
+        tests.Check("A reread of a truncated journal discards stale in-memory chain state", new ResumeJournal(root, identity, completed.Length).Read().All(x => !x));
         journal = new(root, identity, completed.Length); completed = journal.Read();
         int[] batch = Enumerable.Range(0, 2700).ToArray();
         foreach (int i in batch) completed[i] = true;
         journal.Append(batch, completed);
         foreach (int i in batch) completed[i] = false;
         journal.Append(batch, completed);
-        Test("Resume deltas compact at a bounded size and retain the latest state", new FileInfo(path).Length <= snapshot.Length + 65536 && new ResumeJournal(root, identity, completed.Length).Read().SequenceEqual(completed));
+        tests.Check("Resume deltas compact at a bounded size and retain the latest state", new FileInfo(path).Length <= snapshot.Length + 65536 && new ResumeJournal(root, identity, completed.Length).Read().SequenceEqual(completed));
         string alias = Path.Combine(root, "journal-alias"); Native.Link(path, alias);
         bool rejected = false;
         try { new ResumeJournal(root, identity, completed.Length).Read(); } catch (IOException) { rejected = true; }
-        Test("A linked resume journal is rejected without modifying the other name", rejected && File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(alias)));
+        tests.Check("A linked resume journal is rejected without modifying the other name", rejected && File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(alias)));
 
         string data = Path.Combine(root, "Data"), source = Path.Combine(root, "source"), target = Path.Combine(root, "target");
         byte[] content = new byte[2 * 1024 * 1024]; new Random(913).NextBytes(content);
@@ -66,28 +65,28 @@ internal static class PublicationJournalTests
             try { using var writer = File.OpenWrite(source); } catch (IOException) { blocked = true; }
             int before = reads;
             verified.Publish(target, false);
-            Test("Verification retains its write guard through publication without rehashing", blocked && before > 0 && reads == before && Hashes.Digest(target) == entry.Md5 && !File.Exists(source));
+            tests.Check("Verification retains its write guard through publication without rehashing", blocked && before > 0 && reads == before && Hashes.Digest(target) == entry.Md5 && !File.Exists(source));
         }
         int prior = reads;
-        Test("Publication primes the final file identity for later checks", hashes.Matches(target, entry) && reads == prior);
+        tests.Check("Publication primes the final file identity for later checks", hashes.Matches(target, entry) && reads == prior);
         File.WriteAllBytes(source, content);
         using (var verified = hashes.VerifyForPublish(source, entry, true)!)
         {
             string moved = source + ".moved"; File.Move(source, moved); File.WriteAllText(source, "replacement");
             rejected = false;
             try { verified.Publish(target, false); } catch (IOException) { rejected = true; }
-            Test("Changing the source name after verification preserves the live target", rejected && Hashes.Digest(target) == entry.Md5 && File.ReadAllText(source) == "replacement");
+            tests.Check("Changing the source name after verification preserves the live target", rejected && Hashes.Digest(target) == entry.Md5 && File.ReadAllText(source) == "replacement");
         }
         File.WriteAllBytes(source, content);
-        Test("A failed publication checksum returns no lease", hashes.VerifyForPublish(source, entry with { Md5 = new string('0', 32) }, true) == null);
-        using (var writer = File.OpenWrite(source)) Test("A failed verification releases its write guard", writer.CanWrite);
+        tests.Check("A failed publication checksum returns no lease", hashes.VerifyForPublish(source, entry with { Md5 = new string('0', 32) }, true) == null);
+        using (var writer = File.OpenWrite(source)) tests.Check("A failed verification releases its write guard", writer.CanWrite);
         using var cancel = new CancellationTokenSource();
         using (var verified = hashes.VerifyForPublish(source, entry, true, cancel.Token)!)
         {
             cancel.Cancel(); bool stopped = false;
             try { verified.Publish(target, false); } catch (OperationCanceledException) { stopped = true; }
-            Test("Cancellation between verification and publication preserves both names", stopped && File.Exists(source) && Hashes.Digest(target) == entry.Md5);
+            tests.Check("Cancellation between verification and publication preserves both names", stopped && File.Exists(source) && Hashes.Digest(target) == entry.Md5);
         }
-        return passed;
+        return tests.Passed;
     }
 }

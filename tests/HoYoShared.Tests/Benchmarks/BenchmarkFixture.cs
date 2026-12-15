@@ -15,7 +15,8 @@ internal sealed class BenchmarkFixture(string root, string name)
     bool Fresh => name is "install" or "three" or "six" or "cancel" or "stall" || DelayMs > 0 || name.StartsWith("ram");
     bool Changed => name is "delta1" or "delta10" or "patch" or "deltaLarge" or "runtime" or "mixed";
     public bool Soak => name == "soak";
-    bool Check => name is "check" or "fallback" or "soak";
+    static bool CheckOnly(string scenario) => scenario is "check" or "fallback" or "soak";
+    static bool LocalOnly(string scenario) => CheckOnly(scenario) || scenario is "unchanged" or "large" or "broken" or "independent" or "private";
     readonly List<(string Original, string Alias)> split = [];
     string? replacementId;
     string PrivatePath(string id) => Path.Combine(workspace.ClientDirectory(id), workspace.Game.Client(id).Executable);
@@ -37,26 +38,7 @@ internal sealed class BenchmarkFixture(string root, string name)
         };
         data = new Dataset(workspace, files, name, false);
         if (name == "catalog" || Fresh) return;
-        if (Check || name is "unchanged" or "large" or "broken" or "independent" or "private" or "deltaLarge")
-        {
-            foreach (var client in workspace.ClientsInOrder)
-            {
-                var manifest = data.Manifests[client.Info.Id];
-                foreach (var file in manifest.Entries)
-                {
-                    string path = Path.Combine(client.Directory, file.Name);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    using var stream = File.Create(path);
-                    foreach (var chunk in file.Chunks)
-                    {
-                        var (seed, size) = data.Payloads[chunk.Md5];
-                        stream.Write(Dataset.Generate(seed, size));
-                    }
-                }
-                File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version=1.0.0\nchannel={client.Info.Channel}\n");
-                Json.Write(workspace.Layout.Manifest(client.Info.Id), manifest);
-            }
-        }
+        if (LocalOnly(name) || name == "deltaLarge") SeedClients();
         if (Changed) initial = new Dataset(workspace, files, name, true);
         Prepare();
         Execute().GetAwaiter().GetResult();
@@ -76,12 +58,30 @@ internal sealed class BenchmarkFixture(string root, string name)
         }
     }
 
+    void SeedClients()
+    {
+        foreach (var client in workspace.ClientsInOrder)
+        {
+            var manifest = data.Manifests[client.Info.Id];
+            foreach (var file in manifest.Entries)
+            {
+                string path = Path.Combine(client.Directory, file.Name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                using var stream = File.Create(path);
+                foreach (var chunk in file.Chunks)
+                {
+                    var (seed, size) = data.Payloads[chunk.Md5];
+                    stream.Write(Dataset.Generate(seed, size));
+                }
+            }
+            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version=1.0.0\nchannel={client.Info.Channel}\n");
+            Json.Write(workspace.Layout.Manifest(client.Info.Id), manifest);
+        }
+    }
+
     public void Prepare()
     {
-        if (Fresh || name == "kill")
-        {
-            if (Directory.Exists(folder)) Paths.DeleteTree(folder, root);
-        }
+        if ((Fresh || name == "kill") && Directory.Exists(folder)) Paths.DeleteTree(folder, root);
         if (name == "kill")
         {
             workspace = CrashRecoveryTests.Prepare(folder, game);
@@ -134,7 +134,7 @@ internal sealed class BenchmarkFixture(string root, string name)
         engine.Context.Journal = new Journal(name is "check" or "unchanged" or "large" or "soak");
         var io = engine.Resources.Scheduler;
         if (available.HasValue) io.Policy = new MemoryPolicy(() => available.Value);
-        if (Check)
+        if (CheckOnly(name))
         {
             var result = await engine.CheckAsync();
             if (result.Clients.Any(c => c.VerifiedFiles != 5001 || c.FailedFiles.Count > 0)) throw new InvalidDataException();
@@ -178,7 +178,7 @@ internal sealed class BenchmarkFixture(string root, string name)
                 throw new IOException("Runtime data missing.");
             if (name == "mixed" && (source.Requests != 16 || row["rebuildBytes"] == 0)) throw new IOException("Unexpected mixed reuse.");
             if (name == "deltaLarge" && source.Requests != 100) throw new IOException("Unexpected delta demand.");
-            if ((Check || name is "unchanged" or "large" or "broken" or "independent" or "private") && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
+            if (LocalOnly(name) && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
             if (available.HasValue && row["payloadPeak"] > new MemoryPolicy(() => available.Value).PayloadBytes) throw new InvalidOperationException("Budget exceeded");
         }
         if (DelayMs > 0)
@@ -237,7 +237,7 @@ internal sealed class BenchmarkFixture(string root, string name)
                 "reorder" or "gap" => (64, 16384),
                 "delta1" or "delta10" => (4, 16384), "catalog" => (1, 16),
                 "mixed" => (4, 4 * MiB), "deltaLarge" => (4, 256),
-                "unchanged" or "check" or "fallback" or "soak" or "broken" or "independent" or "private" or "large" => (1, 256), _ => (8, MiB / 2)
+                _ when LocalOnly(name) => (1, 256), _ => (8, MiB / 2)
             };
             var files = Enumerable.Range(0, count).Select(i => Make($"/StreamingAssets/{i}.blk", i * 100, parts, name == "mixed" && i % 2 == 0 ? 16384 : size)).ToArray();
             foreach (var (client, _) in workspace.ClientsInOrder)

@@ -5,8 +5,7 @@ internal static class StagingAndPublicationTests
 {
     public static int Run(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, Func<bool> check) { if (!check()) throw new Exception(name); Console.WriteLine("PASS " + name); passed++; }
+        var tests = new TestRun();
         static bool Rejected(Action action)
         {
             try { action(); return false; }
@@ -33,31 +32,31 @@ internal static class StagingAndPublicationTests
         {
             engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult();
             int verifiedReads = reads;
-            Test("Reconstructed files reuse their completed whole-file verification after rename", () => verifiedReads > 1
+            tests.Check("Reconstructed files reuse their completed whole-file verification after rename", () => verifiedReads > 1
                 && hashes.Matches(destination, rebuilt) && reads == verifiedReads);
             string alias = destination + ".alias";
             hashes.PublishVerified(destination, alias, rebuilt, true);
-            Test("Publishing the verified file through a hardlink needs no second content read", () => hashes.Matches(alias, rebuilt) && reads == verifiedReads);
-            Test("A forced full verification still reads the reconstructed file", () => hashes.Matches(destination, rebuilt, true) && reads > verifiedReads);
+            tests.Check("Publishing the verified file through a hardlink needs no second content read", () => hashes.Matches(alias, rebuilt) && reads == verifiedReads);
+            tests.Check("A forced full verification still reads the reconstructed file", () => hashes.Matches(destination, rebuilt, true) && reads > verifiedReads);
             verifiedReads = reads;
             File.WriteAllBytes(destination, new byte[rebuilt.Size]);
             File.SetLastWriteTimeUtc(destination, DateTime.UtcNow.AddSeconds(3));
-            Test("Changed reconstructed data invalidates the reused verification", () => !hashes.Matches(destination, rebuilt) && reads > verifiedReads);
+            tests.Check("Changed reconstructed data invalidates the reused verification", () => !hashes.Matches(destination, rebuilt) && reads > verifiedReads);
             File.Delete(alias);
         }
         Write(destination, Encoding.UTF8.GetBytes("existing destination"));
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
-            Test("A whole-file checksum failure cannot publish reconstructed data", () => Rejected(() => engine.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []).GetAwaiter().GetResult())
+            tests.Check("A whole-file checksum failure cannot publish reconstructed data", () => Rejected(() => engine.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []).GetAwaiter().GetResult())
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
         string cancelledData = Path.Combine(root, "CancelledHash");
         using (var cancellation = new CancellationTokenSource())
         using (var hashes = new Hashes(cancelledData, cancellation.Token, (_, bytes) => { if (bytes > 0) cancellation.Cancel(); }))
         using (var engine = new Engine(reconstruction, _ => { }, cancellation.Token, new MultiGameOfficial(game, [], data)))
         {
-            Test("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
+            tests.Check("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
             hashes.Save();
-            Test("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));
+            tests.Check("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));
         }
 
         var settings = Workspace.Create(Path.Combine(root, "Staging"), game.Id,
@@ -87,21 +86,21 @@ internal static class StagingAndPublicationTests
         using (var engine = new Engine(settings, _ => { }, cancellation.Token, new MultiGameOfficial(game, manifests, data))
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
         {
-            Test("Cancelling preparation preserves the original clients while reusing their own executable", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("Cancelling preparation preserves the original clients while reusing their own executable", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && settings.Clients.All(x => Paths.Version(x.Directory) == "1.0.0")
                 && Native.Stat(Path.Combine(layout.Stage("cn"), game.Client("cn").Executable)).Id == original["cn"]);
         }
-        Test("Space estimates exclude linked own files and duplicate chunk-cache writes", () => estimated == 2 * patch.Length + 2 * coupled.Length + 2 * preferences.Length);
+        tests.Check("Space estimates exclude linked own files and duplicate chunk-cache writes", () => estimated == 2 * patch.Length + 2 * coupled.Length + 2 * preferences.Length);
         string stagedPlugin = Paths.Safe(layout.Stage("cn"), game.Client("cn").DataDirectory + "/Plugins/PCGameSDK.dll");
         string ownPlugin = Paths.Safe(cn, game.Client("cn").DataDirectory + "/Plugins/PCGameSDK.dll");
-        Test("Unchanged login files reuse only their own client's independent file", () => Native.Stat(stagedPlugin).Id == Native.Stat(ownPlugin).Id
+        tests.Check("Unchanged login files reuse only their own client's independent file", () => Native.Stat(stagedPlugin).Id == Native.Stat(ownPlugin).Id
             && Native.Stat(stagedPlugin).Id != Native.Stat(Paths.Safe(global, game.Client("global").DataDirectory + "/Plugins/PCGameSDK.dll")).Id);
-        Test("Runtime data remains an independent staged copy", () => Native.Stat(Path.Combine(layout.Stage("cn"), "prefs.txt")).Id != Native.Stat(Path.Combine(cn, "prefs.txt")).Id
+        tests.Check("Runtime data remains an independent staged copy", () => Native.Stat(Path.Combine(layout.Stage("cn"), "prefs.txt")).Id != Native.Stat(Path.Combine(cn, "prefs.txt")).Id
             && File.ReadAllText(Path.Combine(cn, "config.ini")).Contains("game_version=1.0.0"));
-        Test("Pre-existing cross-client links on program files are detached during staging", () => Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
+        tests.Check("Pre-existing cross-client links on program files are detached during staging", () => Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
         using (var engine = new Engine(settings, _ => { }, source: new MultiGameOfficial(game, manifests, data))
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); } } })
-            Test("A failed switch restores linked original files and their previous configurations", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("A failed switch restores linked original files and their previous configurations", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"
                     && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
                 && File.Exists(layout.TransactionFile));
@@ -109,12 +108,12 @@ internal static class StagingAndPublicationTests
         var preparationMessages = new List<string>();
         using (var engine = new Engine(settings, preparationMessages.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
             engine.Update().GetAwaiter().GetResult();
-        Test("Resuming verified staging advances each client's real preparation count to completion", () => new[] { "官服", "国际服" }
+        tests.Check("Resuming verified staging advances each client's real preparation count to completion", () => new[] { "官服", "国际服" }
             .All(name => preparationMessages.Any(message => message.StartsWith("准备" + name + " 100.0% · 5/5 文件"))));
-        Test("Resuming commits reused own files and preserves read-only attributes", () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0"
+        tests.Check("Resuming commits reused own files and preserves read-only attributes", () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0"
             && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
             && File.GetAttributes(Path.Combine(cn, game.Client("cn").Executable)).HasFlag(FileAttributes.ReadOnly));
-        Test("Completed updates retain independent programs and clear only transaction backups", () => Native.Stat(Path.Combine(cn, "coupled.dll")).Id != Native.Stat(Path.Combine(global, "coupled.dll")).Id
+        tests.Check("Completed updates retain independent programs and clear only transaction backups", () => Native.Stat(Path.Combine(cn, "coupled.dll")).Id != Native.Stat(Path.Combine(global, "coupled.dll")).Id
             && File.ReadAllText(Path.Combine(cn, "prefs.txt")) == "latest preferences"
             && !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
 
@@ -127,9 +126,9 @@ internal static class StagingAndPublicationTests
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(configSettings, _ => { }, cancellation.Token, new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            Test("Rewriting a manifest-listed staged config cannot alter the original configuration", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("Rewriting a manifest-listed staged config cannot alter the original configuration", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
                 && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
                 && Native.Stat(configPath).Id != Native.Stat(Path.Combine(configSettings.Layout.Stage("cn"), "config.ini")).Id);
-        return passed;
+        return tests.Passed;
     }
 }

@@ -4,75 +4,74 @@ internal static class ConfigurationTests
 {
     public static int Run(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, Func<bool> check) { if (!check()) throw new Exception(name); Console.WriteLine("PASS " + name); passed++; }
+        var tests = new TestRun();
         bool Reject(Action action) { try { action(); return false; } catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { return true; } }
         string root = Path.Combine(temporaryRoot, "Configuration");
-        Test("User directories normalize quotes, slashes and parent segments", () => Paths.Equal(Paths.UserDirectory("  \"" + Path.Combine(root, "unused", "..", "管理 目录").Replace('\\', '/') + "\"  "), Path.Combine(root, "管理 目录")));
+        tests.Check("User directories normalize quotes, slashes and parent segments", () => Paths.Equal(Paths.UserDirectory("  \"" + Path.Combine(root, "unused", "..", "管理 目录").Replace('\\', '/') + "\"  "), Path.Combine(root, "管理 目录")));
         foreach (string invalid in new[] { "", "relative", "E:relative", @"\relative", @"\\server\share", @"E:\", @"E:\folder:stream", @"E:\folder.\child", @"E:\folder \child", @"E:\CON\child", "E:\\bad\nname" })
-            Test("Reject ambiguous user directory " + invalid.Replace('\n', ' '), () => Reject(() => Paths.UserDirectory(invalid)));
+            tests.Check("Reject ambiguous user directory " + invalid.Replace('\n', ' '), () => Reject(() => Paths.UserDirectory(invalid)));
         string proposed = Path.Combine(root, "Suggested");
-        Test("A new workspace uses the proposed root", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed);
+        tests.Check("A new workspace uses the proposed root", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed);
         Directory.CreateDirectory(proposed);
-        Test("An empty management directory is reused", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed);
+        tests.Check("An empty management directory is reused", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed);
         File.WriteAllText(Path.Combine(proposed, "unrelated.txt"), "keep");
         File.WriteAllText(proposed + "-2", "occupied by file");
-        Test("Occupied directories and files are skipped without mutation", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed + "-3" && File.ReadAllText(proposed + "-2") == "occupied by file");
+        tests.Check("Occupied directories and files are skipped without mutation", () => WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed + "-3" && File.ReadAllText(proposed + "-2") == "occupied by file");
         string unrelated = WorkspaceLayout.SettingsFile(proposed);
         File.WriteAllText(unrelated, "another application");
-        Test("Suggestions skip unrelated settings files without replacing them", () =>
+        tests.Check("Suggestions skip unrelated settings files without replacing them", () =>
             WorkspaceLayout.AvailableRoot("starrail", proposed) == proposed + "-3" && File.ReadAllText(unrelated) == "another application");
         string reusable = Path.Combine(root, "Reusable");
         var reusableSettings = Workspace.Create(reusable, "starrail", [new("cn", Path.Combine(root, "ReusableClient"))]);
         Json.Write(reusableSettings.Layout.ConfigFile, reusableSettings.Config);
-        Test("An existing valid workspace for the same game is reused", () => Paths.Equal(WorkspaceLayout.AvailableRoot("starrail", reusable), reusable));
-        Test("An existing workspace for another game is not reused", () => WorkspaceLayout.AvailableRoot("genshin", reusable) == reusable + "-2");
+        tests.Check("An existing valid workspace for the same game is reused", () => Paths.Equal(WorkspaceLayout.AvailableRoot("starrail", reusable), reusable));
+        tests.Check("An existing workspace for another game is not reused", () => WorkspaceLayout.AvailableRoot("genshin", reusable) == reusable + "-2");
         using (var cancelled = new CancellationTokenSource())
         {
             cancelled.Cancel();
             bool stopped = false;
             try { WorkspaceLayout.AvailableRoot("starrail", proposed, cancelled.Token); }
             catch (OperationCanceledException) { stopped = true; }
-            Test("Workspace selection honors cancellation", () => stopped);
+            tests.Check("Workspace selection honors cancellation", () => stopped);
         }
         var settings = TestFixtures.Workspace(root, "starrail", "cn");
         Json.Write(settings.Layout.ConfigFile, settings.Config);
         settings.EnsureCurrent();
         Json.Write(settings.Layout.ConfigFile, settings.Config with { Languages = ["en-us"] });
-        Test("Changes made by another manager require configuration reload", () => Reject(() => settings.EnsureCurrent()));
+        tests.Check("Changes made by another manager require configuration reload", () => Reject(() => settings.EnsureCurrent()));
         using (var stale = new Engine(settings, _ => { }))
-            Test("Disk accounting also rejects a stale workspace configuration", () => Reject(() => stale.Usage()));
+            tests.Check("Disk accounting also rejects a stale workspace configuration", () => Reject(() => stale.Usage()));
         var current = Workspace.Load(root);
-        Test("Reloaded configuration can proceed", () => { current.EnsureCurrent(); return true; });
-        Test("Unsupported configuration versions are rejected", () => Reject(() => new Workspace(current.Root, current.Config with { LayoutVersion = 2 }).Validate()));
-        Test("Null client lists fail validation before filesystem access", () => Reject(() => new Workspace(current.Root, current.Config with { Clients = null! }).Validate()));
-        Test("Null client entries fail before directory access", () => Reject(() => new Workspace(current.Root, current.Config with { Clients = [null!] }).Validate()));
-        Test("Incomplete client entries cannot start an operation", () => Reject(() => new Workspace(current.Root, current.Config with { Clients = [new("", "")] }).Validate()));
-        Test("Only resource maintenance commands remain supported", () => Enum.GetValues<ManagerAction>().SequenceEqual([ManagerAction.Check, ManagerAction.Verify, ManagerAction.Update, ManagerAction.Usage, ManagerAction.ClearCache]));
+        tests.Check("Reloaded configuration can proceed", () => { current.EnsureCurrent(); return true; });
+        tests.Check("Unsupported configuration versions are rejected", () => Reject(() => new Workspace(current.Root, current.Config with { LayoutVersion = 2 }).Validate()));
+        tests.Check("Null client lists fail validation before filesystem access", () => Reject(() => new Workspace(current.Root, current.Config with { Clients = null! }).Validate()));
+        tests.Check("Null client entries fail before directory access", () => Reject(() => new Workspace(current.Root, current.Config with { Clients = [null!] }).Validate()));
+        tests.Check("Incomplete client entries cannot start an operation", () => Reject(() => new Workspace(current.Root, current.Config with { Clients = [new("", "")] }).Validate()));
+        tests.Check("Only resource maintenance commands remain supported", () => Enum.GetValues<ManagerAction>().SequenceEqual([ManagerAction.Check, ManagerAction.Verify, ManagerAction.Update, ManagerAction.Usage, ManagerAction.ClearCache]));
         var fields = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "settings.json"))).RootElement;
-        Test("v4 persists only portable configuration at the workspace root", () =>
+        tests.Check("v4 persists only portable configuration at the workspace root", () =>
             fields.GetProperty("layout_version").GetInt32() == 4 &&
             fields.EnumerateObject().Select(x => x.Name).Order().SequenceEqual(["clients", "game_id", "languages", "layout_version"]));
-        Test("Client installations are resolved once per workspace", () => ReferenceEquals(current.ClientsInOrder, current.ClientsInOrder));
+        tests.Check("Client installations are resolved once per workspace", () => ReferenceEquals(current.ClientsInOrder, current.ClientsInOrder));
         foreach (string field in new[] { "layout_version", "game_id", "clients", "languages" })
         {
             var incomplete = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(current.Config, Json.Options))!.AsObject();
             incomplete.Remove(field);
             File.WriteAllText(settings.Layout.ConfigFile, incomplete.ToJsonString());
-            Test("Required configuration field cannot be inferred: " + field, () => Reject(() => Workspace.Load(root)));
+            tests.Check("Required configuration field cannot be inferred: " + field, () => Reject(() => Workspace.Load(root)));
         }
         var unknown = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(current.Config, Json.Options))!;
         unknown["cn_launcher"] = @"X:\obsolete\launcher.exe";
         File.WriteAllText(settings.Layout.ConfigFile, unknown.ToJsonString());
-        Test("Unsupported settings fields are rejected rather than ignored", () => Reject(() => Workspace.Load(root)));
+        tests.Check("Unsupported settings fields are rejected rather than ignored", () => Reject(() => Workspace.Load(root)));
         unknown.AsObject().Remove("cn_launcher");
         unknown["clients"]![0]!["launcher"] = @"X:\obsolete\launcher.exe";
         File.WriteAllText(settings.Layout.ConfigFile, unknown.ToJsonString());
-        Test("Unsupported client fields are rejected rather than ignored", () => Reject(() => Workspace.Load(root)));
+        tests.Check("Unsupported client fields are rejected rather than ignored", () => Reject(() => Workspace.Load(root)));
         Json.Write(settings.Layout.ConfigFile, current.Config);
         var found = Discovery.Find(root, settings.GameId);
-        Test("Discovery retains the configured workspace and its game-aware directory map", () => Paths.Equal(found.WorkRoot, root) && found.GameId == settings.GameId && Paths.Equal(found.ClientDirectories["cn"], settings.Clients[0].Directory));
-        Test("Discovery returns the validated workspace without exposing its settings in CLI output", () =>
+        tests.Check("Discovery retains the configured workspace and its game-aware directory map", () => Paths.Equal(found.WorkRoot, root) && found.GameId == settings.GameId && Paths.Equal(found.ClientDirectories["cn"], settings.Clients[0].Directory));
+        tests.Check("Discovery returns the validated workspace without exposing its settings in CLI output", () =>
             found.Workspace?.GameId == current.GameId && !System.Text.Json.JsonSerializer.SerializeToElement(found, Json.Options).TryGetProperty("workspace", out _));
         string old = Path.Combine(root, "Old"), previous = Path.Combine(old, "Data");
         Directory.CreateDirectory(previous);
@@ -81,12 +80,12 @@ internal static class ConfigurationTests
         string oldIndex = Path.Combine(root, "previous.json");
         Json.Write(oldIndex, new { workspaces = new[] { new { game_id = "starrail", root = old } } });
         File.WriteAllText(Path.Combine(previous, "transaction.json"), "{}");
-        Test("v4 never reuses or migrates a prior root", () => Reject(() => Workspace.Load(old))
+        tests.Check("v4 never reuses or migrates a prior root", () => Reject(() => Workspace.Load(old))
             && WorkspaceLayout.AvailableRoot("starrail", old) == old + "-2" && !File.Exists(Path.Combine(old, "settings.json")));
         string nested = Path.Combine(old, "Cache", "New");
-        Test("New roots inside old management directories are refused before creating files", () =>
+        tests.Check("New roots inside old management directories are refused before creating files", () =>
             Reject(() => Workspace.OpenIfConfigured(nested)) && !Directory.Exists(nested));
-        Test("Pending old updates block new management without changing the previous index", () =>
+        tests.Check("Pending old updates block new management without changing the previous index", () =>
         {
             string before = File.ReadAllText(oldIndex);
             return Reject(() => Library.RejectPendingPreviousUpdate(current, oldIndex))
@@ -94,9 +93,9 @@ internal static class ConfigurationTests
         });
         File.Delete(Path.Combine(previous, "transaction.json"));
         Library.RejectPendingPreviousUpdate(current, oldIndex);
-        Test("The application uses a separate v4 index", () => Path.GetFileName(Library.FilePath) == "library-v4.json");
+        tests.Check("The application uses a separate v4 index", () => Path.GetFileName(Library.FilePath) == "library-v4.json");
         File.Delete(current.Layout.ConfigFile);
-        Test("A removed profile invalidates loaded workspace operations", () => Reject(current.EnsureCurrent));
-        return passed;
+        tests.Check("A removed profile invalidates loaded workspace operations", () => Reject(current.EnsureCurrent));
+        return tests.Passed;
     }
 }

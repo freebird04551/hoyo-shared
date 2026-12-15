@@ -101,21 +101,17 @@ internal static class Benchmark
 
     public static int Worker(string name)
     {
-        string root = Directory.CreateTempSubdirectory("HoYoSharedTests-Benchmark-").FullName;
-        try
+        using var directory = new TestDirectory("Benchmark-");
+        var fixture = new BenchmarkFixture(directory.Root, name);
+        fixture.Initialize();
+        Console.WriteLine("ready");
+        while (Console.ReadLine() == "run")
         {
-            var fixture = new BenchmarkFixture(root, name);
-            fixture.Initialize();
-            Console.WriteLine("ready");
-            while (Console.ReadLine() == "run")
-            {
-                fixture.Prepare();
-                var row = Measure(fixture);
-                fixture.Validate(row);
-                Console.WriteLine(JsonSerializer.Serialize(row));
-            }
+            fixture.Prepare();
+            var row = Measure(fixture);
+            fixture.Validate(row);
+            Console.WriteLine(JsonSerializer.Serialize(row));
         }
-        finally { Paths.DeleteTree(root, Path.GetTempPath()); }
         return 0;
     }
 

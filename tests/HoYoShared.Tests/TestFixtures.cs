@@ -19,6 +19,19 @@ internal static class TestFixtures
             _ => throw new ArgumentOutOfRangeException(nameof(regions))
         }))));
 
+    public static (byte[] Bytes, Entry Entry) LocalResource()
+    {
+        var bytes = "reusable game resource fixture"u8.ToArray();
+        var digest = Hashes.Digest(bytes);
+        return (bytes, new Entry
+        {
+            Name = "GenshinImpact_Data/StreamingAssets/AssetBundles/a.blk",
+            Size = bytes.Length,
+            Md5 = digest,
+            Chunks = [new() { Id = "chunk-id", Md5 = digest, Size = bytes.Length, CompressedSize = bytes.Length }]
+        });
+    }
+
     public static Entry FileEntry(string name, byte[] data, string prefix)
     {
         string digest = Hashes.Digest(data);
@@ -36,4 +49,31 @@ internal static class TestFixtures
         Version = version,
         Entries = [FileEntry(client.DataDirectory + resourceName, resource, prefix), FileEntry(client.Executable, executable, prefix)]
     };
+}
+
+internal sealed class TestJournal : IChangeJournal
+{
+    public JournalPoint Point = new(1, 0, 10);
+    public List<FileChange> Changes = [];
+    public bool Lost, Unavailable;
+    public JournalPoint? Capture(string root) => Unavailable ? null : Point;
+    public IReadOnlyList<FileChange>? Read(string root, JournalPoint previous, JournalPoint current, CancellationToken token) =>
+        Lost || previous.Id != current.Id || previous.Next < current.First ? null : Changes;
+}
+
+internal static class FixtureBytes
+{
+    public static byte[] Varint(ulong value)
+    {
+        List<byte> bytes = [];
+        while (value >= 128)
+        {
+            bytes.Add((byte)((value & 127) | 128));
+            value >>= 7;
+        }
+        bytes.Add((byte)value);
+        return bytes.ToArray();
+    }
+
+    public static byte[] Concat(params byte[][] arrays) => arrays.SelectMany(x => x).ToArray();
 }

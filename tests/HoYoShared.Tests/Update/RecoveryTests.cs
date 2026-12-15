@@ -4,10 +4,7 @@ internal static class RecoveryTests
 {
     public static int Run(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, Action check) { check(); passed++; Console.WriteLine("PASS " + name); }
-        static void Assert(bool condition) { if (!condition) throw new Exception("Recovery assertion failed"); }
-        static bool Rejected(Action action) { try { action(); return false; } catch (IOException) { return true; } }
+        var tests = new TestRun();
 
         foreach (string gameId in new[] { "genshin", "starrail", "zzz", "honkai3" })
         {
@@ -38,31 +35,30 @@ internal static class RecoveryTests
             {
                 Json.Write(layout.TransactionFile, invalid);
                 string before = File.ReadAllText(layout.TransactionFile);
-                Test(gameId + " refuses unsupported transactions before directory recovery", () =>
-                    Assert(Rejected(engine.Transactions.Recover) && File.ReadAllText(layout.TransactionFile) == before &&
-                        items.All(item => Directory.Exists(item.Backup) && !Directory.Exists(item.Stage))));
+                tests.Check(gameId + " refuses unsupported transactions before directory recovery", TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(layout.TransactionFile) == before &&
+                        items.All(item => Directory.Exists(item.Backup) && !Directory.Exists(item.Stage)));
             }
             Json.Write(layout.TransactionFile, transaction);
             // Simulate a crash partway through rolling back the last client.
             var last = items[^1];
             Directory.Move(last.Root, last.Stage);
             Directory.Move(last.Backup, last.Root);
-            Test(gameId + " resumes a partially completed rollback and can recover repeatedly", () =>
+            tests.Run(gameId + " resumes a partially completed rollback and can recover repeatedly", () =>
             {
                 engine.Transactions.Recover();
                 engine.Transactions.Recover();
-                Assert(items.All(x => Native.Stat(Path.Combine(x.Root, "original.dat")).Id == identities[x.Region]
+                TestRun.Assert(items.All(x => Native.Stat(Path.Combine(x.Root, "original.dat")).Id == identities[x.Region]
                     && Directory.Exists(x.Stage) && !Directory.Exists(x.Backup)));
             });
-            Test(gameId + " rejects incomplete recovery paths before moving client directories", () =>
+            tests.Run(gameId + " rejects incomplete recovery paths before moving client directories", () =>
             {
                 Json.Write(layout.TransactionFile, transaction with { Items = [items[0] with { Root = null! }] });
-                Assert(Rejected(engine.Transactions.Recover) && items.All(x => File.Exists(Path.Combine(x.Root, "original.dat"))));
+                TestRun.Assert(TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x => File.Exists(Path.Combine(x.Root, "original.dat"))));
             });
-            Test(gameId + " rejects an unreadable transaction item list", () =>
+            tests.Run(gameId + " rejects an unreadable transaction item list", () =>
             {
                 Json.Write(layout.TransactionFile, transaction with { Items = null! });
-                Assert(Rejected(engine.Transactions.Recover) && items.All(x => File.Exists(Path.Combine(x.Root, "original.dat"))));
+                TestRun.Assert(TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x => File.Exists(Path.Combine(x.Root, "original.dat"))));
             });
 
             foreach (var item in items)
@@ -73,17 +69,17 @@ internal static class RecoveryTests
             Json.Write(layout.TransactionFile, transaction with { Phase = "committed" });
             var foreign = items[^1];
             Json.Write(Path.Combine(foreign.Root, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, id, foreign.Region, "foreign-game"));
-            Test(gameId + " checks all client ownership markers before deleting any backup", () =>
+            tests.Run(gameId + " checks all client ownership markers before deleting any backup", () =>
             {
-                Assert(Rejected(engine.Transactions.Recover) && items.All(x => Directory.Exists(x.Backup)) && File.Exists(layout.TransactionFile));
+                TestRun.Assert(TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x => Directory.Exists(x.Backup)) && File.Exists(layout.TransactionFile));
             });
             Json.Write(Path.Combine(foreign.Root, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, id, foreign.Region, gameId));
-            Test(gameId + " clears only its committed backups after ownership is confirmed", () =>
+            tests.Run(gameId + " clears only its committed backups after ownership is confirmed", () =>
             {
                 engine.Transactions.Recover();
-                Assert(items.All(x => Directory.Exists(x.Root) && !Directory.Exists(x.Backup)) && !File.Exists(layout.TransactionFile));
+                TestRun.Assert(items.All(x => Directory.Exists(x.Root) && !Directory.Exists(x.Backup)) && !File.Exists(layout.TransactionFile));
             });
         }
-        return passed;
+        return tests.Passed;
     }
 }

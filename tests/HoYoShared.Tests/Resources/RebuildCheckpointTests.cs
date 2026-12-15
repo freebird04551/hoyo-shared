@@ -17,9 +17,7 @@ internal static class RebuildCheckpointTests
     static Workspace At(string root) => TestFixtures.Workspace(root, "genshin", "cn");
     public static int Child(string root, bool removeRecord)
     {
-        string relative = Path.GetRelativePath(Path.GetTempPath(), Path.GetFullPath(root));
-        if (!relative.Split(Path.DirectorySeparatorChar)[0].StartsWith("HoYoSharedTests-", StringComparison.Ordinal))
-            throw new IOException("Unowned test root");
+        TestDirectory.RequireTestRoot(root);
         var settings = At(root);
         using var reuse = new BlockReuse();
         var store = new RebuildStore(settings, reuse);
@@ -32,12 +30,9 @@ internal static class RebuildCheckpointTests
         Thread.Sleep(Timeout.Infinite);
         return 1;
     }
-    public static int Run(string temporaryRoot) => RunAsync(temporaryRoot).GetAwaiter().GetResult();
-    static async Task<int> RunAsync(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, bool ok)
-        { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "RebuildCheckpoint");
         var entry = Resource();
         foreach (bool corrupt in new[] { false, true })
@@ -59,7 +54,7 @@ internal static class RebuildCheckpointTests
                     target = Path.GetFullPath(target).ToUpperInvariant(), entry.Size, entry.Md5,
                     chunks = entry.Chunks.OrderBy(x => x.Offset).Select(x => new { x.Offset, x.Size, x.Md5 })
                 })));
-            Test("Streaming identity finds existing checkpoints", Path.GetFileNameWithoutExtension(partial) == identity);
+            tests.Check("Streaming identity finds existing checkpoints", Path.GetFileNameWithoutExtension(partial) == identity);
             string untouched = Path.ChangeExtension(partial, ".json");
             File.WriteAllText(untouched, "legacy");
             File.WriteAllText(target, "original target");
@@ -68,13 +63,13 @@ internal static class RebuildCheckpointTests
             using var source = new Source(settings.Game);
             using (var engine = new Engine(settings, _ => { }, source: source))
                 await engine.Reconstruct(entry, target, [], []);
-            Test(corrupt ? "Resume rechecks completed ranges and repairs only the corrupt or missing blocks" : "Resume preserves completed ranges and downloads only missing blocks",
+            tests.Check(corrupt ? "Resume rechecks completed ranges and repairs only the corrupt or missing blocks" : "Resume preserves completed ranges and downloads only missing blocks",
                 source.Requests.Count == (corrupt ? 3 : 2) && !source.Requests.Contains("b1") && Hashes.Digest(target) == entry.Md5 && !File.Exists(partial)
                 && !File.GetAttributes(target).HasFlag(FileAttributes.SparseFile));
             using (var reuse = new BlockReuse())
                 new RebuildStore(settings, reuse).Clear(default, _ => { });
-            Test("Resume and cache cleanup leave legacy JSON untouched", File.ReadAllText(untouched) == "legacy");
-            Test("A completed resumed reconstruction creates no duplicate downloaded block files", !Directory.Exists(Path.Combine(settings.CacheDir, "chunks")));
+            tests.Check("Resume and cache cleanup leave legacy JSON untouched", File.ReadAllText(untouched) == "legacy");
+            tests.Check("A completed resumed reconstruction creates no duplicate downloaded block files", !Directory.Exists(Path.Combine(settings.CacheDir, "chunks")));
         }
         var cancelled = At(Path.Combine(root, "Cancel"));
         var merged = At(Path.Combine(root, "MergedValidation"));
@@ -89,7 +84,7 @@ internal static class RebuildCheckpointTests
             try
             { await engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes); }
             catch (InvalidDataException) { rejected = true; }
-            Test("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
+            tests.Check("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
         }
         string cancelledTarget = Path.Combine(cancelled.Root, "target.bin");
         Directory.CreateDirectory(cancelled.Root);
@@ -102,14 +97,14 @@ internal static class RebuildCheckpointTests
             try
             { await engine.Reconstruct(entry, cancelledTarget, [], []); }
             catch (OperationCanceledException) { stopped = true; }
-            Test("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
+            tests.Check("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
                 && Directory.EnumerateFiles(Path.Combine(cancelled.CacheDir, "rebuild"), "*.data").Count() == 1);
         }
         using (var source = new Source(cancelled.Game))
         using (var engine = new Engine(cancelled, _ => { }, source: source))
         {
             await engine.Reconstruct(entry, cancelledTarget, [], []);
-            Test("A fully written cancelled file resumes without downloading or rewriting its blocks", source.Requests.Count == 0 && Hashes.Digest(cancelledTarget) == entry.Md5);
+            tests.Check("A fully written cancelled file resumes without downloading or rewriting its blocks", source.Requests.Count == 0 && Hashes.Digest(cancelledTarget) == entry.Md5);
         }
         var protectedSettings = At(Path.Combine(root, "Protection"));
         using (var reuse = new BlockReuse())
@@ -124,27 +119,27 @@ internal static class RebuildCheckpointTests
             try
             { using var session = store.Open(entry, Path.Combine(protectedSettings.Root, "target")); }
             catch (IOException) { rejected = true; }
-            Test("A linked partial cannot be overwritten through a shared physical file", rejected && File.Exists(alias) && Native.Stat(alias).Links == 2);
+            tests.Check("A linked partial cannot be overwritten through a shared physical file", rejected && File.Exists(alias) && Native.Stat(alias).Links == 2);
             string unknown = Path.Combine(protectedSettings.CacheDir, "rebuild", "keep.txt");
             File.WriteAllText(unknown, "keep");
             store.Clear(default, _ => { });
-            Test("Owned rebuild cleanup preserves unknown files and surviving hardlinks", File.ReadAllText(unknown) == "keep" && File.Exists(alias));
+            tests.Check("Owned rebuild cleanup preserves unknown files and surviving hardlinks", File.ReadAllText(unknown) == "keep" && File.Exists(alias));
         }
         var budget = new IoBudget(8);
         using (await budget.Acquire(8, default))
         using (var cancel = new CancellationTokenSource())
         {
             var waiting = budget.Acquire(4, cancel.Token);
-            Test("Byte budgets prevent queued work from exceeding their memory limit", !waiting.IsCompleted);
+            tests.Check("Byte budgets prevent queued work from exceeding their memory limit", !waiting.IsCompleted);
             cancel.Cancel();
             bool stopped = false;
             try
             { using var ignored = await waiting; }
             catch (OperationCanceledException) { stopped = true; }
-            Test("Queued byte-budget cancellation releases no unowned permits", stopped);
+            tests.Check("Queued byte-budget cancellation releases no unowned permits", stopped);
         }
         using (await budget.Acquire(8, default))
-            Test("A cancelled byte waiter leaves the complete budget available", true);
+            tests.Check("A cancelled byte waiter leaves the complete budget available", true);
 
         int active = 0, peak = 0;
         var scheduler = new IoScheduler(_ => ("fixture-disk", true));
@@ -157,7 +152,7 @@ internal static class RebuildCheckpointTests
             finally { Interlocked.Decrement(ref active); }
         }
         await Task.WhenAll(Enumerable.Range(0, 12).Select(i => scheduler.Run(Path.Combine(root, i + ".bin"), Work, default)));
-        Test("Seek-heavy storage serializes disk operations across files", peak == 1 && active == 0);
+        tests.Check("Seek-heavy storage serializes disk operations across files", peak == 1 && active == 0);
 
         byte[] raw = Enumerable.Range(0, 64).SelectMany(_ => blocks.SelectMany(x => x)).ToArray();
         using var compressor = new Compressor();
@@ -173,17 +168,17 @@ internal static class RebuildCheckpointTests
                 await source.StreamChunk(file, requested, (_, bytes, token) => output.WriteAsync(bytes, token).AsTask(), new IoScheduler(), default);
                 return output.ToArray();
             }
-            Test("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await Download(chunk)).SequenceEqual(raw));
+            tests.Check("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await Download(chunk)).SequenceEqual(raw));
             bool rejected = false;
             try
             { await Download(chunk with { CompressedMd5 = new string('0', 32) }); }
             catch (InvalidDataException) { rejected = true; }
-            Test("Streaming compressed-checksum failures never return decoded payloads", rejected);
+            tests.Check("Streaming compressed-checksum failures never return decoded payloads", rejected);
             rejected = false;
             try
             { await Download(chunk with { Size = 4 * 1024 * 1024 }); }
             catch (InvalidDataException) { rejected = true; }
-            Test("Streaming decompression refuses output larger than the declared resource", rejected);
+            tests.Check("Streaming decompression refuses output larger than the declared resource", rejected);
         }
         foreach (bool removeRecord in new[] { false, true })
         {
@@ -214,10 +209,10 @@ internal static class RebuildCheckpointTests
             {
                 string target = Path.Combine(crashRoot, "target.bin");
                 await engine.Reconstruct(entry, target, [], []);
-                Test("A real process kill preserves durable blocks " + (removeRecord ? "without a bitmap record" : "with a bitmap record"), source.Requests.Count == 3 && !source.Requests.Contains("b0") && Hashes.Digest(target) == entry.Md5);
+                tests.Check("A real process kill preserves durable blocks " + (removeRecord ? "without a bitmap record" : "with a bitmap record"), source.Requests.Count == 3 && !source.Requests.Contains("b0") && Hashes.Digest(target) == entry.Md5);
             }
         }
-        return passed;
+        return tests.Passed;
     }
     sealed class Source(GameDefinition game) : Official(game)
     {

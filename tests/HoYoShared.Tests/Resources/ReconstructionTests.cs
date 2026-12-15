@@ -4,8 +4,7 @@ internal static class ReconstructionTests
 {
     public static int Run(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, Func<bool> check) { if (!check()) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
+        var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "Reconstruction");
         var game = GameCatalog.Get("genshin");
         Workspace SettingsAt(string name)
@@ -23,10 +22,10 @@ internal static class ReconstructionTests
         using (var engine = new Engine(parallel, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } })
         {
             engine.Update().GetAwaiter().GetResult();
-            Test("Reconstruction overlaps files within adaptive file and network bounds", () => source.PeakFiles is >= 2 and <= 4 && source.PeakRequests is > 1 and <= 16);
-            Test("Concurrent reconstruction completes every file with the declared whole-file checksum", () => source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)) == entry.Md5));
+            tests.Check("Reconstruction overlaps files within adaptive file and network bounds", () => source.PeakFiles is >= 2 and <= 4 && source.PeakRequests is > 1 and <= 16);
+            tests.Check("Concurrent reconstruction completes every file with the declared whole-file checksum", () => source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)) == entry.Md5));
             var cached = PhysicalHashes.Read(Path.Combine(parallel.DataDir, "verification.db"));
-            Test("Concurrent reconstruction preserves every completed fingerprint in the common hash cache", () => source.Manifest.Entries.All(entry => cached.ContainsKey(Native.Stat(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)).Fingerprint)));
+            tests.Check("Concurrent reconstruction preserves every completed fingerprint in the common hash cache", () => source.Manifest.Entries.All(entry => cached.ContainsKey(Native.Stat(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)).Fingerprint)));
         }
 
         foreach (var mode in new[] { Mode.Failure, Mode.Corrupt })
@@ -39,13 +38,13 @@ internal static class ReconstructionTests
             using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } })
                 try { engine.Update().GetAwaiter().GetResult(); }
                 catch (InvalidDataException error) { rejected = mode == Mode.Failure ? error.Message == "fixture read failed" : error.Message.Contains("资源块校验失败"); }
-            Test(mode + " preserves the first error while cancelling and draining sibling chunk reads", () => rejected && source.ActiveRequests == 0 && source.Cancelled > 0 && !timeout.IsCancellationRequested);
-            Test(mode + " leaves the live client intact and removes every partial reconstructed output", () => Paths.Version(settings.ClientDirectory("cn")) == "0.0.0"
+            tests.Check(mode + " preserves the first error while cancelling and draining sibling chunk reads", () => rejected && source.ActiveRequests == 0 && source.Cancelled > 0 && !timeout.IsCancellationRequested);
+            tests.Check(mode + " leaves the live client intact and removes every partial reconstructed output", () => Paths.Version(settings.ClientDirectory("cn")) == "0.0.0"
                 && Native.Stat(runtime).Id == identity && File.ReadAllText(runtime) == "original runtime data"
                 && !Paths.Files(settings.Layout.Stage("cn")).Any(path => path.EndsWith(".hoyo-part")));
             source.CurrentMode = Mode.Normal;
             using (var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } }) engine.Update().GetAwaiter().GetResult();
-            Test(mode + " can resume after cancellation without publishing corrupt resource data", () => !File.Exists(settings.Layout.TransactionFile)
+            tests.Check(mode + " can resume after cancellation without publishing corrupt resource data", () => !File.Exists(settings.Layout.TransactionFile)
                 && source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         }
 
@@ -56,7 +55,7 @@ internal static class ReconstructionTests
         {
             string target = Path.Combine(rolling.Root, "rolling.bin");
             engine.Reconstruct(source.Manifest.Entries[0], target, [], []).GetAwaiter().GetResult();
-            Test("The rolling reader starts later chunks before a slow earlier batch finishes", () => source.RollingReadObserved && Hashes.Digest(target) == source.Manifest.Entries[0].Md5);
+            tests.Check("The rolling reader starts later chunks before a slow earlier batch finishes", () => source.RollingReadObserved && Hashes.Digest(target) == source.Manifest.Entries[0].Md5);
         }
 
         string data = Path.Combine(root, "ConcurrentCache");
@@ -67,7 +66,7 @@ internal static class ReconstructionTests
         {
             Task.WhenAll(files.Select(file => Task.Run(() => { if (!hashes.Matches(file, fileEntry)) throw new Exception("Concurrent verification failed"); }))).GetAwaiter().GetResult();
             hashes.Save();
-            Test("Concurrent cache checkpoints retain all verified files", () => PhysicalHashes.Read(Path.Combine(data, "verification.db")).Count == files.Length);
+            tests.Check("Concurrent cache checkpoints retain all verified files", () => PhysicalHashes.Read(Path.Combine(data, "verification.db")).Count == files.Length);
         }
         using (var cancellation = new CancellationTokenSource())
         using (var hashes = new Hashes(Path.Combine(root, "CancelledCache"), progress: (_, bytes) => { if (bytes > 0) cancellation.Cancel(); }))
@@ -76,9 +75,9 @@ internal static class ReconstructionTests
             try { hashes.Matches(files[0], fileEntry, true, cancellation.Token); }
             catch (OperationCanceledException) { stopped = true; }
             hashes.Save();
-            Test("A cancelled reconstruction token interrupts hashing independently of the workspace token", () => stopped && !File.Exists(Path.Combine(root, "CancelledCache", "verification.db")));
+            tests.Check("A cancelled reconstruction token interrupts hashing independently of the workspace token", () => stopped && !File.Exists(Path.Combine(root, "CancelledCache", "verification.db")));
         }
-        return passed;
+        return tests.Passed;
     }
 
     enum Mode { Normal, Parallel, Failure, Corrupt, Rolling }

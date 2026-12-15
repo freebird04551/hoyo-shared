@@ -8,9 +8,7 @@ internal static class SourcePlanTests
 
     public static int Run(string temporaryRoot)
     {
-        int passed = 0;
-        void Test(string name, bool ok) { if (!ok) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
-        bool Rejected(Action action) { try { action(); return false; } catch (IOException) { return true; } }
+        var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "SourcePlans");
         var settings = TestFixtures.Workspace(root, "genshin", "cn", "global", "bili");
         byte[] bytes = [1, 2, 3];
@@ -34,69 +32,69 @@ internal static class SourcePlanTests
         var clients = new ClientPreparation(context, resources, new(context));
         string sdkFile = Paths.Safe(Path.Combine(root, "SDK"), login.Name);
         Write(sdkFile, bytes);
-        Test("Catalog selects SDK overrides and caches one view per operation",
+        tests.Check("Catalog selects SDK overrides and caches one view per operation",
             sources.Catalog.Files("cn") == sources.Catalog.Files("cn")
             && sources.Catalog.ByName("global")[settings.Game.Normalize(cn.Name)] == global
             && sources.Catalog.Sdk("bili", login.Name) == sdk);
         var plan = clients.CreatePlan(transaction, sources, new HashSet<string>());
-        Test("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
+        tests.Check("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
         var demand = new ChunkDemand(plan.Clients, default);
         demand.Finish("cn");
-        Test("A shared block stays wanted until its last planned client", demand.Wanted.Contains((global.Md5, global.Chunks[0].Size)));
+        tests.Check("A shared block stays wanted until its last planned client", demand.Wanted.Contains((global.Md5, global.Chunks[0].Size)));
         demand.Finish("global");
-        Test("No block remains after its final planned use", demand.Wanted.Count == 0);
+        tests.Check("No block remains after its final planned use", demand.Wanted.Count == 0);
         var download = sources.DownloadEntry(item, global);
-        Test("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
-        Test("Prepared downloads use the real official-server chunk layout", download.Chunks.Single().Id == "cn-chunk");
-        Test("Whole-file download preference rejects mismatched checksums or sizes",
+        tests.Check("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
+        tests.Check("Prepared downloads use the real official-server chunk layout", download.Chunks.Single().Id == "cn-chunk");
+        tests.Check("Whole-file download preference rejects mismatched checksums or sizes",
             sources.DownloadEntry(item, global with { Md5 = new string('0', 32) }).Download.UrlPrefix == global.Download.UrlPrefix
             && sources.DownloadEntry(item, global with { Size = global.Size + 1 }).Download.UrlPrefix == global.Download.UrlPrefix);
         string national = Paths.Safe(settings.ClientDirectory("cn"), cn.Name);
         Write(national, bytes);
-        Test("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));
-        Test("Execution source lookups leave estimated rebuild targets unchanged", plan.RebuildTargets().Contains(global));
+        tests.Check("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));
+        tests.Check("Execution source lookups leave estimated rebuild targets unchanged", plan.RebuildTargets().Contains(global));
         var reused = clients.CreatePlan(transaction, sources, new HashSet<string>());
-        Test("Re-estimation returns a new reuse plan and still budgets independent SDK copies",
+        tests.Check("Re-estimation returns a new reuse plan and still budgets independent SDK copies",
             reused.RebuildTargets().Length == 0 && reused.RequiredBytes == login.Size
             && plan.RebuildTargets().SequenceEqual([cn, global]) && plan.RequiredBytes == cn.Size + login.Size);
         Write(national, [4, 5, 6]); File.SetLastWriteTimeUtc(national, DateTime.UtcNow.AddSeconds(1));
-        Test("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
+        tests.Check("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
         var fallback = clients.CreatePlan(transaction, sources, new HashSet<string>());
-        Test("Fallback re-estimation restores missing targets without changing the verified plan",
+        tests.Check("Fallback re-estimation restores missing targets without changing the verified plan",
             fallback.RebuildTargets().SequenceEqual([cn, global]) && reused.RebuildTargets().Length == 0
             && fallback.RequiredBytes == cn.Size + login.Size && reused.RequiredBytes == login.Size);
         var pendingPatch = clients.CreatePlan(transaction, sources, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         { national, Paths.Safe(item.Root, global.Name) });
         var patched = pendingPatch.WithVerifiedPatches(new HashSet<(string, string)> { (item.Region, global.Name) });
-        Test("Unverified patches remain conservative rebuild targets and do not charge reconstruction bytes",
+        tests.Check("Unverified patches remain conservative rebuild targets and do not charge reconstruction bytes",
             pendingPatch.RebuildTargets().SequenceEqual([cn, global]) && pendingPatch.RequiredBytes == login.Size);
-        Test("Verified patch resolution produces a new snapshot and affects only the matching client file",
+        tests.Check("Verified patch resolution produces a new snapshot and affects only the matching client file",
             patched.RebuildTargets().SequenceEqual([cn]) && pendingPatch.RebuildTargets().SequenceEqual([cn, global])
             && patched.RequiredBytes == pendingPatch.RequiredBytes);
         string own = Paths.Safe(item.Root, global.Name), staged = Paths.Safe(item.Stage, global.Name);
         Write(own, bytes); Write(staged, bytes);
-        Test("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));
+        tests.Check("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));
         Native.DeleteName(staged);
-        Test("Deleting a planned staged source falls back to the current live client", Paths.Equal(sources.Find(item, global).Path!, own));
+        tests.Check("Deleting a planned staged source falls back to the current live client", Paths.Equal(sources.Find(item, global).Path!, own));
         Write(sdkFile, bytes);
         var bili = items.Single(x => x.Region == "bili");
-        Test("Indexed SDK membership preserves independent component copies", Paths.Equal(sources.Find(bili, login).Path!, sdkFile) && !sources.Find(bili, login).CanLink);
+        tests.Check("Indexed SDK membership preserves independent component copies", Paths.Equal(sources.Find(bili, login).Path!, sdkFile) && !sources.Find(bili, login).CanLink);
         string Live(string name) => Path.Combine(item.Root, "UserData", name);
         string Stage(string name) => Path.Combine(item.Stage, "UserData", name);
         Write(Live("removed"), [0]); Write(Stage("removed"), [0]);
         Write(Live("changed"), [0]); Write(staged, bytes);
         var runtimePlan = clients.CreatePlan(transaction, sources, new HashSet<string>()).Clients.Single(x => x.Item == item);
-        Test("Runtime plan contains the original names and sizes", runtimePlan.RuntimeBytes == 2 && runtimePlan.Runtime.Length == 2);
+        tests.Check("Runtime plan contains the original names and sizes", runtimePlan.RuntimeBytes == 2 && runtimePlan.Runtime.Length == 2);
         Native.DeleteName(Live("removed"));
         Write(Live("added"), bytes); Write(Live("changed"), [4, 5]);
         void Build(Action<long> guard) => clients.Build(runtimePlan, sources, hashes, [], [], guard).GetAwaiter().GetResult();
-        Test("Runtime growth checks space before copying", Rejected(() => Build(_ => throw new IOException())) && !File.Exists(Stage("added")));
+        tests.Check("Runtime growth checks space before copying", TestRun.FailsWith<IOException>(() => Build(_ => throw new IOException())) && !File.Exists(Stage("added")));
         long checkedSize = 0;
         Build(size => checkedSize = size);
-        Test("A resumed stage mirrors runtime additions, changes and removals", checkedSize == 5 && !File.Exists(Stage("removed"))
+        tests.Check("A resumed stage mirrors runtime additions, changes and removals", checkedSize == 5 && !File.Exists(Stage("removed"))
             && File.ReadAllBytes(Stage("changed")).SequenceEqual(new byte[] { 4, 5 }) && File.ReadAllBytes(Stage("added")).SequenceEqual(bytes));
         Write(sdkFile, [6, 5, 4]); File.SetLastWriteTimeUtc(sdkFile, DateTime.UtcNow.AddSeconds(2));
-        Test("A reused SDK plan rechecks the cached component before copying it", Rejected(() => sources.Find(bili, login)));
+        tests.Check("A reused SDK plan rechecks the cached component before copying it", TestRun.FailsWith<IOException>(() => sources.Find(bili, login)));
 
         string link = Path.Combine(item.Stage, "linked"), target = Path.Combine(item.Stage, "target");
         Directory.CreateDirectory(target);
@@ -105,8 +103,8 @@ internal static class SourcePlanTests
         using (var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!)
         { process.WaitForExit(); if (process.ExitCode != 0) throw new Exception(process.StandardError.ReadToEnd()); }
-        try { Test("A cached source plan still rejects a junction introduced between phases", Rejected(() => sources.Find(item, linked))); }
+        try { tests.Check("A cached source plan still rejects a junction introduced between phases", TestRun.FailsWith<IOException>(() => sources.Find(item, linked))); }
         finally { Directory.Delete(link); }
-        return passed;
+        return tests.Passed;
     }
 }
