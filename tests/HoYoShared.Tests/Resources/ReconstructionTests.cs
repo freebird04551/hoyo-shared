@@ -10,8 +10,7 @@ internal static class ReconstructionTests
         Workspace SettingsAt(string name)
         {
             var settings = TestFixtures.Workspace(Path.Combine(root, name), game.Id, "cn");
-            Directory.CreateDirectory(settings.ClientDirectory("cn"));
-            File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
+            TestFixtures.InitializeClients(settings, "0.0.0");
             File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "keep.txt"), "original runtime data");
             return settings;
         }

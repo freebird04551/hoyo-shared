@@ -7,7 +7,7 @@ dotnet build HoYoShared.slnx -c Release
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ~~~
 
-要与已有发布文件分开保存，使用 `./scripts/build.ps1 -OutputDirectory dist/v0.15.0`。默认输出仍在 `dist`。构建脚本只生成独立 EXE、ZIP 与 SHA256 校验文件，不运行测试。分发包包含运行库，无需另装 .NET。
+临时打包请使用独立目录，例如 `./scripts/build.ps1 -OutputDirectory ("work/build-" + [guid]::NewGuid().ToString("N"))`。默认输出在 `dist`。请勿将输出目录指向已有正式包，构建会替换同名 EXE、ZIP 和 SHA256 校验文件。构建脚本不运行测试。分发包包含运行库，无需另装 .NET。
 
 需要检查改动时，可在本机按需运行：
 

@@ -53,8 +53,7 @@ internal static class LocalChunkReaderTests
         reader.Clear();
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");
-        Directory.CreateDirectory(settings.ClientDirectory("cn"));
-        File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
+        TestFixtures.InitializeClients(settings, "0.0.0");
         var game = settings.Game;
         var parts = new[] { content[..8192], content[8192..16384] };
         Entry Entry(string name, int first, int second)

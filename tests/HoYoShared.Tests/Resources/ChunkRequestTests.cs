@@ -53,8 +53,7 @@ internal static class ChunkRequestTests
 
         string root = Path.Combine(temporaryRoot, "SharedChunkIntegration");
         var settings = TestFixtures.Workspace(root, "genshin", "cn");
-        Directory.CreateDirectory(settings.ClientDirectory("cn"));
-        File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
+        TestFixtures.InitializeClients(settings, "0.0.0");
         using var source = new RepeatedSource(settings.Game);
         using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } }) await engine.Update();
         tests.Check("Two rebuilt files download their eight concurrent identical chunks only once", source.Requests == 1);

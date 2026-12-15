@@ -87,15 +87,9 @@ internal static class SharedPatchTests
     static string Pool(Workspace settings, bool updated) => Paths.Safe(settings.SharedDir, "objects/" + Hashes.Digest(Source.Bytes(updated))[..2] + "/" + Hashes.Digest(Source.Bytes(updated)) + ".asset");
     static Workspace Prepare(string root, bool second = false, bool bili = false)
     {
-        var clients = new List<ClientPath> { new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global")) };
-        if (bili)
-            clients.Add(new("bili", Path.Combine(root, "Bili")));
-        var settings = Workspace.Create(root, "genshin", clients);
-        foreach (var client in settings.Clients)
-        {
-            Directory.CreateDirectory(client.Directory);
-            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=0.0.0\n");
-        }
+        var settings = TestFixtures.Workspace(root, "genshin",
+            bili ? ["cn", "global", "bili"] : ["cn", "global"]);
+        TestFixtures.InitializeClients(settings, "0.0.0");
         Json.Write(settings.Layout.ConfigFile, settings.Config);
         using var source = new Source(false, second: second);
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };

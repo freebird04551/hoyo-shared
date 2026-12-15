@@ -9,7 +9,7 @@ try {
     $exe = Join-Path $output 'HoYoShared.exe'
     dotnet publish src/HoYoShared.App -c Release -r win-x64 --self-contained true -o $publish --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
-    Copy-Item -LiteralPath (Join-Path $publish 'HoYoShared.exe') -Destination $exe -Force
+    Move-Item -LiteralPath (Join-Path $publish 'HoYoShared.exe') -Destination $exe -Force
     $zip = Join-Path $output "HoYoShared-v$packageVersion-windows-x64.zip"
     # Package only known release inputs. An old staging folder cannot leak files.
     $inputs = @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses', 'assets', 'docs') |

@@ -86,8 +86,7 @@ internal static class ManifestSaveTests
         tests.Check("Native path query failures retain their original error codes", missing);
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");
-        Directory.CreateDirectory(settings.ClientDirectory("cn"));
-        File.WriteAllText(Path.Combine(settings.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=0.0.0\n");
+        TestFixtures.InitializeClients(settings, "0.0.0");
         using var source = new Source(settings.Game, manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" }] });
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         engine.Update().GetAwaiter().GetResult();
