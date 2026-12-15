@@ -27,15 +27,13 @@ public sealed class Engine : IDisposable
     Workspace c => Context.Workspace;
     CancellationToken ct => Context.Token;
     StageProgress progress => Context.Progress;
-    Official official => Context.Official;
-    IoScheduler io => Resources.Scheduler;
     async Task<UpdateResult> UpdateCore()
     {
         Resources.ResetJobs();
         Context.Log($"获取{c.ScopeName}资源清单…");
         OperationMetrics.Active.Value?.Next("manifest");
         var metadata = await ReadManifests();
-        var sdkCache = new SdkPackageCache(official, c.CacheDir, c.Game);
+        var sdkCache = new SdkPackageCache(Context.Official, c.CacheDir, c.Game);
         foreach (string id in metadata.Keys.ToArray())
             metadata[id] = await sdkCache.Resolve(metadata[id], Context.Log, ct);
         var catalog = new ManifestCatalog(c, metadata);
@@ -55,12 +53,12 @@ public sealed class Engine : IDisposable
             var sources = new PreparationSources(c, transaction, catalog, hashes, pool.ObjectPath, sdkCache.FilePath);
             progress.Report("规划共享资源局部更新…", true);
             var patches = PatchPlanner.Create(c, catalog, hashes, transaction, ct);
-            await Prepare(transaction, catalog, sources, patches, hashes);
+            await Prepare(transaction, sources, patches, hashes);
             OperationMetrics.Active.Value?.Next("commit");
             transaction = Transactions.Commit(transaction);
         }
         foreach (var client in c.ClientsInOrder.Where(client => transaction == null || !transaction.Items.Any(item => item.Region == client.Info.Id)))
-            Resources.Index.Add([], metadata[client.Info.Id], client.Directory, [], ct, message => progress.Report(message, true), "更新资源索引·" + client.Info.Name, catalog.Signatures(metadata[client.Info.Id], ct));
+            UpdateIndex(catalog, client.Info.Id, client.Directory);
         OperationMetrics.Active.Value?.Next("share");
         var result = pool.Share(catalog, hashes, version);
         OperationMetrics.Active.Value?.Next("save");
@@ -72,7 +70,7 @@ public sealed class Engine : IDisposable
     }
     async Task<Dictionary<string, bool>> CheckReadiness(ManifestCatalog catalog, Hashes hashes, VerificationProgress verification)
     {
-        var scanner = new VerificationScan(hashes, io, verification, Resources.Index, Context.Journal);
+        var scanner = new VerificationScan(hashes, Resources.Scheduler, verification, Resources.Index, Context.Journal);
         async Task<bool> Valid(ClientInstall client)
         {
             var manifest = catalog[client.Info.Id];
@@ -98,10 +96,11 @@ public sealed class Engine : IDisposable
             readiness.Add(client.Info.Id, await Valid(client));
         return readiness;
     }
-    async Task Prepare(Transaction transaction, ManifestCatalog catalog, PreparationSources sources,
+    async Task Prepare(Transaction transaction, PreparationSources sources,
         IReadOnlyList<PatchPlan> patches, Hashes hashes)
     {
         progress.Report("检查更新所需空间…", true);
+        var catalog = sources.Catalog;
         var plan = clients.CreatePlan(transaction, sources, PatchPaths(patches));
         Transactions.CheckSpace(checked(plan.RequiredBytes + patches.Sum(patch => patch.UndoBytes)));
         OperationMetrics.Active.Value?.Next("patch");
@@ -130,7 +129,7 @@ public sealed class Engine : IDisposable
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         var demand = new ChunkDemand(plan.Clients, ct);
         var wanted = demand.Wanted;
-        foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
+        foreach (var client in c.ClientsCnFirst)
         {
             if (wanted.Count == 0) break;
             var latest = catalog[client.Info.Id];
@@ -157,7 +156,14 @@ public sealed class Engine : IDisposable
             Resources.RefreshReads(wanted, index);
         }
         foreach (var item in transaction.Items)
-            Resources.Index.Add([], catalog[item.Region], item.Root, [], ct, message => progress.Report(message, true), "更新资源索引·" + c.Game.Client(item.Region).Name, catalog.Signatures(catalog[item.Region], ct));
+            UpdateIndex(catalog, item.Region, item.Root);
+    }
+
+    void UpdateIndex(ManifestCatalog catalog, string region, string directory)
+    {
+        var manifest = catalog[region];
+        Resources.Index.Add([], manifest, directory, [], ct, message => progress.Report(message, true),
+            "更新资源索引·" + c.Game.Client(region).Name, catalog.Signatures(manifest, ct));
     }
     HashSet<string> PatchPaths(IEnumerable<PatchPlan> patches)
         => patches.SelectMany(plan => plan.References.Select(reference => Paths.Safe(c.ClientDirectory(reference.Client), reference.Name)))
@@ -166,10 +172,10 @@ public sealed class Engine : IDisposable
     {
         var result = new Dictionary<string, Manifest>();
         string cache = Context.Layout.Manifests;
-        foreach (var client in c.ClientsInOrder.Select(x => x.Info).Append(c.Game.Client("cn")).DistinctBy(x => x.Id).OrderBy(x => x.Id == "cn" ? 0 : 1))
+        foreach (var client in c.ClientsInOrder.Select(x => x.Info).Prepend(c.Game.Client("cn")).DistinctBy(x => x.Id))
         {
             Context.Log("获取正式资源清单：" + client.Name);
-            var manifest = await official.Metadata(client.Id, c.Config.Languages.ToArray(), cache, ct);
+            var manifest = await Context.Official.Metadata(client.Id, c.Config.Languages.ToArray(), cache, ct);
             if (c.Clients.FirstOrDefault(x => x.Id == client.Id) is { } installed)
                 manifest = ResourceSelection.Apply(c.Game, client, installed.Directory, manifest);
             if (client.NeedsChannelSdk && manifest.Sdk == null)

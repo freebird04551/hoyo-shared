@@ -44,7 +44,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         var verification = new VerificationProgress(context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         List<ClientCheck> results = [];
-        foreach (var client in c.ClientsInOrder.OrderBy(x => x.Info.Id == "cn" ? 0 : 1))
+        foreach (var client in c.ClientsCnFirst)
         {
             var meta = Json.Read<Manifest>(layout.Manifest(client.Info.Id));
             if (meta == null)

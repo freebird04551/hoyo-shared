@@ -47,10 +47,14 @@ public class Official : IDisposable
         await input.CopyToAsync(output, 64 * 1024, token);
         return output.ToArray();
     }, ct);
+    private protected static (string Url, int Limit) ChunkRequest(Download download, Chunk chunk) =>
+        (download.UrlPrefix.TrimEnd('/') + "/" + chunk.Id + download.UrlSuffix,
+            checked((int)Math.Max(chunk.CompressedSize + 1024, 16 * 1024 * 1024)));
+
     internal virtual async Task<byte[]> DownloadChunk(Entry file, Chunk chunk, CancellationToken token)
     {
-        byte[] compressed = await Get(file.Download.UrlPrefix.TrimEnd('/') + "/" + chunk.Id + file.Download.UrlSuffix,
-            checked((int)Math.Max(chunk.CompressedSize + 1024, 16 * 1024 * 1024)), token);
+        var (url, limit) = ChunkRequest(file.Download, chunk);
+        byte[] compressed = await Get(url, limit, token);
         if (chunk.CompressedMd5.Length > 0 && Hashes.Digest(compressed) != chunk.CompressedMd5)
             throw new InvalidDataException("下载资源块校验失败。");
         return Decode(compressed, file.Download, chunk.Size);

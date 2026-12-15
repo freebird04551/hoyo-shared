@@ -25,6 +25,7 @@ public sealed class Workspace
     public GameDefinition Game { get; }
     public IReadOnlyList<ClientPath> Clients => Config.Clients;
     public IReadOnlyList<ClientInstall> ClientsInOrder { get; }
+    internal IEnumerable<ClientInstall> ClientsCnFirst => ClientsInOrder.OrderByDescending(client => client.Info.Id == "cn");
     public string ScopeName => Clients.Count switch { 1 => "客户端", 2 => "两服", 3 => "三服", int count => count + "个客户端" };
     public string ClientDirectory(string id) => Clients.Single(x => x.Id == id).Directory;
     readonly bool persisted;
