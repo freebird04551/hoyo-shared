@@ -71,9 +71,9 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         long logical = 0, unique = 0, allocation = 0;
         int files = 0;
         progress.Report("正在统计游戏与共享资源的磁盘占用…", true);
-        var roots = c.Clients.Select(x => x.Directory).Append(c.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var top = roots.Where(p => !roots.Any(q => !Paths.Equal(p, q) && Paths.Inside(p, q))).ToArray();
-        foreach (var root in top)
+        // Workspace validation excludes overlapping clients. Only the workspace can contain a client.
+        var external = c.Clients.Select(x => x.Directory).Where(path => !Paths.Inside(path, c.Root));
+        foreach (var root in external.Append(c.Root))
             foreach (var path in Paths.Files(root, ct, path => progress.Report($"统计目录：{path}")))
             {
                 ct.ThrowIfCancellationRequested();

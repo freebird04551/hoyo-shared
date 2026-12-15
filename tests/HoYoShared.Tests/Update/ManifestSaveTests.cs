@@ -4,7 +4,7 @@ using HoYoShared.Core;
 
 internal static class ManifestSaveTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
         static bool Rejected(Action action) => TestRun.FailsWith(action, error => error is IOException or UnauthorizedAccessException);
@@ -67,8 +67,8 @@ internal static class ManifestSaveTests
         tests.Check("Failed manifest writes leave the original bytes and no temporary files", File.ReadAllBytes(path).SequenceEqual(retained) && !Directory.EnumerateFiles(root, "*.tmp", SearchOption.AllDirectories).Any());
         using (var cancelled = new CancellationTokenSource())
         {
-            bool stopped = false;
-            try { Json.WriteIfChanged(path, new CancelDuringSerialization(cancelled), cancelled.Token); } catch (OperationCanceledException) { stopped = true; }
+            bool stopped = TestRun.FailsWith<OperationCanceledException>(() =>
+                Json.WriteIfChanged(path, new CancelDuringSerialization(cancelled), cancelled.Token));
             tests.Check("Cancellation between serialization and publication preserves the installed manifest", stopped && File.ReadAllBytes(path).SequenceEqual(retained)
                 && !Directory.EnumerateFiles(root, "*.tmp", SearchOption.AllDirectories).Any());
         }
@@ -81,9 +81,8 @@ internal static class ManifestSaveTests
         tests.Check("Small-buffer native path queries preserve short paths", Paths.Equal(Native.FinalPath(path), path));
         Paths.DeleteTree(Path.Combine(root, "LongPath"), root);
         tests.Check("Guarded cleanup supports ordinary paths longer than MAX_PATH", !Directory.Exists(Path.Combine(root, "LongPath")));
-        bool missing = false;
-        try { Native.FinalPath(Path.Combine(root, "absent")); } catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { missing = true; }
-        tests.Check("Native path query failures retain their original error codes", missing);
+        tests.Check("Native path query failures retain their original error codes",
+            TestRun.FailsWith(() => Native.FinalPath(Path.Combine(root, "absent")), e => e is Win32Exception { NativeErrorCode: 2 or 3 }));
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");
         TestFixtures.InitializeClients(settings, "0.0.0");
@@ -91,17 +90,17 @@ internal static class ManifestSaveTests
             TestFixtures.InstallProgram(settings)] };
         using var source = new MultiGameOfficial(settings.Game, new() { ["cn"] = client }, new() { ["original"] = [1, 2, 3] });
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
-        engine.Update().GetAwaiter().GetResult();
+        await engine.Update();
         string legacy = Path.Combine(settings.DataDir, "hashes.json");
         File.WriteAllText(legacy, "legacy");
         using (var unused = new Hashes(settings.DataDir)) { }
         tests.Check("Opening the verification cache leaves unrelated historical files untouched", File.ReadAllText(legacy) == "legacy");
         string installed = settings.Layout.Manifest("cn");
         fingerprint = Native.Stat(installed).Fingerprint;
-        engine.Update().GetAwaiter().GetResult();
+        await engine.Update();
         tests.Check("A complete no-op update leaves the installed manifest untouched", Native.Stat(installed).Fingerprint == fingerprint && source.Requests.Count == 1);
         client.Entries[0] = client.Entries[0] with { Download = new() { UrlPrefix = "https://changed.mihoyo.com" } };
-        engine.Update().GetAwaiter().GetResult();
+        await engine.Update();
         tests.Check("A no-download update still saves changed metadata at the same game version", Native.Stat(installed).Fingerprint != fingerprint
             && Json.Read<Manifest>(installed)!.Entries[0].Download.UrlPrefix == "https://changed.mihoyo.com" && source.Requests.Count == 1);
         return tests.Passed;

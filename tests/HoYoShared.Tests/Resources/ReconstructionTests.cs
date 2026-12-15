@@ -2,7 +2,7 @@ using HoYoShared.Core;
 
 internal static class ReconstructionTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "Reconstruction");
@@ -20,10 +20,10 @@ internal static class ReconstructionTests
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
         using (var engine = new Engine(parallel, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } })
         {
-            engine.Update().GetAwaiter().GetResult();
+            await engine.Update();
             tests.Check("Reconstruction overlaps files within adaptive file and network bounds", source.PeakFiles is >= 2 and <= 4 && source.PeakRequests is > 1 and <= 16);
             tests.Check("Concurrent reconstruction completes every file with the declared whole-file checksum", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)) == entry.Md5));
-            var cached = TestDatabase.PhysicalHashes(Path.Combine(parallel.DataDir, "verification.db"));
+            var cached = TestDatabase.PhysicalHashes(parallel.Layout.VerificationDatabase);
             tests.Check("Concurrent reconstruction preserves every completed fingerprint in the common hash cache", source.Manifest.Entries.All(entry => cached.ContainsKey(Native.Stat(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)).Fingerprint)));
         }
 
@@ -35,14 +35,14 @@ internal static class ReconstructionTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             bool rejected = false;
             using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } })
-                try { engine.Update().GetAwaiter().GetResult(); }
+                try { await engine.Update(); }
                 catch (InvalidDataException error) { rejected = mode == Mode.Failure ? error.Message == "fixture read failed" : error.Message.Contains("资源块校验失败"); }
             tests.Check(mode + " preserves the first error while cancelling and draining sibling chunk reads", rejected && source.ActiveRequests == 0 && source.Cancelled > 0 && !timeout.IsCancellationRequested);
             tests.Check(mode + " leaves the live client intact and removes every partial reconstructed output", Paths.Version(settings.ClientDirectory("cn")) == "0.0.0"
                 && Native.Stat(runtime).Id == identity && File.ReadAllText(runtime) == "original runtime data"
                 && !Paths.Files(settings.Layout.Stage("cn")).Any(path => path.EndsWith(".hoyo-part")));
             source.CurrentMode = Mode.Normal;
-            using (var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } }) engine.Update().GetAwaiter().GetResult();
+            using (var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } }) await engine.Update();
             tests.Check(mode + " can resume after cancellation without publishing corrupt resource data", !File.Exists(settings.Layout.TransactionFile)
                 && source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         }
@@ -53,7 +53,7 @@ internal static class ReconstructionTests
         using (var engine = new Engine(rolling, _ => { }, timeout.Token, source))
         {
             string target = Path.Combine(rolling.Root, "rolling.bin");
-            engine.Reconstruct(source.Manifest.Entries[0], target, [], []).GetAwaiter().GetResult();
+            await engine.Reconstruct(source.Manifest.Entries[0], target, [], []);
             tests.Check("The rolling reader starts later chunks before a slow earlier batch finishes", source.RollingReadObserved && Hashes.Digest(target) == source.Manifest.Entries[0].Md5);
         }
 
@@ -63,7 +63,10 @@ internal static class ReconstructionTests
         foreach (string file in files) File.WriteAllBytes(file, [1, 2, 3]);
         using (var hashes = new Hashes(data))
         {
-            Task.WhenAll(files.Select(file => Task.Run(() => { if (!hashes.Matches(file, fileEntry)) throw new Exception("Concurrent verification failed"); }))).GetAwaiter().GetResult();
+            await Task.WhenAll(files.Select(file => Task.Run(() =>
+            {
+                if (!hashes.Matches(file, fileEntry)) throw new Exception("Concurrent verification failed");
+            })));
             hashes.Save();
             tests.Check("Concurrent cache checkpoints retain all verified files", TestDatabase.PhysicalHashes(Path.Combine(data, "verification.db")).Count == files.Length);
         }

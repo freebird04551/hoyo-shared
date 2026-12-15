@@ -5,7 +5,7 @@ internal static class SourcePlanTests
     static Entry[] RebuildTargets(this UpdatePlan plan) => plan.Clients.SelectMany(client => client.Files)
         .Where(file => file.Preparation != FilePreparation.Reuse).Select(file => file.Entry).ToArray();
 
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "SourcePlans");
@@ -93,10 +93,12 @@ internal static class SourcePlanTests
         tests.Check("Runtime plan contains the original names and sizes", runtimePlan.RuntimeBytes == 2 && runtimePlan.Runtime.Length == 2);
         Native.DeleteName(Live("removed"));
         Write(Live("added"), bytes); Write(Live("changed"), [4, 5]);
-        void Build(Action<long> guard) => clients.Build(runtimePlan, sources, hashes, [], [], guard).GetAwaiter().GetResult();
-        tests.Check("Runtime growth checks space before copying", TestRun.FailsWith<IOException>(() => Build(_ => throw new IOException())) && !File.Exists(Stage("added")));
+        Task Build(Action<long> guard) => clients.Build(runtimePlan, sources, hashes, [], [], guard);
+        tests.Check("Runtime growth checks space before copying",
+            await TestRun.FailsWithAsync(() => Build(_ => throw new IOException()), error => error is IOException)
+            && !File.Exists(Stage("added")));
         long checkedSize = 0;
-        Build(size => checkedSize = size);
+        await Build(size => checkedSize = size);
         tests.Check("A resumed stage mirrors runtime additions, changes and removals", checkedSize == 5 && !File.Exists(Stage("removed"))
             && File.ReadAllBytes(Stage("changed")).SequenceEqual(new byte[] { 4, 5 }) && File.ReadAllBytes(Stage("added")).SequenceEqual(bytes));
         Write(sdkFile, [6, 5, 4]); File.SetLastWriteTimeUtc(sdkFile, DateTime.UtcNow.AddSeconds(2));

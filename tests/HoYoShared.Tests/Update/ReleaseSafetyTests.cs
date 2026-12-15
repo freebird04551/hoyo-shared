@@ -3,7 +3,7 @@ using HoYoShared.Core;
 
 internal static class ReleaseSafetyTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "ReleaseSafety");
@@ -60,7 +60,8 @@ internal static class ReleaseSafetyTests
         {
             using var source = new CountingSource(settings.Game);
             using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
-            tests.Check("A real directory access denial stops an update before any network request", TestRun.FailsWith<IOException>(() => engine.Update().GetAwaiter().GetResult()) && source.Calls == 0);
+            tests.Check("A real directory access denial stops an update before any network request",
+                await TestRun.FailsWithAsync(engine.Update, error => error is IOException) && source.Calls == 0);
         }
         finally { restore(); }
 

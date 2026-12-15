@@ -9,6 +9,16 @@ internal static class MaintenanceTests
         static bool Expected(Exception error) => error is IOException or UnauthorizedAccessException or OperationCanceledException;
         static bool Rejected(Action action) => TestRun.FailsWith(action, Expected);
         string root = Path.Combine(temporaryRoot, "Maintenance");
+        string library = Path.Combine(root, "Usage"), external = library + "Global";
+        var mixed = Workspace.Create(library, "genshin", [new("cn", Path.Combine(library, "CN")), new("global", external)]);
+        string shared = Path.Combine(mixed.ClientDirectory("cn"), "shared.bin");
+        Write(shared, "abc");
+        Directory.CreateDirectory(external);
+        Native.Link(shared, Path.Combine(external, "alias.bin"));
+        using (var engine = new Engine(mixed, _ => { }))
+            tests.Check("Usage counts nested and external client paths once and deduplicates their shared file",
+                engine.Usage() is { Files: 2, UniqueFiles: 1, LogicalBytes: 6, UniqueBytes: 3 });
+
         Workspace SettingsAt(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn", "global");
         async Task Update(Workspace settings, Source source)
         {

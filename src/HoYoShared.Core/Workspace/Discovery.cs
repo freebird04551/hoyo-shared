@@ -128,6 +128,7 @@ public static class Discovery
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OverflowException or UnauthorizedAccessException)
             { notes.Add(client.Name + "的安装记录无法读取，请手动选择游戏目录。"); }
         }
+        string[] registryNames = ["HoYoPlay", "米哈游", "bilibili", game.Name, game.DirectoryName];
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
             foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
             {
@@ -142,7 +143,7 @@ public static class Discovery
                         token.ThrowIfCancellationRequested();
                         using var item = uninstall.OpenSubKey(key);
                         string name = item?.GetValue("DisplayName") as string ?? "";
-                        if (!new[] { "HoYoPlay", "米哈游", "bilibili", game.Name, game.DirectoryName }.Any(x => name.Contains(x, StringComparison.OrdinalIgnoreCase)))
+                        if (!registryNames.Any(x => name.Contains(x, StringComparison.OrdinalIgnoreCase)))
                             continue;
                         if (item?.GetValue("InstallLocation") is not string location || !Directory.Exists(location))
                             continue;
@@ -184,11 +185,7 @@ public static class Discovery
             foreach (var client in profile.ClientsInOrder)
                 Add(client.Info, client.Directory, "现有资源目录");
         var config = profiles.FirstOrDefault();
-        string work = config?.Root ?? "";
-        if (work.Length == 0 && candidates.FirstOrDefault() is { } anchor)
-        {
-            work = WorkspaceLayout.SuggestRoot(game.Id, anchor.Directory, token);
-        }
+        string work = config?.Root ?? (candidates.Count == 0 ? "" : WorkspaceLayout.SuggestRoot(game.Id, candidates[0].Directory, token));
         var paths = game.Clients.ToDictionary(x => x.Id, x => config?.Clients.FirstOrDefault(c => c.Id == x.Id)?.Directory
             ?? candidates.FirstOrDefault(c => c.Id == x.Id)?.Directory ?? "");
         if (candidates.Count == 0)

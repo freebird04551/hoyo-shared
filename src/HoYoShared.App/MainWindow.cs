@@ -264,7 +264,7 @@ public sealed partial class MainWindow : Window
             return;
         if (current.Config == null) await Use();
         if (current.Config is not { } selected || closeRequested) return;
-        if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || current.Fields.Any(field => field.Changed(selected)))
+        if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || current.Fields.Any(field => field.Changed))
             throw new IOException("目录已更改，请先点击“保存目录”。");
         string task = ResultSummary.Title(action);
         Append(selected.Game.Name + " · " + task + "…");

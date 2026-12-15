@@ -4,6 +4,12 @@ using HoYoShared.Core;
 
 internal static class TestFixtures
 {
+    public static Engine AtBoundary(Workspace settings, Official? source, Action<string> onBoundary, CancellationToken token = default) =>
+        new(settings, _ => { }, token, source)
+        {
+            Context = { IdleCheck = () => { }, TransactionBoundary = onBoundary }
+        };
+
     public static async Task Reconstruct(this Engine engine, Entry entry, string target,
         Dictionary<(string, int), List<LocalChunk>> index,
         Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)

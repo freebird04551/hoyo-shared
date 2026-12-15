@@ -3,7 +3,7 @@ using HoYoShared.Core;
 
 internal static class StageFeedbackTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "StageFeedback");
@@ -35,7 +35,7 @@ internal static class StageFeedbackTests
         var messages = new List<string>();
         long estimated = -1;
         using (var engine = new Engine(settings, messages.Add, source: new MultiGameOfficial(game, manifests, data))
-        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes } }) engine.Update().GetAwaiter().GetResult();
+        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes } }) await engine.Update();
         tests.Check("Space estimation counts current and runtime entries without rescanning old blocks", messages.Any(message => message.StartsWith("空间估算 0.0% · 0/8 项"))
             && messages.Any(message => message.StartsWith("空间估算 100.0% · 8/8 项")) && messages.Any(message => message.StartsWith("空间估算完成"))
             && estimated == 2 * Encoding.UTF8.GetByteCount("personal data"));
@@ -62,14 +62,14 @@ internal static class StageFeedbackTests
                 captured.Add(message);
                 if (message.StartsWith(stage + " 0.0%")) cancellation.Cancel();
             }, cancellation.Token, new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
-                stopped = TestRun.FailsWith<OperationCanceledException>(() => engine.Update().GetAwaiter().GetResult());
+                stopped = await TestRun.FailsWithAsync(engine.Update, error => error is OperationCanceledException);
             string expectedVersion = stage == "整理共享资源" ? "2.0.0" : "1.0.0";
             tests.Check(stage + " cancellation cannot report false completion or damage runtime data", stopped
                 && !captured.Any(message => message.StartsWith(stage + " 100.0%"))
                 && !captured.Any(message => message.Contains("已就绪"))
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
             using var resumed = new Engine(cancelled, captured.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } };
-            var result = resumed.Update().GetAwaiter().GetResult();
+            var result = await resumed.Update();
             if (stage == "查找本地资源·官服")
                 tests.Check("Only the first staging index is needed to rebuild the final client",
                     captured.Any(line => line.StartsWith("整理更新索引·官服 100.0%"))

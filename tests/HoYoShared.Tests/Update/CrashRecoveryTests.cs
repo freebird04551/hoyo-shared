@@ -5,23 +5,17 @@ using HoYoShared.Core;
 
 internal static class CrashRecoveryTests
 {
-    static Engine AtBoundary(Workspace settings, Action<string> onBoundary, CancellationToken token = default, Official? source = null) =>
-        new(settings, _ => { }, token, source ?? Source(settings))
-        {
-            Context = { IdleCheck = () => { }, TransactionBoundary = onBoundary }
-        };
-
     public static async Task<int> Child(string root, string gameId, string boundary, Official? source = null)
     {
         TestDirectory.RequireTestRoot(root);
         var settings = Workspace.Load(root);
         if (settings.GameId != gameId) throw new IOException("Unexpected crash-test game.");
-        using var engine = AtBoundary(settings, value =>
+        using var engine = TestFixtures.AtBoundary(settings, source ?? Source(settings), value =>
         {
             if (value != boundary) return;
             Json.Write(Path.Combine(root, "ready.json"), new { boundary }, durable: true);
             Thread.Sleep(Timeout.Infinite);
-        }, source: source);
+        });
         await engine.Update();
         throw new Exception("The requested transaction boundary was not reached.");
     }
@@ -30,7 +24,7 @@ internal static class CrashRecoveryTests
     {
         var tests = new TestRun();
         var edited = Prepare(Path.Combine(temporaryRoot, "ChangedSettings"), "genshin");
-        using (var engine = AtBoundary(edited, phase =>
+        using (var engine = TestFixtures.AtBoundary(edited, Source(edited), phase =>
         {
             if (phase == "prepared") Json.Write(edited.Layout.ConfigFile, edited.Config with { Languages = ["ja-jp"] });
         }))
@@ -57,7 +51,7 @@ internal static class CrashRecoveryTests
         {
             var clients = Prepare(Path.Combine(temporaryRoot, "SwitchCancel", stop), "genshin");
             using var cancel = new CancellationTokenSource();
-            using var update = AtBoundary(clients, phase => { if (phase == stop) cancel.Cancel(); }, cancel.Token);
+            using var update = TestFixtures.AtBoundary(clients, Source(clients), phase => { if (phase == stop) cancel.Cancel(); }, cancel.Token);
             tests.Check("Cancellation at " + stop + " restores all original clients before returning",
                 await TestRun.FailsWithAsync(update.Update, e => e is OperationCanceledException)
                 && Transaction.Read(clients.Layout)?.Phase == "building"
@@ -154,7 +148,7 @@ internal static class CrashRecoveryTests
         {
             var settings = Prepare(Path.Combine(root, "WriteFailure", phase, code.ToString()), "genshin");
             bool committed = phase is "committed" or "backup-removed";
-            using (var engine = AtBoundary(settings, value => { if (value == phase) throw new Win32Exception(code); }))
+            using (var engine = TestFixtures.AtBoundary(settings, Source(settings), value => { if (value == phase) throw new Win32Exception(code); }))
                 tests.Check(phase == "prepared" ? $"Injected I/O failure {code} leaves all original clients intact"
                         : $"Injected disk full at {phase} respects the commit boundary",
                     await TestRun.FailsWithAsync(engine.Update, e => e is Win32Exception error && error.NativeErrorCode == code)
@@ -171,7 +165,7 @@ internal static class CrashRecoveryTests
         try
         {
             int switched = 0;
-            using var engine = AtBoundary(blocked, phase =>
+            using var engine = TestFixtures.AtBoundary(blocked, Source(blocked), phase =>
             {
                 if (phase == "switched" && ++switched == blocked.Clients.Count)
                     held = File.Open(blocked.Layout.TransactionFile, FileMode.Open, FileAccess.Read, FileShare.Read);

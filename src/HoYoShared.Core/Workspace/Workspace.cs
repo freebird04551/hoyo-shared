@@ -34,8 +34,8 @@ public sealed class Workspace
     {
         if (config.LayoutVersion != 4)
             throw new IOException("仅支持第 4 版配置，请选择新的空资源目录。");
-        if (string.IsNullOrWhiteSpace(config.GameId) || !GameCatalog.All.Any(x => x.Id == config.GameId))
-            throw new IOException("配置中的游戏无效，请重新选择资源目录。");
+        Game = GameCatalog.All.SingleOrDefault(x => x.Id == config.GameId)
+            ?? throw new IOException("配置中的游戏无效，请重新选择资源目录。");
         if (config.Clients is not { Count: > 0 } || config.Clients.Any(x => x == null ||
             string.IsNullOrWhiteSpace(x.Id) || string.IsNullOrWhiteSpace(x.Directory)))
             throw new IOException("请至少填写一个完整的客户端目录。");
@@ -49,7 +49,6 @@ public sealed class Workspace
             Languages = Array.AsReadOnly(config.Languages.ToArray())
         };
         this.persisted = persisted;
-        Game = GameCatalog.Get(GameId);
         Layout = new(root, Game);
         ClientsInOrder = Array.AsReadOnly(Clients.Select(x => new ClientInstall(Game.Client(x.Id), x.Directory)).ToArray());
         Validate();
