@@ -124,16 +124,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     static string Digest(FileStream file)
     {
         file.Position = 0;
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockPipeline.PageSize);
-        try
-        {
-            int count;
-            while ((count = file.Read(buffer)) != 0)
-                hash.AppendData(buffer, 0, count);
-            return Convert.ToHexStringLower(hash.GetHashAndReset());
-        }
-        finally { ArrayPool<byte>.Shared.Return(buffer); }
+        return Convert.ToHexStringLower(MD5.HashData(file));
     }
     static void CopyRange(FileStream source, long offset, FileStream destination, long target, long size, byte[] buffer)
     {

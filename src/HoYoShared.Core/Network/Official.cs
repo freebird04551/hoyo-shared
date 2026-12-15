@@ -30,14 +30,8 @@ public class Official : IDisposable
         if (length is >= 0)
         {
             byte[] result = new byte[checked((int)length.Value)];
-            int read = 0;
-            while (read < result.Length)
-            {
-                int count = await input.ReadAsync(result.AsMemory(read), token);
-                if (count == 0)
-                    throw new InvalidDataException("下载响应不完整。");
-                read += count;
-            }
+            if (await input.ReadAtLeastAsync(result, result.Length, throwOnEndOfStream: false, cancellationToken: token) != result.Length)
+                throw new InvalidDataException("下载响应不完整。");
             byte[] tail = new byte[1];
             if (await input.ReadAsync(tail, token) != 0)
                 throw new InvalidDataException("下载响应大小不一致。");

@@ -50,19 +50,13 @@ internal static class BlockFlow
             while (compressed || received < chunk.Size)
             {
                 byte[]? buffer = await incoming.Take(ct);
-                bool ended = false;
+                int wanted = compressed ? InputSize : (int)Math.Min(BlockPipeline.PageSize, chunk.Size - received);
+                int filled;
                 try
                 {
-                    int wanted = compressed ? InputSize : (int)Math.Min(BlockPipeline.PageSize, chunk.Size - received);
-                    int filled = 0;
-                    while (filled < wanted)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        int count = await input.ReadAsync(buffer.AsMemory(filled, wanted - filled), ct).ConfigureAwait(false);
-                        if (count == 0)
-                        { ended = true; break; }
-                        filled += count;
-                    }
+                    ct.ThrowIfCancellationRequested();
+                    filled = await input.ReadAtLeastAsync(buffer.AsMemory(0, wanted), wanted,
+                        throwOnEndOfStream: false, cancellationToken: ct).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
                     if (!compressed && filled != wanted)
                         throw new InvalidDataException("资源块不完整。");
@@ -73,7 +67,7 @@ internal static class BlockFlow
                     buffer = null;
                 }
                 finally { if (buffer != null) incoming.Return(buffer); }
-                if (ended)
+                if (filled < wanted)
                     break;
             }
             if (!compressed)
