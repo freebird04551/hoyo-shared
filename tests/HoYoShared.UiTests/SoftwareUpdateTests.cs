@@ -4,25 +4,15 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using HoYoShared.App;
 using HoYoShared.Core;
+using static HoYoShared.UiTests.Program;
 
 namespace HoYoShared.UiTests;
 
 internal static class SoftwareUpdateTests
 {
-    static IEnumerable<T> Find<T>(DependencyObject parent) where T : DependencyObject
-    {
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, i);
-            if (child is T value) yield return value;
-            foreach (var nested in Find<T>(child)) yield return nested;
-        }
-    }
-    static Button Button(Window window, string text) => Find<Button>(window).Single(x => Equals(x.Content, text));
-    static string Status(Window window) => Find<TextBlock>(window).Single(x => x.Name == "StatusText").Text;
+    static string Status(Window window) => Descendants<TextBlock>(window).Single(x => x.Name == "StatusText").Text;
     static async Task Until(Func<bool> ready)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -30,10 +20,8 @@ internal static class SoftwareUpdateTests
     }
     static HttpResponseMessage Response(string text, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(text) };
     static string Release(string tag, bool draft = false, bool prerelease = false) => JsonSerializer.Serialize(new { tag_name = tag, draft, prerelease, html_url = "https://example.invalid/untrusted" });
-    public static async Task<int> Run()
+    public static async Task Run()
     {
-        int passed = 0;
-        void Assert(string name, bool condition) { if (!condition) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
         static async Task<bool> Rejected(Func<Task> action)
         {
             try { await action(); return false; }
@@ -48,11 +36,11 @@ internal static class SoftwareUpdateTests
         Assert("The current software version has the same three-component format as releases", SoftwareUpdates.CurrentVersion.Build >= 0 && SoftwareUpdates.CurrentVersion.Revision == -1);
         foreach (string invalid in new[] { "{bad JSON", "null", "[]", "{}", Release("v1.0.0", draft: true), Release("v1.0.0", prerelease: true), Release("v1.0.0-rc.1"), Release("v1.0"), Release("v1.0.0.1"), Release(""), Release("v01.0.0") })
             Assert("Malformed or non-release metadata is never reported as an up-to-date result: " + invalid,
-                await Rejected(async () => await SoftwareUpdates.Check(default, new Handler((_, _) => Task.FromResult(Response(invalid))))));
+                await Rejected(() => SoftwareUpdates.Check(default, new Handler((_, _) => Task.FromResult(Response(invalid))))));
         foreach (var code in new[] { HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests, HttpStatusCode.NotFound, HttpStatusCode.InternalServerError, HttpStatusCode.Redirect })
             Assert("GitHub errors are not interpreted as no available update: " + code,
-                await Rejected(async () => await SoftwareUpdates.Check(default, new Handler((_, _) => Task.FromResult(Response("{}", code))))));
-        Assert("Oversized release metadata has a bounded response buffer", await Rejected(async () => await SoftwareUpdates.Check(default,
+                await Rejected(() => SoftwareUpdates.Check(default, new Handler((_, _) => Task.FromResult(Response("{}", code))))));
+        Assert("Oversized release metadata has a bounded response buffer", await Rejected(() => SoftwareUpdates.Check(default,
             new Handler((_, _) => Task.FromResult(Response(new string('x', 1024 * 1024 + 1)))))));
         using (var cancellation = new CancellationTokenSource())
         {
@@ -94,8 +82,8 @@ internal static class SoftwareUpdateTests
             await Until(() => Button(window, "前往 GitHub").Visibility == Visibility.Visible);
             Assert("Automatic results never overwrite active game-maintenance progress or open a browser", !Status(window).Contains("发现新版") && Button(window, "取消任务").IsEnabled && opened == 0);
             maintenance.SetResult(); await running;
-            string taskHistory = Find<TextBox>(window).Single(x => x.IsReadOnly).Text;
-            Button(window, "前往 GitHub").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            string taskHistory = Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text;
+            Click(Button(window, "前往 GitHub"));
             Assert("The release page opens only after the user clicks its button", opened == 1);
             check = _ => Task.FromResult(SoftwareUpdates.CurrentVersion);
             await window.CheckSoftwareUpdates();
@@ -110,7 +98,7 @@ internal static class SoftwareUpdateTests
             Assert("A manual check failure is explicit and releases the check button", Status(window) == "软件更新检查失败" && Button(window, "检查软件更新").IsEnabled);
             check = _ => Task.FromException<Version>(new TaskCanceledException("fixture HTTP timeout")); await window.CheckSoftwareUpdates();
             Assert("Software network timeouts are not reported as user cancellation or success", Status(window) == "软件更新检查失败");
-            Assert("Software update successes and failures preserve game task history", Find<TextBox>(window).Single(x => x.IsReadOnly).Text == taskHistory);
+            Assert("Software update successes and failures preserve game task history", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text == taskHistory);
             Assert("Software checks do not write game configuration", File.ReadAllText(settings.Layout.ConfigFile) == originalConfig);
             window.Close();
             calls = 0;
@@ -144,7 +132,6 @@ internal static class SoftwareUpdateTests
             Assert("Closing cancels a pending startup update check and closes immediately", closed && stopped.Task.IsCompletedSuccessfully);
         }
         finally { window?.Close(); Paths.DeleteTree(root, Path.GetTempPath()); }
-        return passed;
     }
     sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {

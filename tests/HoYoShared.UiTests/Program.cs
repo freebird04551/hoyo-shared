@@ -30,7 +30,7 @@ public static class Program
         return result;
     }
 
-    static IEnumerable<T> Descendants<T>(DependencyObject element) where T : DependencyObject
+    internal static IEnumerable<T> Descendants<T>(DependencyObject element) where T : DependencyObject
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
         {
@@ -41,10 +41,10 @@ public static class Program
                 yield return nested;
         }
     }
-    static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
+    internal static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
-    static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    internal static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     static double ChromeOpacity(Control control)
     {
         control.ApplyTemplate();
@@ -93,7 +93,7 @@ public static class Program
             await Task.Delay(15);
         }
     }
-    static void Assert(string name, bool ok)
+    internal static void Assert(string name, bool ok)
     {
         if (!ok)
             throw new Exception(name);
@@ -109,7 +109,7 @@ public static class Program
     }
     static async Task Run()
     {
-        passed += await SoftwareUpdateTests.Run();
+        await SoftwareUpdateTests.Run();
         UserFacingMessages();
         Assert("No arguments opens the resource manager", !AppOptions.Parse([]).IsConsole);
         string optionRoot = Path.Combine(Path.GetTempPath(), "check");
