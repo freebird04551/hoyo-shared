@@ -45,7 +45,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 text.RemoveAt(i--);
         }
         text.InsertRange(begin + 1, values.Where(x => !written.Contains(x.Key)).Select(x => x.Key + "=" + x.Value));
-        File.WriteAllLines(Path.Combine(item.Stage, "config.ini"), text, new System.Text.UTF8Encoding(false));
+        Native.WriteLines(Paths.Safe(item.Stage, "config.ini"), text);
     }
     IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null)
     {
@@ -114,7 +114,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 var found = sources.Find(item, e);
                 string dest = found.Stage;
                 string? source = found.Path;
-                if (source != null && Paths.Equal(source, dest))
+                if (found.ReuseStage)
                 {
                     progress.Prepared(e);
                     continue;
@@ -197,8 +197,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 return new(entry, FilePreparation.Patch, 0);
             var source = sources.Find(item, entry);
             var preparation = source.Path == null ? FilePreparation.Rebuild : FilePreparation.Reuse;
-            bool staged = source.Path != null && Paths.Equal(source.Path, source.Stage);
-            if (staged || source.Path != null && source.CanLink
+            if (source.ReuseStage || source.Path != null && source.CanLink
                 || source.Shareable && !materialized.Add((entry.Md5, entry.Size)))
                 return new(entry, preparation, 0);
             long bytes = source.Path != null ? entry.Size

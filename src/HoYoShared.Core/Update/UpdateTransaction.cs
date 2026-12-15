@@ -34,7 +34,11 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             {
                 resources.ClearReaders();
                 var transaction = Read();
-                patches.Finish(transaction?.Id, transaction?.Phase == "committed", () => context.IdleCheck(), context.TransactionBoundary);
+                // A committed update keeps its recovery material until every client passes validation.
+                if (transaction?.Phase == "committed")
+                    patches.Dispose();
+                else
+                    patches.Finish(transaction?.Id, false, context.IdleCheck, context.TransactionBoundary);
             }
             catch (Exception recovery)
             { throw new IOException("共享资源更新尚未恢复，请保留恢复文件并重新打开管理器完成更新。", new AggregateException(error, recovery)); }
@@ -74,7 +78,9 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");
         }
     }
-    bool IsNew(string path, Transaction t, string region) => Json.Read<StageMarker>(Path.Combine(path, WorkspaceLayout.StageMarker)) is { } m && m.Tool == WorkspaceLayout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
+    bool IsNew(string path, Transaction t, string region) =>
+        Json.Read<StageMarker>(Paths.Safe(path, WorkspaceLayout.StageMarker)) is { } m
+        && m.Tool == WorkspaceLayout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
     public void Recover()
     {
         var t = Read();
@@ -82,8 +88,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         { patches.Finish(null, false, () => context.IdleCheck()); return; }
         if (t.Phase == "committed")
         {
-            patches.Finish(t.Id, true, () => context.IdleCheck(), context.TransactionBoundary);
-            Cleanup(t);
+            Complete(t);
             return;
         }
         if (t.Phase == "switching")
@@ -94,7 +99,8 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             // handle a crash between rename and journal write, without guessing.
             foreach (var x in t.Items.AsEnumerable().Reverse())
             {
-                context.BeforeWrite(true);
+                // Cancellation can initiate rollback. Only the game process guard may stop it.
+                context.IdleCheck();
                 progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
                 if (Directory.Exists(x.Root) && IsNew(x.Root, t, x.Region))
                 {
@@ -118,14 +124,28 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         }
         patches.Finish(t.Id, false, () => context.IdleCheck(), context.TransactionBoundary);
     }
-    void Cleanup(Transaction t)
+    bool Prepared(string root, Transaction transaction, string region)
+    {
+        var client = c.Game.Client(region);
+        if (!IsNew(root, transaction, region)
+            || Native.TryStamp(Paths.Safe(root, client.Executable)) is not { Length: > 0 }
+            || !Directory.Exists(Paths.Safe(root, client.DataDirectory))
+            || !File.Exists(Paths.Safe(root, "config.ini"))) return false;
+        var config = Paths.ReadConfig(root);
+        return config.GetValueOrDefault("channel") == client.Channel
+            && config.GetValueOrDefault("game_biz") == client.RecordBiz
+            && Discovery.MatchesChannel(config, client);
+    }
+    public void Complete(Transaction t)
     {
         context.BeforeWrite(true);
         Validate(t);
-        progress.Report("清理本次更新备份…", true);
         foreach (var x in t.Items)
-            if (!IsNew(x.Root, t, x.Region))
+            if (!Prepared(x.Root, t, x.Region))
                 throw new IOException("无法确认更新后的游戏目录，备份已保留。请提供错误日志。");
+        patches.Finish(t.Id, true, () => context.BeforeWrite(true), context.TransactionBoundary);
+        context.BeforeWrite(true);
+        progress.Report("清理本次更新备份…", true);
         foreach (var x in t.Items)
         {
             if (Directory.Exists(x.Backup))
@@ -176,8 +196,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             if (Preflight.ClientIdentity(client) != originalClients[client.Info.Id])
                 throw new IOException("更新期间游戏目录已变化，已停止切换：" + client.Directory);
         foreach (var item in transaction.Items)
-            if (!IsNew(item.Stage, transaction, item.Region) ||
-                !Discovery.IsChannel(item.Stage, c.Game.Client(item.Region)))
+            if (!Prepared(item.Stage, transaction, item.Region))
                 throw new IOException("暂存客户端不完整或归属不符，已停止切换。");
         var switching = transaction with { Phase = "switching" };
         Json.Write(layout.TransactionFile, switching, durable: true);
@@ -192,8 +211,10 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 Directory.CreateDirectory(Path.GetDirectoryName(item.Root)!);
                 if (Directory.Exists(item.Root)) Directory.Move(item.Root, item.Backup);
                 context.TransactionBoundary("backed-up");
+                ct.ThrowIfCancellationRequested();
                 Directory.Move(item.Stage, item.Root);
                 context.TransactionBoundary("switched");
+                ct.ThrowIfCancellationRequested();
             }
         }
         catch { Recover(); throw; }
@@ -201,11 +222,6 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         Json.Write(layout.TransactionFile, committed, durable: true);
         context.TransactionBoundary("committed");
         return committed;
-    }
-    public void Complete(Transaction transaction)
-    {
-        patches.Finish(transaction.Id, true, () => context.BeforeWrite(true), context.TransactionBoundary);
-        Cleanup(transaction);
     }
     public void Dispose() => patches.Dispose();
 }

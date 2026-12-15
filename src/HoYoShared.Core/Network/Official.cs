@@ -196,7 +196,7 @@ public class Official : IDisposable
                 cachedManifests.Add(cacheName);
                 entries.AddRange(files);
             }
-        if (entries.Select(x => x.Name.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
+        if (entries.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new InvalidDataException("官方清单分类缺失或路径重复。");
         ChannelSdk? sdk = null;
         if (client.NeedsChannelSdk)

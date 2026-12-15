@@ -29,7 +29,7 @@ public static class Json
             comparison.Finish();
         }, false, token);
 
-    static FileStream? OpenExisting(string path)
+    internal static FileStream? OpenExisting(string path)
     {
         try { return new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan); }
         catch (FileNotFoundException) { return null; }

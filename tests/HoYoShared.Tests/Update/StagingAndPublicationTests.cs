@@ -87,6 +87,8 @@ internal static class StagingAndPublicationTests
         tests.Check("Runtime data remains an independent staged copy", Native.Stat(Path.Combine(layout.Stage("cn"), "prefs.txt")).Id != Native.Stat(Path.Combine(cn, "prefs.txt")).Id
             && File.ReadAllText(Path.Combine(cn, "config.ini")).Contains("game_version=1.0.0"));
         tests.Check("Pre-existing cross-client links on program files are detached during staging", Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
+        string extra = Path.Combine(root, "extra-plugin.dll");
+        Native.Link(stagedPlugin, extra);
         using (var engine = new Engine(settings, _ => { }, source: new MultiGameOfficial(game, manifests, data))
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); } } })
             tests.Check("A failed switch restores linked original files and their previous configurations", await Rejected(engine.Update)
@@ -102,6 +104,8 @@ internal static class StagingAndPublicationTests
         tests.Check("Resuming commits reused own files and preserves read-only attributes", settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0"
             && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
             && File.GetAttributes(Path.Combine(cn, game.Client("cn").Executable)).HasFlag(FileAttributes.ReadOnly));
+        tests.Check("A resumed independent plugin loses unrelated links acquired after preparation",
+            Native.Stat(ownPlugin).Links == 1 && Native.Stat(extra).Id != Native.Stat(ownPlugin).Id && File.ReadAllBytes(extra).SequenceEqual(plugin));
         tests.Check("Completed updates retain independent programs and clear only transaction backups", Native.Stat(Path.Combine(cn, "coupled.dll")).Id != Native.Stat(Path.Combine(global, "coupled.dll")).Id
             && File.ReadAllText(Path.Combine(cn, "prefs.txt")) == "latest preferences"
             && !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
@@ -120,6 +124,22 @@ internal static class StagingAndPublicationTests
             tests.Check("Rewriting a manifest-listed staged config cannot alter the original configuration", await Rejected(engine.Update)
                 && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
                 && Native.Stat(configPath).Id != Native.Stat(Path.Combine(configSettings.Layout.Stage("cn"), "config.ini")).Id);
+        string stagedConfig = Path.Combine(configSettings.Layout.Stage("cn"), "config.ini");
+        Native.Link(configPath, stagedConfig);
+        configManifest.Entries.RemoveAt(0);
+        using (var cancellation = new CancellationTokenSource())
+        using (var engine = new Engine(configSettings, _ => { }, cancellation.Token, new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
+        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
+            tests.Check("Resuming replaces a linked staged config without changing the live client",
+                await TestRun.FailsWithAsync(engine.Update, e => e is OperationCanceledException)
+                && File.ReadAllBytes(configPath).SequenceEqual(oldConfig) && Paths.Version(configSettings.Layout.Stage("cn")) == "2.0.0");
+        string audio = Paths.Safe(cn, game.Client("cn").DataDirectory + "/" + game.AudioScanPath);
+        string aliasAudio = Path.Combine(root, "original-audio");
+        Native.Link(audio, aliasAudio);
+        string previousAudio = File.ReadAllText(aliasAudio);
+        game.WriteAudioRecord(cn, game.Client("cn"), [], ["ja-jp"]);
+        tests.Check("Language record replacement does not modify an existing alias",
+            File.ReadAllText(aliasAudio) == previousAudio && File.ReadAllText(audio).Contains("Japanese"));
         return tests.Passed;
     }
 }

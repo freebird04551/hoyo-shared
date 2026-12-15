@@ -243,6 +243,20 @@ public static partial class Native
         }
         finally { if (File.Exists(tmp)) DeleteName(tmp); }
     }
+    // A resumed stage may still have hard links into a live client. Never truncate them.
+    internal static void WriteLines(string target, IEnumerable<string> lines)
+    {
+        string tmp = target + "." + Guid.NewGuid().ToString("N") + ".part";
+        var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (output)
+            using (var writer = new StreamWriter(output))
+                foreach (string line in lines) writer.WriteLine(line);
+            Replace(tmp, target);
+        }
+        finally { if (File.Exists(tmp)) DeleteName(tmp); }
+    }
     internal static void DeleteName(string path)
     {
         if ((File.GetAttributes(path) & FileAttributes.ReadOnly) == 0)

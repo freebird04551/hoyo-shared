@@ -123,9 +123,26 @@ internal static class ClientUpdateTests
         });
         await tests.RunAsync("Shared operation entry rejects unknown actions", () => ThrowsAsync(() => ManagerActions.ExecuteAsync(setup, (ManagerAction)999, _ => { })));
 
+        var mixed = TestFixtures.Workspace(Path.Combine(root, "MixedSeparators"), genshin.Id, "cn");
+        TestFixtures.InitializeClients(mixed, "1.0.0");
+        string assetName = @"YuanShen_Data\Plugins\client.dll";
+        string asset = Paths.Safe(mixed.ClientDirectory("cn"), assetName);
+        Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
+        File.WriteAllText(asset, "old");
+        var mixedManifest = cnFiles with { Entries = [cnFiles.Entries[1], TestFixtures.FileEntry(assetName, bytes)] };
+        using (var updater = new Engine(mixed, _ => { }, source: new MultiGameOfficial(genshin, new() { ["cn"] = mixedManifest }, data))
+            { Context = { IdleCheck = () => { } } })
+        {
+            await updater.Update();
+            tests.Check("Runtime copying cannot overwrite a verified resource with backslash separators", File.ReadAllBytes(asset).SequenceEqual(bytes));
+        }
+        var sdkOverride = mixedManifest.Entries[1] with { Name = assetName.Replace('\\', '/'), Category = "channel-sdk" };
+        tests.Check("Mixed separators identify one SDK override", (mixedManifest with { Sdk = new() { Files = [sdkOverride] } }).Files.SequenceEqual([cnFiles.Entries[1], sdkOverride]));
+        tests.Check("Mixed separators honor manifest exclusions", (mixedManifest with { ExcludedFiles = [assetName] }).Files.SequenceEqual([cnFiles.Entries[1]]));
+
         var progressRoot = Path.Combine(root, "Progress");
         var progressSettings = TestFixtures.Workspace(progressRoot, "genshin", "global", "cn");
-        var missing = new Manifest { Version = "1.0.0", Entries = Enumerable.Range(0, 250).Select(i => entry with { Name = $"missing-{i}.bin" }).ToList() };
+        var missing = new Manifest { Version = "1.0.0", Entries = [.. cnFiles.Entries, .. Enumerable.Range(0, 248).Select(i => entry with { Name = $"missing-{i}.bin" })] };
         Json.Write(progressSettings.Layout.Manifest("cn"), missing);
         var progressMessages = new List<string>();
         using (var checker = new Engine(progressSettings, progressMessages.Add))
@@ -135,6 +152,22 @@ internal static class ClientUpdateTests
                 var result = await checker.CheckAsync();
                 Assert(progressMessages.Count <= 3 && progressMessages[0].Contains("0/250") && progressMessages[^1].Contains("250/250") && result.Clients[0].FailedFiles.Count == 250);
             });
+            foreach (var invalid in new[] { new Manifest(), cnFiles with { Version = "" },
+                cnFiles with { Entries = [cnFiles.Entries[0]] }, cnFiles with { Entries = [cnFiles.Entries[1]] },
+                cnFiles with { Entries = [.. cnFiles.Entries, entry with { Md5 = "bad" }] },
+                cnFiles with { Entries = [.. cnFiles.Entries, cnFiles.Entries[0] with { Name = cnFiles.Entries[0].Name.Replace('/', '\\') }] } })
+            {
+                Json.Write(progressSettings.Layout.Manifest("cn"), invalid);
+                foreach (bool full in new[] { false, true })
+                    tests.Check((full ? "Verify" : "Check") + " rejects incomplete or ambiguous installed manifests",
+                        await FailsWithAsync(() => checker.CheckAsync(full), e => e is IOException or InvalidDataException));
+            }
+            string chunk = Paths.Safe(progressSettings.CacheDir, "chunks/" + md5 + ".chunk");
+            Directory.CreateDirectory(Path.GetDirectoryName(chunk)!);
+            File.WriteAllBytes(chunk, bytes);
+            File.WriteAllText(progressSettings.Layout.Manifest("cn"), "null");
+            tests.Check("Invalid installed metadata prevents cache deletion",
+                FailsWith<InvalidDataException>(() => checker.ClearCache()) && File.ReadAllBytes(chunk).SequenceEqual(bytes));
         }
         byte[] retryBytes = "new invalid delivery"u8.ToArray();
         var next = manifests.ToDictionary(x => x.Key, x => x.Value with

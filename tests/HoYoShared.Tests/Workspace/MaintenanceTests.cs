@@ -180,6 +180,27 @@ internal static class MaintenanceTests
                 TestRun.Assert(resolved.Sdk!.Files.Count == 2 && Hashes.Digest(Path.Combine(cache, "sdk", sdk.Md5 + ".zip")) == sdk.Md5);
             });
         }
+        string sdkCacheRoot = Path.Combine(root, "IncompleteSdk");
+        var sdkCache = new SdkPackageCache(source, sdkCacheRoot, GameCatalog.Get("genshin"));
+        var packageManifest = new Manifest { Sdk = sdk };
+        var completeSdk = (await sdkCache.Resolve(packageManifest, _ => { }, default)).Sdk!;
+        string savedMarker = Path.Combine(sdkCacheRoot, "sdk", sdk.Md5, SdkPackageCache.MarkerFile);
+        var versionEntry = completeSdk.Files.Single(x => x.Name == sdk.PkgVersionFileName);
+        var pluginEntry = completeSdk.Files.Single(x => x != versionEntry);
+        foreach (var subset in new List<Entry>[] { [versionEntry], [pluginEntry], [versionEntry, pluginEntry, pluginEntry] })
+        {
+            Json.Write(savedMarker, new SdkCacheMarker("HoYoSharedSdk", completeSdk with { Files = subset }, "genshin"));
+            var repaired = (await sdkCache.Resolve(packageManifest, _ => { }, default)).Sdk!;
+            tests.Check("A partial or duplicate SDK marker is rebuilt from the verified package",
+                repaired.Files.Count == 2 && repaired.Files.Select(x => x.Name).ToHashSet().SetEquals([pluginEntry.Name, versionEntry.Name]));
+        }
+        string versionPath = sdkCache.FilePath(sdk, versionEntry);
+        File.AppendAllText(versionPath, File.ReadAllText(versionPath).Replace("test.dll", "omitted.dll"));
+        var changedVersion = versionEntry with { Size = new FileInfo(versionPath).Length, Md5 = Hashes.Digest(versionPath) };
+        Json.Write(savedMarker, new SdkCacheMarker("HoYoSharedSdk", completeSdk with { Files = [changedVersion, pluginEntry] }, "genshin"));
+        var restoredSdk = (await sdkCache.Resolve(packageManifest, _ => { }, default)).Sdk!;
+        tests.Check("An SDK marker must cover every plugin listed in the package version file",
+            restoredSdk.Files.Any(entry => entry.Md5 == versionEntry.Md5) && Hashes.Digest(versionPath) == versionEntry.Md5);
         var cacheSettings = SettingsAt("CacheCleanup");
         string packages = Path.Combine(cacheSettings.CacheDir, "sdk");
         string oldHash = Hashes.Digest(Encoding.UTF8.GetBytes("old SDK")), foreignHash = Hashes.Digest(Encoding.UTF8.GetBytes("foreign SDK"));
@@ -187,9 +208,11 @@ internal static class MaintenanceTests
         {
             Write(Path.Combine(packages, hash, "payload.bin"), "fixture package");
             Json.Write(Path.Combine(packages, hash, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", sdk with { Md5 = hash }, game));
-            Write(Path.Combine(packages, hash + ".zip"), "fixture archive");
+            Write(Path.Combine(packages, hash + ".zip"), hash == oldHash ? "old SDK" : "fixture archive");
         }
         Package(oldHash, "genshin"); Package(sdk.Md5, "genshin"); Package(foreignHash, "starrail");
+        string unrelated = Hashes.Digest("missing SDK"u8.ToArray());
+        Package(unrelated, "genshin");
         string manifestDir = Path.Combine(cacheSettings.DataDir, "manifests");
         string current = "manifest-cn-" + new string('a', 32) + ".json", old = "manifest-cn-" + new string('b', 32) + ".json";
         foreach (string name in new[] { current, old, "installed-cn.json", "notes.txt" }) Write(Path.Combine(manifestDir, name), name);
@@ -199,6 +222,8 @@ internal static class MaintenanceTests
         CacheMaintenance.Run(cacheSettings, [installed], true, default, _ => { });
         tests.Check("Cache cleanup removes obsolete owned SDK packages, archives and chunks", !Directory.Exists(Path.Combine(packages, oldHash))
             && !File.Exists(Path.Combine(packages, oldHash + ".zip")) && !File.Exists(chunkPath));
+        tests.Check("An owned unpacked SDK does not authorize deletion of an unrelated archive",
+            File.ReadAllText(Path.Combine(packages, unrelated + ".zip")) == "fixture archive");
         tests.Check("Cache cleanup preserves active SDK packages and files with foreign ownership", Directory.Exists(Path.Combine(packages, sdk.Md5))
             && File.Exists(Path.Combine(packages, sdk.Md5 + ".zip")) && Directory.Exists(Path.Combine(packages, foreignHash)) && File.Exists(Path.Combine(packages, foreignHash + ".zip")));
         tests.Check("Only obsolete recognized remote manifests are removed", !File.Exists(Path.Combine(manifestDir, old))

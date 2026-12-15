@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace HoYoShared.Core;
@@ -23,7 +24,7 @@ public sealed record Chunk
 }
 public sealed record Entry
 {
-    public string Name { get; init; } = "";
+    public string Name { get; init => field = value?.Replace('\\', '/') ?? ""; } = "";
     public long Size { get; init; }
     public string Md5 { get; init; } = "";
     public List<Chunk> Chunks { get; init; } = [];
@@ -44,7 +45,7 @@ public sealed record Manifest
     {
         get
         {
-            var excluded = ExcludedFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var excluded = ExcludedFiles.Select(path => path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var categories = ExcludedCategories.ToHashSet(StringComparer.Ordinal);
             if (Sdk != null) excluded.UnionWith(Sdk.Files.Select(e => e.Name));
             var entries = Entries.Where(e => !excluded.Contains(e.Name) && !categories.Contains(e.Category));
@@ -52,6 +53,47 @@ public sealed record Manifest
         }
     }
     [JsonIgnore] public IEnumerable<Entry> TrackedFiles => Entries.Concat(Sdk?.Files ?? []);
+
+    internal void ValidateClient(ClientInfo client)
+    {
+        var files = Files;
+        if (string.IsNullOrWhiteSpace(Version) ||
+            !files.Any(e => e.Size > 0 && e.Name.Equals(client.Executable, StringComparison.OrdinalIgnoreCase)) ||
+            !files.Any(e => e.Size > 0 && e.Name.StartsWith(client.DataDirectory + "/", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException(client.Name + "清单缺少程序或游戏资源，已停止操作。");
+    }
+
+    internal static Manifest? ReadInstalled(Workspace workspace, string region)
+    {
+        using var input = Json.OpenExisting(workspace.Layout.Manifest(region));
+        if (input == null) return null;
+        var client = workspace.Game.Client(region);
+        string error = client.Name + "已安装清单不完整或损坏，已停止操作。";
+        Manifest? manifest;
+        try { manifest = JsonSerializer.Deserialize<Manifest>(input, Json.Options); }
+        catch (JsonException ex) { throw new InvalidDataException(error, ex); }
+        if (manifest?.Entries == null || manifest.ExcludedFiles == null || manifest.ExcludedFiles.Any(path => path == null)
+            || manifest.ExcludedCategories == null || manifest.CachedManifests == null
+            || client.NeedsChannelSdk && manifest.Sdk == null
+            || manifest.Sdk is { } sdk && (sdk.Files is not { Count: > 1 } || sdk.Md5 == null || !Hashes.IsDigest(sdk.Md5)))
+            throw new InvalidDataException(error);
+
+        void ValidateEntries(IEnumerable<Entry> entries)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in entries)
+            {
+                if (file == null || file.Size < 0 || file.Md5 == null || !Hashes.IsDigest(file.Md5)
+                    || file.Chunks == null || !names.Add(file.Name))
+                    throw new InvalidDataException(error);
+                _ = Paths.RelativeParts(file.Name);
+            }
+        }
+        ValidateEntries(manifest.Entries);
+        if (manifest.Sdk != null) ValidateEntries(manifest.Sdk.Files);
+        manifest.ValidateClient(client);
+        return manifest;
+    }
 }
 
 public sealed record ChannelSdk

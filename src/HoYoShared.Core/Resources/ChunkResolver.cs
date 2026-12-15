@@ -80,7 +80,7 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
                             found = true;
                             break;
                         }
-                        catch (IOException) { }
+                        catch (Exception error) when (error is IOException or InvalidDataException) { }
                     }
                     if (!found) await StreamRemote(entry, chunk, providers, Write, shared);
                 }

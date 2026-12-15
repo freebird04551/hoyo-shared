@@ -28,6 +28,19 @@ internal static class CrashRecoveryTests
     public static int Run(string temporaryRoot)
     {
         var tests = new TestRun();
+        foreach (string stop in new[] { "backed-up", "switched" })
+        {
+            var clients = Prepare(Path.Combine(temporaryRoot, "SwitchCancel", stop), "genshin");
+            using var cancel = new CancellationTokenSource();
+            using var update = new Engine(clients, _ => { }, cancel.Token, new Source(clients.Game))
+            {
+                Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == stop) cancel.Cancel(); } }
+            };
+            tests.Check("Cancellation at " + stop + " restores all original clients before returning",
+                TestRun.FailsWith<OperationCanceledException>(() => update.Update().GetAwaiter().GetResult())
+                && Transaction.Read(clients.Layout)?.Phase == "building"
+                && clients.Clients.All(x => Paths.Version(x.Directory) == "1.0.0" && File.Exists(Path.Combine(x.Directory, "keep.txt"))));
+        }
         foreach (var game in GameCatalog.All)
             foreach (string boundary in new[] { "building", "prepared", "backed-up", "switched", "committed" })
             {

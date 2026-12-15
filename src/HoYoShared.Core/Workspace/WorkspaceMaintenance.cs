@@ -47,7 +47,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         List<ClientCheck> results = [];
         foreach (var client in c.ClientsCnFirst)
         {
-            var meta = Json.Read<Manifest>(layout.Manifest(client.Info.Id));
+            var meta = Manifest.ReadInstalled(c, client.Info.Id);
             if (meta == null)
             {
                 results.Add(new(client.Info.Id, Paths.Version(client.Directory), null, null, []));
@@ -99,7 +99,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             throw new IOException("有未完成的更新，请先继续更新。");
         using (var patches = new SharedPatches(c)) patches.ValidateJournal(null);
         progress.Report("扫描并清理已识别的下载缓存…", true);
-        var metadata = c.Clients.Select(x => (x.Id, Manifest: Json.Read<Manifest>(layout.Manifest(x.Id))))
+        var metadata = c.Clients.Select(x => (x.Id, Manifest: Manifest.ReadInstalled(c, x.Id)))
             .Where(x => x.Manifest != null).ToDictionary(x => x.Id, x => x.Manifest!);
         bool complete = metadata.Count == c.Clients.Count;
         long size = CacheMaintenance.Run(c, complete ? metadata.Values.ToArray() : [], true, ct, message => progress.Report(message));

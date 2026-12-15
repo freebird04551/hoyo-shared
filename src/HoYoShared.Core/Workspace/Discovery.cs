@@ -18,7 +18,10 @@ public static class Discovery
         bool data = Directory.Exists(Path.Combine(path, client.DataDirectory));
         if (partial ? !executable && !data : !executable || !data) return false;
 
-        var config = Paths.ReadConfig(path);
+        return MatchesChannel(Paths.ReadConfig(path), client, partial);
+    }
+    internal static bool MatchesChannel(Dictionary<string, string> config, ClientInfo client, bool partial = false)
+    {
         if (!partial && config.GetValueOrDefault("game_version", "").Length == 0) return false;
         string channel = config.GetValueOrDefault("channel", "");
         string cps = config.GetValueOrDefault("cps", "");

@@ -65,6 +65,12 @@ internal static class RecoveryTests
             {
                 Directory.Move(item.Root, item.Backup);
                 Directory.Move(item.Stage, item.Root);
+                var client = settings.Game.Client(item.Region);
+                Directory.CreateDirectory(Path.Combine(item.Root, client.DataDirectory));
+                File.WriteAllText(Path.Combine(item.Root, client.DataDirectory, "asset"), "data");
+                File.WriteAllText(Path.Combine(item.Root, client.Executable), "program");
+                File.WriteAllText(Path.Combine(item.Root, "config.ini"),
+                    $"[General]\ngame_version=2.0.0\nchannel={client.Channel}\ngame_biz={client.RecordBiz}\n");
             }
             Json.Write(layout.TransactionFile, transaction with { Phase = "committed" });
             var foreign = items[^1];
@@ -74,6 +80,27 @@ internal static class RecoveryTests
                 TestRun.Assert(TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x => Directory.Exists(x.Backup)) && File.Exists(layout.TransactionFile));
             });
             Json.Write(Path.Combine(foreign.Root, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, id, foreign.Region, gameId));
+            var info = settings.Game.Client(foreign.Region);
+            string exe = Path.Combine(foreign.Root, info.Executable), data = Path.Combine(foreign.Root, info.DataDirectory);
+            string ini = Path.Combine(foreign.Root, "config.ini"), config = File.ReadAllText(ini);
+            void RetainsBackups(string reason) => tests.Check(gameId + " preserves every backup for " + reason,
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(layout.TransactionFile)
+                && items.All(x => File.Exists(Path.Combine(x.Backup, "original.dat"))));
+            File.Delete(exe);
+            RetainsBackups("a missing committed executable");
+            File.WriteAllText(exe, "");
+            RetainsBackups("an empty committed executable");
+            File.WriteAllText(exe, "program");
+            Directory.Move(data, data + ".missing");
+            RetainsBackups("a missing committed data directory");
+            Directory.Move(data + ".missing", data);
+            File.WriteAllText(ini, config.Replace("2.0.0", ""));
+            RetainsBackups("a missing committed version");
+            File.WriteAllText(ini, config.Replace($"channel={info.Channel}", "channel=wrong"));
+            RetainsBackups("a changed committed channel");
+            File.WriteAllText(ini, config.Replace($"game_biz={info.RecordBiz}", ""));
+            RetainsBackups("a missing committed game identifier");
+            File.WriteAllText(ini, config);
             tests.Run(gameId + " clears only its committed backups after ownership is confirmed", () =>
             {
                 engine.Transactions.Recover();

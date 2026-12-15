@@ -66,10 +66,11 @@ internal static class LocalChunkReaderTests
         string original = Paths.Safe(settings.ClientDirectory("cn"), old.Name);
         Directory.CreateDirectory(Path.GetDirectoryName(original)!); File.WriteAllBytes(original, parts[0].Concat(parts[1]).ToArray());
         var layout = settings.Layout;
-        Json.Write(layout.Manifest("cn"), new Manifest { Version = "0.0.0", Entries = [old] });
+        var program = TestFixtures.InstallProgram(settings);
+        Json.Write(layout.Manifest("cn"), new Manifest { Version = "0.0.0", Entries = [old, program] });
         var latest = new Manifest { Version = "1.0.0", Entries = [Entry("new-a.blk", 1, 0), Entry("new-b.blk", 0, 0)] };
         using var source = new MultiGameOfficial(game, new() { ["cn"] = latest }, []);
-        latest.Entries.Add(TestFixtures.InstallProgram(settings));
+        latest.Entries.Add(program);
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         await engine.Update();
         tests.Check("Local source handles are released before switching and deleting the previous client", source.Requests.Count == 0 && !File.Exists(original) && !File.Exists(layout.TransactionFile)

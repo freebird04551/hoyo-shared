@@ -38,10 +38,10 @@ public sealed record GameDefinition(string Id, string Name, string DirectoryName
             throw new IOException("游戏的语音文件结构已更新，请升级 HoYo Shared 后重试。");
         string path = Paths.Safe(stage, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllLines(path, languages.Select(language => language switch
+        Native.WriteLines(path, languages.Select(language => language switch
         {
             "zh-cn" => "Chinese", "en-us" => "English(US)", "ja-jp" => "Japanese", "ko-kr" => "Korean",
             _ => throw new IOException("不支持的语音语言。")
-        }), new System.Text.UTF8Encoding(false));
+        }));
     }
 }

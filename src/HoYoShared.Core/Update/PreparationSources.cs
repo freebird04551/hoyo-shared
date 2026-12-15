@@ -33,7 +33,8 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
     }
 
     // Only the current client's independent, single-link files can be linked into its stage.
-    internal readonly record struct Source(string? Path, string Stage, bool Common, bool Shareable, bool Own = false, bool Pooled = false)
+    internal readonly record struct Source(string? Path, string Stage, bool Common, bool Shareable,
+        bool Own = false, bool Pooled = false, bool ReuseStage = false)
     {
         public bool CanLink => Shareable || Own && Native.Stat(Path!).Links == 1;
     }
@@ -45,7 +46,15 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         string stage = Paths.Safe(item.Stage, entry.Name);
         Source Found(string? path, bool own = false, bool pooled = false) =>
             new(path, stage, plan.Common, plan.Shareable, own, pooled);
-        if (hashes.Matches(stage, entry)) return Found(stage);
+        if (hashes.Matches(stage, entry))
+        {
+            if (plan.Shareable) return Found(stage) with { ReuseStage = true };
+            // Only the matching live file will lose its other name during backup cleanup.
+            var file = Native.Stat(stage);
+            bool independent = file.Links == 1 || file.Links == 2
+                && Native.TryStamp(Paths.Safe(item.Root, entry.Name))?.Id == file.Id;
+            return Found(stage) with { ReuseStage = independent };
+        }
         if (plan.Common)
         {
             string pooled = settings.Layout.ObjectPath(entry.Md5);

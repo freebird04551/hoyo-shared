@@ -54,7 +54,7 @@ internal sealed class ManifestCatalog(Workspace workspace, IReadOnlyDictionary<s
     public Manifest? Installed(string region)
     {
         if (!installed.TryGetValue(region, out var previous))
-            installed.Add(region, previous = Json.Read<Manifest>(workspace.Layout.Manifest(region)));
+            installed.Add(region, previous = Manifest.ReadInstalled(workspace, region));
         return previous;
     }
 

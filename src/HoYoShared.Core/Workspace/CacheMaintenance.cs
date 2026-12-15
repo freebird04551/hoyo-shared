@@ -30,7 +30,6 @@ internal static class CacheMaintenance
             }
         if (manifests.Count == 0) return removed;
         var activeSdk = manifests.Where(x => x.Sdk != null).Select(x => x.Sdk!.Md5).ToHashSet(StringComparer.Ordinal);
-        var owned = new HashSet<string>(StringComparer.Ordinal);
         var unknown = new HashSet<string>(StringComparer.Ordinal);
         string packages = Paths.Safe(settings.CacheDir, WorkspaceLayout.SdkFolder);
         if (Directory.Exists(packages))
@@ -47,7 +46,6 @@ internal static class CacheMaintenance
                 long size = Paths.Files(directory, token).Sum(file => new FileInfo(file).Length);
                 Paths.DeleteTree(directory, packages, token, report);
                 removed += size;
-                owned.Add(name);
             }
             foreach (string path in Directory.EnumerateFiles(packages))
             {
@@ -55,7 +53,7 @@ internal static class CacheMaintenance
                 string name = Path.GetFileName(path), hash = Path.GetFileNameWithoutExtension(name);
                 if (!name.EndsWith(".zip", StringComparison.Ordinal) || !Hashes.IsDigest(hash) || activeSdk.Contains(hash) || unknown.Contains(hash)) continue;
                 string archive = Paths.Safe(packages, name);
-                if (owned.Contains(hash) || new FileInfo(archive).Length <= ChannelSdk.MaxArchiveBytes && Hashes.Digest(archive, token) == hash) Delete(archive);
+                if (new FileInfo(archive).Length <= ChannelSdk.MaxArchiveBytes && Hashes.Digest(archive, token) == hash) Delete(archive);
             }
         }
         // Missing reference lists mean the installed metadata cannot yet prove

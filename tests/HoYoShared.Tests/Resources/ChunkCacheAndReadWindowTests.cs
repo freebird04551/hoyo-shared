@@ -149,6 +149,23 @@ internal static class ChunkCacheAndReadWindowTests
             await engine.Reconstruct(rebuilt, target, fallback, []);
             tests.Check("A corrupt member of a batched read falls back independently without discarding valid members", source.Requests == 0 && Hashes.Digest(target) == rebuilt.Md5);
         }
+        byte[] large = new byte[ChunkResolver.StreamThreshold];
+        new Random(35).NextBytes(large);
+        string intact = Path.Combine(root, "large-valid");
+        File.WriteAllBytes(intact, large);
+        var largeFile = TestFixtures.FileEntry("large.blk", large);
+        foreach (bool truncated in new[] { true, false })
+        {
+            File.WriteAllBytes(damaged, new byte[truncated ? 1 : large.Length]);
+            using var official = new MultiGameOfficial(resume.Game, [], new() { [largeFile.Md5] = large });
+            using var engine = new Engine(resume, _ => { }, source: official);
+            string target = Path.Combine(root, "large-" + truncated);
+            List<LocalChunk> locations = [new(damaged, 0)];
+            if (truncated) locations.Add(new(intact, 0));
+            await engine.Reconstruct(largeFile, target, new() { [(largeFile.Md5, large.Length)] = locations }, []);
+            tests.Check(truncated ? "A truncated stream falls back to the next local range" : "A bad streamed digest falls back to the official source",
+                Hashes.Digest(target) == largeFile.Md5 && official.Requests.Count == (truncated ? 0 : 1) && engine.Resources.Scheduler.ReservedBytes == 0);
+        }
         return tests.Passed;
     }
     static bool CanOpenExclusively(string path) { using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return true; }
