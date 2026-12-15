@@ -4,7 +4,7 @@ using HoYoShared.Core;
 internal static class SharedPatchTests
 {
     const int BlockSize = 8192;
-    internal sealed class Source(bool updated, bool corrupt = false, bool divergent = false, bool resized = false, bool moved = false, bool wrongDigest = false, bool second = false) : Official(GameCatalog.Get("genshin"))
+    internal sealed class Source(bool updated, bool corrupt = false, bool divergent = false, bool resized = false, bool moved = false, bool wrongDigest = false, bool second = false, bool converge = false) : Official(GameCatalog.Get("genshin"))
     {
         static readonly byte[] sdk = TestFixtures.SdkArchive(
             "YuanShen_Data/Plugins/PCGameSDK.dll", Encoding.UTF8.GetBytes("independent login fixture"));
@@ -47,7 +47,7 @@ internal static class SharedPatchTests
             if (second)
             {
                 byte[] bytes = resource.ToArray();
-                bytes[0] ^= 71;
+                if (!converge) bytes[0] ^= 71;
                 var first = chunks[0];
                 string digest = Hashes.Digest(bytes.AsSpan(0, first.Size).ToArray());
                 manifest.Entries.Insert(1, manifest.Entries[0] with
@@ -75,7 +75,7 @@ internal static class SharedPatchTests
                             byte[] resource = Bytes(updated && !(divergent && client == "global"));
                             if (updated && resized)
                                 resource = [.. resource, 123];
-                            if (entry.Name.EndsWith("/second.blk", StringComparison.Ordinal))
+                            if (!converge && entry.Name.EndsWith("/second.blk", StringComparison.Ordinal))
                                 resource[0] ^= 71;
                             return Task.FromResult(id.StartsWith("exe-", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable")
                                 : corrupt ? new byte[chunk.Size] : resource.AsSpan((int)chunk.Offset, chunk.Size).ToArray());
@@ -218,7 +218,7 @@ internal static class SharedPatchTests
                 () => engine.Update().GetAwaiter().GetResult());
             tests.Check("Cancelling a live patch drains writes and restores old shared bytes", stopped && Old(cancelled, cancelledIdentity));
         }
-        foreach (string phase in new[] { "patch-backed-up", "patch-written", "patch-flushed", "patch-verified", "backed-up", "switched", "committed", "patch-retired", "patch-journal-cleared" })
+        foreach (string phase in new[] { "patch-pending", "patch-recorded", "patch-backed-up", "patch-written", "patch-flushed", "patch-verified", "backed-up", "switched", "committed", "patch-retired", "patch-journal-cleared" })
         {
             var fixture = Prepare(Path.Combine(temporaryRoot, "SharedPatchCrash", phase));
             string original = Native.Stat(Resource(fixture, "cn")).Id;
@@ -235,6 +235,26 @@ internal static class SharedPatchTests
                 && !File.Exists(fixture.Layout.TransactionFile)
                 && !Directory.GetFiles(Path.Combine(fixture.DataDir, "patches"), "*.undo").Any());
         }
+        var lost = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "MissingRecords"));
+        string lostIdentity = Native.Stat(Resource(lost, "cn")).Id;
+        Interrupt(lost, "patch-written");
+        string log = lost.Layout.PatchRecords;
+        byte[] logBytes = File.ReadAllBytes(log);
+        string backup = Directory.GetFiles(lost.Layout.Patches, "*.undo").Single();
+        string beforeRecovery = Hashes.Digest(Resource(lost, "cn")), undoHash = Hashes.Digest(backup);
+        foreach (string damage in new[] { "missing header", "missing records", "empty records", "truncated records" })
+        {
+            string header = lost.Layout.PatchJournal;
+            if (damage == "missing header") File.Move(header, header + ".saved");
+            else if (damage == "missing records") File.Delete(log);
+            else File.WriteAllBytes(log, damage == "empty records" ? [] : logBytes[..^1]);
+            tests.Check("Recovery preserves all undo data for " + damage, TestRun.FailsWith<IOException>(() => Recover(lost))
+                && Hashes.Digest(backup) == undoHash && Hashes.Digest(Resource(lost, "cn")) == beforeRecovery);
+            if (damage == "missing header") File.Move(header + ".saved", header);
+            else File.WriteAllBytes(log, logBytes);
+        }
+        Recover(lost);
+        tests.Check("Restoring the missing records permits normal rollback", Old(lost, lostIdentity));
         foreach (string damage in new[] { "undo", "journal", "identity", "unknown-link" })
         {
             var fixture = Prepare(Path.Combine(temporaryRoot, "SharedPatchDamaged", damage));
@@ -334,6 +354,32 @@ internal static class SharedPatchTests
             var plans = PatchPlanner.Create(cold, new(cold, cold.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id))), hashes,
                 new Transaction(Guid.NewGuid().ToString("N"), "building", []), default);
             tests.Check("Cold-cache patch planning performs metadata checks without reading file contents", plans.Count == 1 && plans[0].SourceKey == null);
+            foreach (bool oldName in new[] { false, true })
+            {
+                var catalog = cold.Clients.ToDictionary(c => c.Id, c => source.Manifest(c.Id));
+                foreach (var manifest in catalog.Values)
+                {
+                    var file = manifest.Entries[0];
+                    manifest.Entries.Add(file with { Name = file.Name.Replace("shared.blk", "alias.blk"),
+                        Md5 = oldName ? plans[0].Previous.Md5 : file.Md5 });
+                }
+                tests.Check("Patch planning avoids additional references to the " + (oldName ? "old" : "new") + " pool name",
+                    PatchPlanner.Create(cold, new(cold, catalog), hashes, new Transaction(Guid.NewGuid().ToString("N"), "building", []), default).Count == 0);
+            }
+        }
+        var merged = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "Converging"), second: true);
+        using (var source = new Source(true, second: true, converge: true))
+        using (var engine = new Engine(merged, _ => { }, source: source)
+        {
+            Context = { IdleCheck = () => { }, TransactionBoundary = phase => TestRun.Assert(phase != "patch-written") }
+        })
+        {
+            engine.Update().GetAwaiter().GetResult();
+            string pooled = Pool(merged, true);
+            tests.Check("Two resources converging on one digest rebuild and share without a conflicting in-place update",
+                !File.Exists(merged.Layout.TransactionFile) && Hashes.Digest(pooled) == Hashes.Digest(Source.Bytes(true))
+                && Native.Stat(pooled).Links == 5 && merged.Clients.All(c => source.Manifest(c.Id).Entries.Take(2)
+                    .All(e => Native.Stat(Paths.Safe(c.Directory, e.Name)).Id == Native.Stat(pooled).Id)));
         }
         var torn = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "TornRecord"), second: true);
         var limited = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "LimitedBudget"));

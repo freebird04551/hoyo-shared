@@ -111,7 +111,9 @@ internal static class StagingAndPublicationTests
         string configPath = Path.Combine(configSettings.ClientDirectory("cn"), "config.ini");
         byte[] oldConfig = Encoding.UTF8.GetBytes("[General]\ngame_version=1.0.0\nchannel=1\n");
         Write(configPath, oldConfig);
-        var configManifest = new Manifest { Version = "2.0.0", Entries = [data.AddFile("config.ini", oldConfig), data.AddFile(game.Client("cn").Executable, program)] };
+        Directory.CreateDirectory(Path.Combine(configSettings.ClientDirectory("cn"), game.Client("cn").DataDirectory));
+        var configManifest = new Manifest { Version = "2.0.0", Entries = [data.AddFile("config.ini", oldConfig),
+            data.AddFile(game.Client("cn").Executable, program), data.AddFile(game.Client("cn").DataDirectory + "/test.bin", asset)] };
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(configSettings, _ => { }, cancellation.Token, new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })

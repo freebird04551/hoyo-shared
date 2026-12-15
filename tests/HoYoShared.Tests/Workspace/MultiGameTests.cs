@@ -24,6 +24,8 @@ internal static class MultiGameTests
         tests.Check("Multi-category selection includes BH3 assets and ZZZ chapter audio", () => SophonCategories.Select(categories.RootElement, ["zh-cn"], true).SetEquals(["game", "asb", "10100", "zh-cn-10100"]));
         tests.Check("Games without separate audio select every full resource category", () => SophonCategories.Select(categories.RootElement, ["zh-cn"], false).SetEquals(["game", "asb", "10100"]));
         tests.Check("Missing audio cannot silently produce an incomplete client", () => Reject(() => SophonCategories.Select(categories.RootElement, ["ko-kr"], true)));
+        using var audioOnly = JsonDocument.Parse("""{"categories":[{"matching_field":"zh-cn","type":"CATEGORY_TYPE_AUDIO","scenarios":["CATEGORY_SCENARIO_FULL"]}]}""");
+        tests.Check("Audio alone cannot replace the game resource category", Reject(() => SophonCategories.Select(audioOnly.RootElement, ["zh-cn"], true)));
         using var unsafeCategory = JsonDocument.Parse("""{"categories":[{"matching_field":"../outside","type":"CATEGORY_TYPE_RESOURCE","scenarios":["CATEGORY_SCENARIO_FULL"]}]}""");
         tests.Check("Category names cannot escape the metadata cache", () => Reject(() => SophonCategories.Select(unsafeCategory.RootElement, [], false)));
         tests.Check("BH3 regional channels have distinct package identities", () => GameCatalog.Get("honkai3").Clients.Select(x => x.GameId).Distinct().Count() == 6);

@@ -17,31 +17,35 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             text.Add("[General]");
             begin = text.Count - 1;
         }
-        int end = text.FindIndex(begin + 1, x => x.TrimStart().StartsWith('['));
-        if (end < 0)
-            end = text.Count;
         var client = c.Game.Client(item.Region);
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", latest.Version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
         if (latest.Sdk?.Version is { } sdkVersion)
             values["sdk_version"] = sdkVersion;
         values["game_biz"] = client.RecordBiz;
-        for (int i = end - 1; i > begin; i--)
+        bool general = true;
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = begin + 1; i < text.Count; i++)
         {
-            int eq = text[i].IndexOf('=');
-            if (eq < 0)
-                continue;
-            string key = text[i][..eq].Trim();
-            if (key == "wpf_version" && !text[i][(eq + 1)..].Trim().StartsWith(latest.Version + "."))
+            string line = text[i].Trim().TrimStart('\uFEFF');
+            if (line.StartsWith('['))
             {
-                text.RemoveAt(i);
-                end--;
+                general = line.Equals("[General]", StringComparison.OrdinalIgnoreCase);
                 continue;
             }
-            if (values.Remove(key, out var value) &&
-                (item.Region == "bili" || !key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase)))
-                text[i] = key + "=" + value;
+            int eq = line.IndexOf('=');
+            if (!general || eq < 0) continue;
+            string key = line[..eq].Trim();
+            if (values.TryGetValue(key, out string? value))
+            {
+                if (!written.Add(key)) text.RemoveAt(i--);
+                else if (item.Region == "bili" || !key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase))
+                    text[i] = key + "=" + value;
+            }
+            else if (key.Equals("wpf_version", StringComparison.OrdinalIgnoreCase) &&
+                !line[(eq + 1)..].Trim().StartsWith(latest.Version + ".", StringComparison.Ordinal))
+                text.RemoveAt(i--);
         }
-        text.InsertRange(end, values.Select(x => x.Key + "=" + x.Value));
+        text.InsertRange(begin + 1, values.Where(x => !written.Contains(x.Key)).Select(x => x.Key + "=" + x.Value));
         File.WriteAllLines(Path.Combine(item.Stage, "config.ini"), text, new System.Text.UTF8Encoding(false));
     }
     IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null)
@@ -51,8 +55,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
-            if (tracked.Contains(name) || name.StartsWith("chunk/", StringComparison.OrdinalIgnoreCase) || name.StartsWith("staging/", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".hoyo-part"))
-                continue;
+            if (tracked.Contains(name)) continue;
             yield return (file, name);
         }
     }

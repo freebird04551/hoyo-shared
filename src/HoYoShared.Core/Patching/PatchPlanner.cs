@@ -3,7 +3,7 @@ namespace HoYoShared.Core;
 internal sealed record PatchReference(string Client, string Name);
 internal sealed record PatchRange(long Offset, long Size);
 internal sealed record PatchPlan(Entry Previous, Entry Latest, PatchReference[] References, string Identity,
-    string Fingerprint, long ChangeTime, string? SourceKey, uint Links, Chunk[] Changes, PatchRange[] Ranges)
+    string Fingerprint, string? SourceKey, uint Links, Chunk[] Changes, PatchRange[] Ranges)
 {
     public long UndoBytes => Ranges.Sum(range => range.Size);
 }
@@ -18,8 +18,9 @@ internal static class PatchPlanner
             catalog.Installed(client.Id)?.Files.ToDictionary(entry => settings.Game.Normalize(entry.Name), StringComparer.OrdinalIgnoreCase));
         var plans = new List<PatchPlan>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var groups = catalog.Shareable().GroupBy(item => settings.Game.Normalize(item.Entry.Name), StringComparer.OrdinalIgnoreCase);
-        foreach (var group in groups)
+        var targets = catalog.Shareable().ToLookup(item => settings.Game.Normalize(item.Entry.Name), StringComparer.OrdinalIgnoreCase);
+        var references = targets.SelectMany(group => group).CountBy(item => item.Entry.Md5).ToDictionary();
+        foreach (var group in targets)
         {
             token.ThrowIfCancellationRequested();
             var files = group.OrderBy(item => item.Client == "cn" ? 0 : 1).ToArray();
@@ -27,7 +28,8 @@ internal static class PatchPlanner
                 continue;
             var latest = files[0].Entry;
             var old = previous[files[0].Client]?.GetValueOrDefault(group.Key);
-            if (old == null || latest.Md5 == old.Md5 || latest.Size != old.Size || latest.Size <= 0
+            // In-place writes must exclusively own both pool names for the whole transaction.
+            if (old == null || references.ContainsKey(old.Md5) || references[latest.Md5] != files.Length || latest.Size != old.Size || latest.Size <= 0
                 || files.Any(item => item.Entry.Md5 != latest.Md5 || item.Entry.Size != latest.Size
                     || previous[item.Client]?.GetValueOrDefault(group.Key) is not { } prior || prior.Md5 != old.Md5 || prior.Size != old.Size))
                 continue;
@@ -64,7 +66,7 @@ internal static class PatchPlanner
             bool? known = verified?.KnownMatch();
             if (verified == null || known == false || verified.Identity != info.Id || Native.Stat(path).Fingerprint != info.Fingerprint)
                 continue;
-            plans.Add(new(old, latest, files.Select(item => new PatchReference(item.Client, item.Entry.Name)).ToArray(), info.Id, info.Fingerprint, Native.ChangeTime(path),
+            plans.Add(new(old, latest, files.Select(item => new PatchReference(item.Client, item.Entry.Name)).ToArray(), info.Id, info.Fingerprint,
                 known == true && verified.Key?.StartsWith("usn:", StringComparison.Ordinal) == true ? verified.Key : null, info.Links, changes, ranges.ToArray()));
         }
         return plans;

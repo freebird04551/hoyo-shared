@@ -23,7 +23,7 @@ public static class Discovery
         string channel = config.GetValueOrDefault("channel", "");
         string cps = config.GetValueOrDefault("cps", "");
         string biz = config.GetValueOrDefault("game_biz", "");
-        if (channel.Length > 0 && channel != client.Channel)
+        if (channel.Length > 0 && channel != client.Channel || biz.Length > 0 && biz != client.RecordBiz)
             return false;
         if (client.Channel == "14")
             return channel == "14";
@@ -33,7 +33,7 @@ public static class Discovery
             return false;
         if (!client.Overseas && cps.Equals("hoyoverse", StringComparison.OrdinalIgnoreCase))
             return false;
-        return biz.Length == 0 || biz == client.RecordBiz;
+        return true;
     }
 
     public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default)

@@ -88,6 +88,7 @@ internal static class ManifestSaveTests
         var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");
         TestFixtures.InitializeClients(settings, "0.0.0");
         using var source = new Source(settings.Game, manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" }] });
+        source.Manifest.Entries.Add(TestFixtures.InstallProgram(settings));
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         engine.Update().GetAwaiter().GetResult();
         string legacy = Path.Combine(settings.DataDir, "hashes.json");
@@ -98,7 +99,7 @@ internal static class ManifestSaveTests
         fingerprint = Native.Stat(installed).Fingerprint;
         engine.Update().GetAwaiter().GetResult();
         tests.Check("A complete no-op update leaves the installed manifest untouched", Native.Stat(installed).Fingerprint == fingerprint && source.Downloads == 1);
-        source.Manifest = source.Manifest with { Entries = [source.Manifest.Entries[0] with { Download = new() { UrlPrefix = "https://changed.mihoyo.com" } }] };
+        source.Manifest.Entries[0] = source.Manifest.Entries[0] with { Download = new() { UrlPrefix = "https://changed.mihoyo.com" } };
         engine.Update().GetAwaiter().GetResult();
         tests.Check("A no-download update still saves changed metadata at the same game version", Native.Stat(installed).Fingerprint != fingerprint
             && Json.Read<Manifest>(installed)!.Entries[0].Download.UrlPrefix == "https://changed.mihoyo.com" && source.Downloads == 1);

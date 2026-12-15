@@ -4,6 +4,21 @@ internal static class Preflight
 {
     internal const long Reserve = 2L * 1024 * 1024 * 1024;
 
+    internal static string? ClientIdentity(ClientInstall client)
+    {
+        string path = client.Directory;
+        if (!Directory.Exists(path))
+        {
+            if (File.Exists(path)) throw new IOException("游戏目录已被文件占用：" + path);
+            return null;
+        }
+        string id = Native.Stat(path).Id;
+        if (!Directory.EnumerateFileSystemEntries(path).Any()) return id + ":empty";
+        if (!Discovery.IsChannel(path, client.Info, partial: true))
+            throw new IOException("现有游戏目录与所选游戏或渠道不匹配，请重新识别：" + path);
+        return id;
+    }
+
     public static void Check(Workspace settings, CancellationToken token, Action<string> report)
     {
         token.ThrowIfCancellationRequested();

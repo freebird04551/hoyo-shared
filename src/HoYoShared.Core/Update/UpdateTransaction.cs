@@ -5,6 +5,7 @@ namespace HoYoShared.Core;
 internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePreparation resources) : IDisposable
 {
     readonly SharedPatches patches = new(context.Workspace);
+    readonly Dictionary<string, string?> originalClients = [];
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
@@ -22,6 +23,8 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             context.BeforeWrite(true);
             Recover();
             recovered = true;
+            foreach (var client in c.ClientsInOrder)
+                originalClients[client.Info.Id] = Preflight.ClientIdentity(client);
             Preflight.Check(c, ct, message => progress.Report(message));
             return await execute();
         }
@@ -168,6 +171,14 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     public Transaction Commit(Transaction transaction)
     {
         context.BeforeWrite(true);
+        Validate(transaction);
+        foreach (var client in c.ClientsInOrder)
+            if (Preflight.ClientIdentity(client) != originalClients[client.Info.Id])
+                throw new IOException("更新期间游戏目录已变化，已停止切换：" + client.Directory);
+        foreach (var item in transaction.Items)
+            if (!IsNew(item.Stage, transaction, item.Region) ||
+                !Discovery.IsChannel(item.Stage, c.Game.Client(item.Region)))
+                throw new IOException("暂存客户端不完整或归属不符，已停止切换。");
         var switching = transaction with { Phase = "switching" };
         Json.Write(layout.TransactionFile, switching, durable: true);
         Directory.CreateDirectory(c.BackupDir);

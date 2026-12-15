@@ -25,6 +25,8 @@ HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" clear-cache
 
 每次接受一个操作，成功时退出码为 0，直接输出结果对象。`--output` 可将 JSON 写入指定文件。错误返回非零退出码和 `error` 字段。进度信息通过标准错误流输出。
 
+请把输出放在已有的本地目录中，避开游戏目录、工作区和游戏库目录。输出路径不能经过目录链接，也不能指向硬链接。程序在执行前和写入前都检查路径，使用同目录临时文件原子替换普通结果文件。无法确认工作区或输出路径安全时，错误仅写入标准错误流。
+
 | 操作 | 结果字段 |
 | --- | --- |
 | `update` | `version`、`shared_files`、`shared_bytes`、`saved_bytes` |

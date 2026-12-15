@@ -143,7 +143,7 @@ public class Official : IDisposable
         using var buildDoc = await Api($"https://{dl}/downloader/sophon_chunk/api/getBuild?{query}", ct);
         var build = buildDoc.RootElement.GetProperty("data");
         string version = build.GetProperty("tag").GetString()!;
-        if (version != branch.GetProperty("tag").GetString())
+        if (string.IsNullOrWhiteSpace(version) || version != branch.GetProperty("tag").GetString())
             throw new IOException("官方版本正在切换，请稍后重试。");
         List<Entry> entries = [];
         var wanted = SophonCategories.Select(branch, languages, game.HasAudioPackages);
@@ -159,28 +159,40 @@ public class Official : IDisposable
             if (!Hashes.IsDigest(checksum))
                 throw new InvalidDataException("清单校验字段无效。");
             string file = Paths.Safe(cache, $"manifest-{region}-{category}-{checksum}.json");
-            var parsed = Json.ReadCache<List<Entry>>(file);
-            if (parsed is null)
+            int size = int.Parse(m.GetProperty("uncompressed_size").ToString());
+            if (size <= 0 || size > 128 * 1024 * 1024)
+                throw new InvalidDataException("官方清单大小无效。");
+            // Keep the original protobuf bytes so a cache hit can prove the official checksum.
+            byte[]? raw = null;
+            if (File.Exists(file) && new FileInfo(file).Length == 2L + (size + 2L) / 3 * 4)
+            {
+                try
+                {
+                    using var input = File.OpenRead(file);
+                    raw = JsonSerializer.Deserialize<byte[]>(input, Json.Options);
+                }
+                catch (JsonException) { /* Re-fetch a damaged cache. */ }
+            }
+            bool refresh = raw == null || raw.Length != size || Hashes.Digest(raw) != checksum;
+            if (refresh)
             {
                 var down = item.GetProperty("manifest_download").Deserialize<Download>(Json.Options)!;
                 string id = m.GetProperty("id").GetString()!;
                 if (id.Contains('/') || id.Contains('\\'))
                     throw new InvalidDataException();
                 byte[] compressed = await Get(down.UrlPrefix.TrimEnd('/') + "/" + id + down.UrlSuffix, 128 * 1024 * 1024, ct);
-                int size = int.Parse(m.GetProperty("uncompressed_size").ToString());
-                byte[] raw = Decode(compressed, down, size);
+                raw = Decode(compressed, down, size);
                 if (Hashes.Digest(raw) != checksum)
                     throw new InvalidDataException("官方清单校验失败。");
-                parsed = ManifestParser.Parse(raw);
-                Json.Write(file, parsed);
             }
+            var parsed = ManifestParser.Parse(raw!);
+            if (refresh) Json.Write(file, raw);
             var chunkDownload = item.GetProperty("chunk_download").Deserialize<Download>(Json.Options)!;
             if (chunkDownload.Encryption != 0 || chunkDownload.Compression is not 0 and not 1)
                 throw new InvalidDataException("官方资源格式变化。");
             return (Path.GetFileName(file), parsed.ConvertAll(entry =>
             {
                 ct.ThrowIfCancellationRequested();
-                ManifestParser.Validate(entry);
                 return entry with { Category = category, Download = chunkDownload };
             }));
         }
@@ -190,7 +202,8 @@ public class Official : IDisposable
                 cachedManifests.Add(cacheName);
                 entries.AddRange(files);
             }
-        if (!wanted.SetEquals(manifests.Select(item => item.GetProperty("matching_field").GetString()!)) || entries.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
+        if (!wanted.SetEquals(manifests.Select(item => item.GetProperty("matching_field").GetString()!)) ||
+            entries.Select(x => x.Name.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new InvalidDataException("官方清单分类缺失或路径重复。");
         ChannelSdk? sdk = null;
         if (client.NeedsChannelSdk)

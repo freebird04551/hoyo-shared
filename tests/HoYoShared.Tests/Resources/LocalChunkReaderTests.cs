@@ -69,6 +69,7 @@ internal static class LocalChunkReaderTests
         Json.Write(layout.Manifest("cn"), new Manifest { Version = "0.0.0", Entries = [old] });
         var latest = new Manifest { Version = "1.0.0", Entries = [Entry("new-a.blk", 1, 0), Entry("new-b.blk", 0, 0)] };
         using var source = new LocalOnly(game, latest);
+        latest.Entries.Add(TestFixtures.InstallProgram(settings));
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         await engine.Update();
         tests.Check("Local source handles are released before switching and deleting the previous client", source.Requests == 0 && !File.Exists(original) && !File.Exists(layout.TransactionFile)

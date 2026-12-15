@@ -45,6 +45,7 @@ public sealed class Engine : IDisposable
         OperationMetrics.Active.Value?.Next("verify");
         var readiness = await CheckReadiness(catalog, hashes, verification);
         var transaction = Transactions.Read();
+        IReadOnlyList<PatchPlan> applied = [];
         if (!readiness.Values.All(value => value) || transaction != null)
         {
             OperationMetrics.Active.Value?.Next("plan");
@@ -53,7 +54,7 @@ public sealed class Engine : IDisposable
             var sources = new PreparationSources(c, transaction, catalog, hashes, pool.ObjectPath, sdkCache.FilePath);
             progress.Report("规划共享资源局部更新…", true);
             var patches = PatchPlanner.Create(c, catalog, hashes, transaction, ct);
-            await Prepare(transaction, sources, patches, hashes);
+            applied = await Prepare(transaction, sources, patches, hashes);
             OperationMetrics.Active.Value?.Next("commit");
             transaction = Transactions.Commit(transaction);
         }
@@ -64,6 +65,10 @@ public sealed class Engine : IDisposable
         OperationMetrics.Active.Value?.Next("save");
         maintenance.SaveInstalled(metadata, hashes);
         if (transaction != null) Transactions.Complete(transaction);
+        // Retiring pool and backup names can change the NTFS cache key after the last handle closes.
+        foreach (var patch in applied)
+            if (!hashes.Matches(pool.ObjectPath(patch.Latest), patch.Latest))
+                throw new IOException("共享文件在提交后发生变化，请重新检查。");
         OperationMetrics.Active.Value?.Next("cleanup");
         maintenance.Complete(metadata, hashes, result);
         return result;
@@ -95,7 +100,7 @@ public sealed class Engine : IDisposable
             readiness.Add(client.Info.Id, await Valid(client));
         return readiness;
     }
-    async Task Prepare(Transaction transaction, PreparationSources sources,
+    async Task<IReadOnlyList<PatchPlan>> Prepare(Transaction transaction, PreparationSources sources,
         IReadOnlyList<PatchPlan> patches, Hashes hashes)
     {
         progress.Report("检查更新所需空间…", true);
@@ -155,6 +160,7 @@ public sealed class Engine : IDisposable
         }
         foreach (var item in transaction.Items)
             UpdateIndex(catalog, item.Region, item.Root);
+        return applied;
     }
 
     void UpdateIndex(ManifestCatalog catalog, string region, string directory)
@@ -175,7 +181,13 @@ public sealed class Engine : IDisposable
             Context.Log("获取正式资源清单：" + client.Name);
             var manifest = await Context.Official.Metadata(client.Id, c.Config.Languages.ToArray(), cache, ct);
             if (c.Clients.FirstOrDefault(x => x.Id == client.Id) is { } installed)
+            {
                 manifest = ResourceSelection.Apply(c.Game, client, installed.Directory, manifest);
+                if (string.IsNullOrWhiteSpace(manifest.Version) ||
+                    !manifest.Files.Any(e => e.Size > 0 && e.Name.Equals(client.Executable, StringComparison.OrdinalIgnoreCase)) ||
+                    !manifest.Files.Any(e => e.Size > 0 && e.Name.Replace('\\', '/').StartsWith(client.DataDirectory + "/", StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException(client.Name + "清单缺少程序或游戏资源，已停止更新。");
+            }
             if (client.NeedsChannelSdk && manifest.Sdk == null)
                 throw new IOException("未获取到 B服登录组件信息，请稍后重试。");
             result[client.Id] = manifest;

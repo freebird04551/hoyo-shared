@@ -110,7 +110,9 @@ internal static class ReconstructionTests
                     parts.Add(new() { Id = id, Md5 = Hashes.Digest(bytes), Offset = content.Length, Size = bytes.Length, CompressedSize = bytes.Length });
                     content.Write(bytes);
                 }
-                entries.Add(new() { Name = game.Client("cn").DataDirectory + "/StreamingAssets/" + file + ".blk", Size = content.Length,
+                string name = files > 1 && file == files - 1 ? game.Client("cn").Executable
+                    : game.Client("cn").DataDirectory + "/StreamingAssets/" + file + ".blk";
+                entries.Add(new() { Name = name, Size = content.Length,
                     Md5 = Hashes.Digest(content.ToArray()), Chunks = parts, Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } });
             }
             Manifest = new() { Version = "1.0.0", Entries = entries };

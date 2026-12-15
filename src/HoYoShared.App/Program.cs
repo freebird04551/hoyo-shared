@@ -30,7 +30,7 @@ public static class Program
                 MessageBox.Show(UserMessages.Error(error), "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
                 return 1;
             }
-            return CommandLine.Error(error, options?.Output);
+            return CommandLine.Error(error);
         }
     }
 }

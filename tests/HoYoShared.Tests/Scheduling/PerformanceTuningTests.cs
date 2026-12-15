@@ -287,7 +287,8 @@ internal static class PerformanceTuningTests
         public Manifest For(string region) => new()
         {
             Version = "1.0.0",
-            Entries = Bytes.Select((value, i) => new Entry { Name = game.Client(region).DataDirectory + "/StreamingAssets/AssetBundles/" + i + ".blk", Size = value.Value.Length, Md5 = value.Key, Chunks = [new() { Id = "b" + i, Size = value.Value.Length, CompressedSize = value.Value.Length, Md5 = value.Key }] }).ToList()
+            Entries = Bytes.Select((value, i) => new Entry { Name = game.Client(region).DataDirectory + "/StreamingAssets/AssetBundles/" + i + ".blk", Size = value.Value.Length, Md5 = value.Key, Chunks = [new() { Id = "b" + i, Size = value.Value.Length, CompressedSize = value.Value.Length, Md5 = value.Key }] })
+                .Append(TestFixtures.FileEntry(game.Client(region).Executable, Bytes.Values.First())).ToList()
         };
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(For(region));
         public override Task<byte[]> Get(string url, int limit, CancellationToken token) => throw new Exception("Unexpected download");

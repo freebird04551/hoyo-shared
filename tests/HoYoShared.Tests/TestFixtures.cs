@@ -45,9 +45,18 @@ internal static class TestFixtures
     {
         foreach (var client in workspace.Clients)
         {
-            Directory.CreateDirectory(client.Directory);
-            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version={version}\n");
+            var info = workspace.Game.Client(client.Id);
+            Directory.CreateDirectory(Path.Combine(client.Directory, info.DataDirectory));
+            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version={version}\nchannel={info.Channel}\n");
         }
+    }
+
+    public static Entry InstallProgram(Workspace workspace)
+    {
+        var client = workspace.ClientsInOrder.Single();
+        byte[] program = "existing test executable"u8.ToArray();
+        File.WriteAllBytes(Path.Combine(client.Directory, client.Info.Executable), program);
+        return FileEntry(client.Info.Executable, program);
     }
 
     public static byte[] SdkArchive(string path, byte[] content, bool manifestMatches = true)

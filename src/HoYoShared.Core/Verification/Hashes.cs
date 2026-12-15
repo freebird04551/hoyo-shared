@@ -188,7 +188,8 @@ public sealed class Hashes : IDisposable
         {
             owner.token.ThrowIfCancellationRequested();
             cancellation.ThrowIfCancellationRequested();
-            if (Native.Stamp(file.SafeFileHandle).Fingerprint != info.Fingerprint || Native.TryStamp(source)?.Fingerprint != info.Fingerprint)
+            // This handle excludes writers. Creating and removing our own links changes ChangeTime.
+            if (Native.Stamp(file.SafeFileHandle).ContentStamp != info.ContentStamp || Native.TryStamp(source)?.ContentStamp != info.ContentStamp)
                 throw new IOException("校验期间文件发生变化：" + entry.Name);
         }
         public bool Check(bool force = false)
@@ -248,7 +249,7 @@ public sealed class Hashes : IDisposable
             {
                 owner.token.ThrowIfCancellationRequested();
                 cancellation.ThrowIfCancellationRequested();
-                if (Native.TryStamp(path, confirmPath: true)?.Fingerprint != info.Fingerprint)
+                if (Native.TryStamp(path, confirmPath: true)?.ContentStamp != info.ContentStamp)
                     return false;
             }
             Current();

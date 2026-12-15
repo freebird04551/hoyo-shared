@@ -85,7 +85,11 @@ internal static class HashIndexTests
         string checks = Path.Combine(root, "Checks");
         using (var hashes = new Hashes(checks)) tests.Check("File verification works with the current journal capability", hashes.Matches(file, entry));
         DateTime timestamp = File.GetLastWriteTimeUtc(file);
+        string previousKey = Native.Stat(file).Fingerprint;
+        Thread.Sleep(20);
         File.WriteAllBytes(file, [3, 2, 1]); File.SetLastWriteTimeUtc(file, timestamp);
+        tests.Check("Metadata-only cache invalidates an equal-length edit with restored write time", Native.Stat(file).Fingerprint != previousKey);
+        using (var hashes = new Hashes(checks)) tests.Check("Ordinary verification rejects timestamp-restored corruption", !hashes.Matches(file, entry));
         using (var hashes = new Hashes(checks)) tests.Check("USN identity changes or explicit full verification reject timestamp-restored corruption", !hashes.Matches(file, entry, probe.Key == null));
         return tests.Passed;
     }

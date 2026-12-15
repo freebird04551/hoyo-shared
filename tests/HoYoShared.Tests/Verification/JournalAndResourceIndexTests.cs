@@ -109,8 +109,8 @@ internal static class JournalAndResourceIndexTests
             index.Add([], manifest, root, [], default);
         }
         string indexPath = Path.Combine(data, "resources.db");
-        string unchanged = Native.Stat(indexPath).Fingerprint;
         File.SetAttributes(indexPath, FileAttributes.ReadOnly);
+        string unchanged = Native.Stat(indexPath).Fingerprint;
         try
         { using var readOnly = new ResourceIndex(data); var result = new Dictionary<(string, int), List<LocalChunk>>(); readOnly.Add(result, manifest, root, [(parts[0].Md5, 4096)], default); readOnly.Prune([root]); tests.Check("Read-only catalogs allow unchanged lookups without a write transaction", result.Count == 1 && Native.Stat(indexPath).Fingerprint == unchanged); }
         finally { File.SetAttributes(indexPath, FileAttributes.Normal); }

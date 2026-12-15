@@ -13,6 +13,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     readonly WorkspaceLayout layout = settings.Layout;
     string Root => settings.Layout.Patches;
     string Journal => layout.PatchJournal;
+    string Finished => Paths.Safe(Root, "journal.finished");
     string Records => layout.PatchRecords;
     sealed record Record(string Previous, string Latest, long Size, string Identity, PatchReference[] References, PatchRange[] Ranges, string UndoDigest);
     [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
@@ -20,6 +21,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     sealed record Recovery(string Transaction, IReadOnlyList<Record> Records);
     sealed record Envelope(string Payload, string Digest);
     string Undo(string transaction, int index) => Paths.Safe(Root, transaction + "-" + index + ".undo");
+    string Pending(string transaction) => Paths.Safe(Root, transaction + ".pending");
     string ClientPath(PatchReference reference) => Paths.Safe(settings.ClientDirectory(reference.Client), reference.Name);
     void KnownLinks(Record record, Native.FileInfo info, string transaction)
     {
@@ -31,6 +33,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     }
     void ClearUndo(string transaction)
     {
+        string pending = Pending(transaction);
+        Independent(pending);
+        if (File.Exists(pending)) Native.DeleteName(pending);
         foreach (string file in Directory.EnumerateFiles(Root, transaction + "-*.undo"))
         {
             string name = Path.GetFileNameWithoutExtension(file)[(transaction.Length + 1)..];
@@ -80,12 +85,21 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
 
     Recovery? Load(string? transaction)
     {
-        if (!Owned(false) || !File.Exists(Journal))
+        if (!Owned(false)) return null;
+        bool finished = File.Exists(Finished);
+        if (!File.Exists(Journal) && !finished)
+        {
+            if (File.Exists(Records) || Directory.EnumerateFiles(Root, "*.undo").Any() || Directory.EnumerateFiles(Root, "*.pending").Any())
+                throw new IOException("局部更新日志缺失，请保留恢复数据。");
             return null;
-        Independent(Journal);
-        if (new FileInfo(Journal).Length > 32L * 1024 * 1024)
+        }
+        if (finished && File.Exists(Journal))
+            throw new IOException("局部更新日志状态冲突，请保留恢复数据。");
+        string path = finished ? Finished : Journal;
+        Independent(path);
+        if (new FileInfo(path).Length > 32L * 1024 * 1024)
             throw new IOException("局部更新记录过大。");
-        var envelope = Json.Read<Envelope>(Journal) ?? throw new IOException("局部更新记录无法读取。");
+        var envelope = Json.Read<Envelope>(path) ?? throw new IOException("局部更新记录无法读取。");
         if (envelope.Payload == null || envelope.Digest != Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(envelope.Payload))))
             throw new IOException("局部更新记录校验失败。");
         Header? header;
@@ -95,7 +109,12 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (header is not { Tool: "HoYoSharedPatches", Schema: 2 } || header.Game != settings.GameId
             || header.Transaction != transaction || !Guid.TryParseExact(header.Transaction, "N", out _))
             throw new IOException("局部更新记录与当前事务不匹配，请保留恢复文件。");
+        if (finished) return null;
         var records = new PatchJournal(Records, envelope.Digest).Read<Record>();
+        // A torn append can only have a pending backup. Every published undo needs a record.
+        var expected = Enumerable.Range(0, records.Count).Select(i => Undo(header.Transaction, i)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (Directory.EnumerateFiles(Root, "*.undo").Any(file => !expected.Contains(file)))
+            throw new IOException("局部更新记录缺失或被截断，请保留恢复数据。");
         var identities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var record in records)
         {
@@ -147,10 +166,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             return [];
         var applied = new List<PatchPlan>();
         Owned(true);
-        if (File.Exists(Journal))
+        if (File.Exists(Journal) || File.Exists(Finished) || File.Exists(Records) || File.Exists(Pending(transaction)) ||
+            Directory.EnumerateFiles(Root, "*.undo").Any())
             throw new IOException("请先恢复上次局部更新。");
-        ClearUndo(transaction);
-        ClearRecords();
         var header = new Header("HoYoSharedPatches", 2, settings.GameId, transaction);
         var journal = new PatchJournal(Records, Save(header));
         using var tracker = new UsnTracker();
@@ -166,11 +184,11 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             try
             {
                 var info = Native.Stat(file.SafeFileHandle);
-                if (info.Fingerprint != plan.Fingerprint || info.Id != plan.Identity || info.Links != plan.Links
+                if (info.Id != plan.Identity || info.Links != plan.Links
                     || plan.References.Any(reference => Native.TryStat(ClientPath(reference))?.Id != info.Id)
                     || Path.Exists(layout.ObjectPath(plan.Latest.Md5)))
                     throw new IOException("共享文件在准备局部更新后发生变化，请重新检查。");
-                if (Native.ChangeTime(file.SafeFileHandle) != plan.ChangeTime)
+                if (info.Fingerprint != plan.Fingerprint)
                 {
                     file.Dispose();
                     hashes.Matches(path, plan.Previous, true, token);
@@ -182,7 +200,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 string? targetDigest = null;
                 progress.Bytes("校验局部更新来源 " + plan.Latest.Name, 0, plan.Previous.Size, true);
                 bool trusted = plan.SourceKey != null && tracker.Probe(file.SafeFileHandle, path).Key == plan.SourceKey;
-                string undoPath = Undo(transaction, applied.Count);
+                string undoPath = Pending(transaction);
                 Record? record = null;
                 using (var backup = new FileStream(undoPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
                 {
@@ -261,7 +279,10 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     continue;
                 }
                 if (OperationMetrics.Active.Value is { } metrics) metrics.UndoBytes += plan.UndoBytes;
+                boundary("patch-pending");
                 journal.Append(record);
+                boundary("patch-recorded");
+                File.Move(undoPath, Undo(transaction, applied.Count));
                 boundary("patch-backed-up");
                 long written = 0;
                 async Task Write(Chunk chunk, long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
@@ -319,10 +340,11 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         var state = Load(transaction);
         if (state == null)
         {
-            if (transaction != null && Guid.TryParseExact(transaction, "N", out _) && Directory.Exists(Root))
+            if (transaction != null && File.Exists(Finished))
             {
                 ClearRecords();
                 ClearUndo(transaction);
+                Native.DeleteName(Finished);
             }
             return;
         }
@@ -361,6 +383,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 else
                 {
                     string undo = Undo(state.Transaction, index);
+                    if (index == state.Records.Count - 1 && !File.Exists(undo))
+                        undo = Pending(state.Transaction);
                     Independent(undo);
                     var backup = new FileStream(undo, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous);
                     protectedFiles.Add(backup);
@@ -410,13 +434,14 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     boundary?.Invoke("patch-retired");
                 }
             }
-            // Remove the journal first: orphan undo files are harmless and never drive recovery.
-            Native.DeleteName(Journal);
+            // A durable completion marker distinguishes interrupted cleanup from a lost header.
+            File.Move(Journal, Finished);
             boundary?.Invoke("patch-journal-cleared");
         }
         finally { foreach (var file in protectedFiles) file.Dispose(); Dispose(); }
         ClearRecords();
         ClearUndo(state.Transaction);
+        Native.DeleteName(Finished);
     }
     public void Dispose() { foreach (var pin in verifiedFiles.Values) pin.Dispose(); verifiedFiles.Clear(); }
 }

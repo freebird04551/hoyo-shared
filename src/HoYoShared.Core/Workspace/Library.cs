@@ -17,6 +17,18 @@ public static class Library
     static string PreviousIndex => Path.Combine(DirectoryPath, "library.json");
     public static string FilePath => Path.Combine(DirectoryPath, "library-v4.json");
     public static GameLibrary Load() => Load(FilePath);
+    public static bool Manages(string path)
+    {
+        if (Paths.Inside(path, DirectoryPath)) return true;
+        foreach (var entry in Read(FilePath).Workspaces)
+        {
+            if (Paths.Inside(path, entry.Root)) return true;
+            if (WorkspaceLayout.HasSettings(entry.Root) &&
+                Workspace.Load(entry.Root).Clients.Any(client => Paths.Inside(path, client.Directory)))
+                return true;
+        }
+        return false;
+    }
     internal static GameLibrary Load(string file)
     {
         var library = Read(file);

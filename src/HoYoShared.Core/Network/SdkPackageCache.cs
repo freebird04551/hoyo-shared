@@ -47,10 +47,16 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
             byte[] data = await official.Get(sdk.Url, checked((int)sdk.Size + 1), token);
             if (data.LongLength != sdk.Size || Hashes.Digest(data) != sdk.Md5)
                 throw new InvalidDataException("B服登录组件下载不完整，请重试。");
-            string part = archive + ".part";
+            string part = archive + "." + Guid.NewGuid().ToString("N") + ".part";
+            var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous);
             try
-            { await File.WriteAllBytesAsync(part, data, token); File.Move(part, archive, true); }
-            finally { File.Delete(part); }
+            {
+                await using (output)
+                    await output.WriteAsync(data, token);
+                token.ThrowIfCancellationRequested();
+                File.Move(part, archive, true);
+            }
+            catch { File.Delete(part); throw; }
         }
         string stage = Paths.Safe(Root, sdk.Md5 + "." + Guid.NewGuid().ToString("N") + ".part");
         Directory.CreateDirectory(stage);

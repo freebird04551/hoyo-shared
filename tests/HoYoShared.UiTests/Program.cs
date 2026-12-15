@@ -144,6 +144,7 @@ public static class Program
         string? discoveryError = null;
         try
         {
+            CheckOutputFiles(root);
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
@@ -437,6 +438,34 @@ public static class Program
             window?.Close();
             if (Path.GetFileName(root).StartsWith("HoYoSharedUiTests-")) Paths.DeleteTree(root, Path.GetTempPath());
         }
+    }
+    static void CheckOutputFiles(string root)
+    {
+        string client = Path.Combine(root, "OutputClient");
+        var workspace = Workspace.Create(Path.Combine(root, "OutputWorkspace"), "genshin", [new("cn", client)]);
+        Json.Write(workspace.Layout.ConfigFile, workspace.Config);
+        Directory.CreateDirectory(client);
+        string resource = Path.Combine(client, "resource.bin");
+        File.WriteAllText(resource, "untouched");
+        string alias = Path.Combine(root, "linked.json");
+        Native.Link(resource, alias);
+        int Run(string output, string game = "genshin") =>
+            CommandLine.Run(new(workspace.Root, output, ManagerAction.Usage, false, game));
+        foreach (var path in new[] { workspace.Layout.ConfigFile, resource, alias })
+        {
+            string original = File.ReadAllText(path);
+            bool rejected = false;
+            try { Run(path, "starrail"); }
+            catch (IOException) { rejected = true; }
+            Assert("CLI protects " + Path.GetFileName(path) + " even on error", rejected && File.ReadAllText(path) == original);
+        }
+        string output = Path.Combine(root, "result.json");
+        File.WriteAllText(output, "previous");
+        string identity = Native.Stat(output).Id;
+        Assert("CLI publishes ordinary output by replacing the file", Run(output) == 0 &&
+            Native.Stat(output).Id != identity && File.ReadAllText(output).Contains("logical_bytes"));
+        Assert("CLI publishes operation errors to a validated path", Run(output, "starrail") == 1 &&
+            File.ReadAllText(output).Contains("error"));
     }
     static void UserFacingMessages()
     {

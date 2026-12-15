@@ -55,6 +55,7 @@ internal static class ChunkRequestTests
         var settings = TestFixtures.Workspace(root, "genshin", "cn");
         TestFixtures.InitializeClients(settings, "0.0.0");
         using var source = new RepeatedSource(settings.Game);
+        source.Manifest.Entries.Add(TestFixtures.InstallProgram(settings));
         using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } }) await engine.Update();
         tests.Check("Two rebuilt files download their eight concurrent identical chunks only once", source.Requests == 1);
         tests.Check("Request sharing retains whole-file verification without a duplicate chunk-cache write", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5)

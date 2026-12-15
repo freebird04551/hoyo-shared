@@ -121,14 +121,17 @@ public static partial class Native
     [StructLayout(LayoutKind.Sequential)]
     struct BasicInfo { public long Creation, Access, Write, Change; public uint Attributes; }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, uint size);
-    internal static long ChangeTime(SafeFileHandle file)
+    static long ChangeTime(SafeFileHandle file)
     {
         if (!GetFileInformationByHandleEx(file, 0, out BasicInfo info, (uint)Marshal.SizeOf<BasicInfo>()))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return info.Change;
     }
-    internal static long ChangeTime(string path) { using var file = Open(path); return ChangeTime(file); }
-    internal sealed record FileStamp(string Id, string Fingerprint, long Length);
+    internal sealed record FileStamp(string Id, string ContentStamp, long Length, long Change)
+    {
+        // The persistent cache must also notice writes that restored LastWriteTime.
+        public string Fingerprint => $"{ContentStamp}:{Change}";
+    }
     internal static FileStamp Stamp(SafeFileHandle handle) => Stamp(handle, RegularFile(handle));
     internal static FileInfo Stat(SafeFileHandle handle) => Stat(handle, RegularFile(handle));
     static Info RegularFile(SafeFileHandle handle)
@@ -177,7 +180,7 @@ public static partial class Native
             throw new Win32Exception(Marshal.GetLastWin32Error());
         UInt128 index = ((UInt128)identity.High << 64) | identity.Low;
         string id = $"{identity.Volume}:{index}";
-        return new(id, $"{id}:{length}:{time}", length);
+        return new(id, $"{id}:{length}:{time}", length, ChangeTime(h));
     }
     static FileInfo Stat(SafeFileHandle h, Info i)
     {
