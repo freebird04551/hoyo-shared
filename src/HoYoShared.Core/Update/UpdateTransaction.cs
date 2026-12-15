@@ -172,7 +172,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 throw new IOException("无法确认更新后的游戏目录，备份已保留。请提供错误日志。");
             string? id = BackupIdentity(x);
             // A previous process may already have removed some committed backups.
-            if (originalClients.ContainsKey(x.Region) && id != x.OriginalId)
+            if (!backups.ContainsKey(x.Backup) && originalClients.ContainsKey(x.Region) && id != x.OriginalId)
                 throw new IOException("更新备份在提交后丢失，已停止清理。");
             if (!backups.TryAdd(x.Backup, id) && backups[x.Backup] != id)
                 throw new IOException("备份目录在更新期间被替换，已停止清理。");
@@ -186,14 +186,17 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         patches.Finish(t.Id, true, () => context.BeforeWrite(true), context.TransactionBoundary);
         context.BeforeWrite(true);
         progress.Report("清理本次更新备份…", true);
-        ValidateCommitted(t, backups);
-        foreach (var (backup, id) in backups)
+        foreach (var item in t.Items)
         {
+            string backup = item.Backup;
+            string? id = backups[backup];
             if (id == null) continue;
-            Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id);
+            Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id,
+                () => { context.BeforeWrite(true); ValidateCommitted(t, backups); });
+            backups[backup] = null;
             context.TransactionBoundary("backup-removed");
         }
-        ConfirmTransaction(t);
+        ValidateCommitted(t, backups);
         File.Delete(layout.TransactionFile);
         progress.Report("本次更新备份已清理。", true);
     }
@@ -253,10 +256,13 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     }
     public async Task PrepareClient(SwitchItem item, Transaction transaction, Func<Task> prepare)
     {
-        ValidateStage(item, transaction);
-        Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker),
-            new StageMarker(WorkspaceLayout.MarkerTool, transaction.Id, item.Region, c.GameId), durable: true);
-        await prepare();
+        using (Native.HoldDirectory(item.Stage, item.StageId))
+        {
+            ValidateStage(item, transaction);
+            Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker),
+                new StageMarker(WorkspaceLayout.MarkerTool, transaction.Id, item.Region, c.GameId), durable: true);
+            await prepare();
+        }
         context.TransactionBoundary("prepared");
     }
     public Transaction Commit(Transaction transaction)

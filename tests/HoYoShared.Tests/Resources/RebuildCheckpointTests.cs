@@ -34,6 +34,24 @@ internal static class RebuildCheckpointTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "RebuildCheckpoint");
         var entry = Resource();
+        foreach (bool swapData in new[] { true, false })
+        {
+            var fixture = At(Path.Combine(root, swapData ? "ReplacedPartial" : "ReplacedDestination"));
+            string destination = Path.Combine(fixture.Root, "result.bin");
+            string? inserted = null, insertedId = null;
+            using var engine = new Engine(fixture, message =>
+            {
+                if (inserted != null || !message.StartsWith("校验重建文件：")) return;
+                inserted = swapData ? Directory.GetFiles(fixture.Layout.Rebuild, "*.data").Single() : destination;
+                if (swapData) File.Move(inserted, inserted + ".saved");
+                File.WriteAllBytes(inserted, blocks.SelectMany(x => x).ToArray());
+                insertedId = Native.Stat(inserted).Id;
+            }, source: Source(fixture.Game));
+            tests.Check(swapData ? "Reconstruction refuses a byte-identical replacement of the partial file"
+                    : "Reconstruction preserves a destination created during final verification",
+                await TestRun.FailsWithAsync(() => engine.Reconstruct(entry, destination, [], []), e => e is IOException)
+                && insertedId != null && Native.TryStat(inserted!)?.Id == insertedId && (!swapData || !File.Exists(destination)));
+        }
         foreach (bool corrupt in new[] { false, true })
         {
             var settings = At(Path.Combine(root, corrupt ? "Corrupt" : "Resume"));

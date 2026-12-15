@@ -45,7 +45,7 @@ public static class Paths
     public static string Safe(string root, string relative)
     {
         string dest = ReadPath(root, relative);
-        if (!Inside(Canonical(dest), Canonical(root)))
+        if (!Equal(Canonical(root), root) || !Inside(Canonical(dest), root))
             throw new IOException("资源路径越界：" + relative);
         return dest;
     }
@@ -97,7 +97,8 @@ public static class Paths
     }
     public static void DeleteTree(string path, string expectedParent, CancellationToken token = default, Action<string>? progress = null)
         => DeleteTree(path, expectedParent, token, progress, null);
-    internal static void DeleteTree(string path, string expectedParent, CancellationToken token, Action<string>? progress, string? expectedId)
+    internal static void DeleteTree(string path, string expectedParent, CancellationToken token, Action<string>? progress,
+        string? expectedId, Action? beforeDelete = null)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent) || !Equal(path, Canonical(path)))
@@ -113,6 +114,7 @@ public static class Paths
             (directory ? directories : files).Add((entry, Native.CleanupId(entry)));
             progress?.Invoke("检查清理目录：" + entry);
         }
+        beforeDelete?.Invoke();
         // A parent may have been replaced while walking its children.
         foreach (var (directory, id) in directories)
         {

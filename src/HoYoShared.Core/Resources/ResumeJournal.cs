@@ -98,7 +98,7 @@ internal sealed class ResumeJournal(string root, string identity, int count)
         string? previous = Validate(path);
         if (previous != null && previous != journalId || Validate(temporary) != id)
             throw new IOException("续做记录已被替换，已停止发布。");
-        File.Move(temporary, path, previous != null);
+        Native.MovePrivateFile(temporary, path, id, previous != null);
         journalId = id;
         committed = BaseSize; sequence = 0; chain = digest;
     }

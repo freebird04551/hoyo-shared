@@ -256,7 +256,7 @@ public sealed class Hashes : IDisposable
             Current();
             return true;
         }
-        public void Publish(string target, bool link)
+        public void Publish(string target, bool link, bool replace = true)
         {
             if (!verified || published)
                 throw new InvalidOperationException("校验结果不可发布。");
@@ -264,7 +264,7 @@ public sealed class Hashes : IDisposable
             if (link)
                 Native.LinkVerified(source, target, info.Id);
             else
-                File.Move(source, target, true);
+                Native.MovePrivateFile(source, target, info.Id, replace);
             var after = Native.TryStamp(target) ?? throw new IOException("发布目标丢失。");
             if (after.Id != info.Id)
                 throw new IOException("发布目标在处理期间发生变化：" + entry.Name);

@@ -40,6 +40,15 @@ internal static class MaintenanceTests
             tests.Check("Directory ownership requires the correct tool, schema and game",
                 Rejected(pool.Ensure) && Json.Read<PoolMarker>(marker) == foreign && File.ReadAllText(personal) == "untouched");
         }
+        Json.Write(marker, owner);
+        string digest = Hashes.Digest("orphan"u8.ToArray());
+        string orphan = guarded.Layout.ObjectPath(digest);
+        string nestedAsset = Path.Combine(guarded.Layout.Objects, "personal", digest[..2], digest + ".asset");
+        Write(orphan, "orphan");
+        Write(nestedAsset, "keep");
+        pool.Collect();
+        tests.Check("Pool collection only reclaims objects in the exact managed layout",
+            !File.Exists(orphan) && File.ReadAllText(nestedAsset) == "keep");
         var settings = SettingsAt("Guard");
         await Update(settings, source);
         string cnAsset = Paths.Safe(settings.ClientDirectory("cn"), source.Asset("cn").Name);
@@ -191,6 +200,35 @@ internal static class MaintenanceTests
         byte[] sdkArchive = TestFixtures.SdkArchive("YuanShen_Data/Plugins/test.dll", [1, 2, 3, 4]);
         var sdk = new ChannelSdk { Version = "1.0.0", Md5 = Hashes.Digest(sdkArchive), Size = sdkArchive.Length, Url = "https://fixture.mihoyo.com/sdk.zip" };
         source.Data["sdk.zip"] = sdkArchive;
+        foreach (string change in new[] { "link", "arrival", "replacement" })
+        {
+            string cache = Path.Combine(root, "SdkConflict", change);
+            string parent = Path.Combine(cache, "sdk"), directory = Path.Combine(parent, sdk.Md5);
+            string keep = Path.Combine(cache, "personal.bin");
+            Write(keep, "personal");
+            if (change == "replacement") Directory.CreateDirectory(directory);
+            var resolver = new SdkPackageCache(source, cache, GameCatalog.Get("genshin"));
+            bool injected = false;
+            bool refused = await TestRun.FailsWithAsync(() => resolver.Resolve(new() { Sdk = sdk }, message =>
+            {
+                if (injected) return;
+                if (change == "link" && message.StartsWith("解压 B服登录组件"))
+                {
+                    string stage = Directory.GetDirectories(parent, "*.part").Single();
+                    Native.Link(keep, Path.Combine(stage, "YuanShen_Data", "Plugins", "test.dll"));
+                }
+                else if (change != "link" && message.StartsWith("正在保存已校验的登录组件"))
+                {
+                    if (change == "replacement") Directory.Move(directory, directory + ".old");
+                    Write(Path.Combine(directory, "foreign.txt"), "keep");
+                }
+                else return;
+                injected = true;
+            }, default), e => e is IOException);
+            tests.Check("SDK extraction and publication preserve unrelated data after " + change,
+                injected && refused && File.ReadAllText(keep) == "personal"
+                && (change == "link" || File.ReadAllText(Path.Combine(directory, "foreign.txt")) == "keep"));
+        }
         foreach (ChannelSdk? damagedPackage in new ChannelSdk?[] { null, sdk with { Files = null! } })
         {
             string cache = Path.Combine(root, "SdkRepair", Guid.NewGuid().ToString("N"));
@@ -251,6 +289,18 @@ internal static class MaintenanceTests
         Write(Path.Combine(manifestDir, old), "retain without references");
         CacheMaintenance.Run(cacheSettings, [installed with { CachedManifests = [] }], true, default, _ => { });
         tests.Check("Incomplete cache references never authorize remote-manifest deletion", File.Exists(Path.Combine(manifestDir, old)));
+        Package(oldHash, "genshin");
+        string oldDirectory = Path.Combine(packages, oldHash);
+        bool changedOwner = false;
+        tests.Check("Cache cleanup rechecks SDK ownership after enumerating the package",
+            Rejected(() => CacheMaintenance.Run(cacheSettings, [installed], true, default, message =>
+            {
+                if (changedOwner || !message.Contains(oldDirectory)) return;
+                changedOwner = true;
+                Json.Write(Path.Combine(oldDirectory, SdkPackageCache.MarkerFile),
+                    new SdkCacheMarker(SdkPackageCache.ToolName, sdk with { Md5 = oldHash }, "starrail"));
+            })) && changedOwner && File.ReadAllText(Path.Combine(oldDirectory, "payload.bin")) == "fixture package"
+                && File.Exists(Path.Combine(packages, oldHash + ".zip")));
         return tests.Passed;
     }
 

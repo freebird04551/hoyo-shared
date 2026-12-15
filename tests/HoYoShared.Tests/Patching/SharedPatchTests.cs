@@ -104,6 +104,45 @@ internal static class SharedPatchTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        foreach (string step in new[] { "patch-recorded", "patch-backed-up" })
+        {
+            var guarded = await Prepare(Path.Combine(temporaryRoot, "UndoGuard", step));
+            string prior = Native.Stat(Resource(guarded, "cn")).Id;
+            bool attempted = false, wrote = false;
+            using var update = TestFixtures.AtBoundary(guarded, new Source(true), phase =>
+            {
+                if (phase == step)
+                {
+                    string pattern = step == "patch-recorded" ? "*.pending" : "*.undo";
+                    string path = Directory.GetFiles(guarded.Layout.Patches, pattern).Single();
+                    attempted = true;
+                    File.WriteAllText(path, "changed");
+                }
+                if (phase == "patch-written") wrote = true;
+            });
+            tests.Check("Undo protection excludes writers at " + step + " before any live change",
+                await TestRun.FailsWithAsync(update.Update, e => e is IOException)
+                && attempted && !wrote && Old(guarded, prior) && !File.Exists(guarded.Layout.PatchJournal));
+        }
+
+        var collision = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "RollbackCollision"));
+        string originalId = Native.Stat(Resource(collision, "cn")).Id;
+        Interrupt(collision, "patch-written");
+        string replacement = Pool(collision, true);
+        using (var recovery = TestFixtures.AtBoundary(collision, null, phase =>
+        {
+            if (phase != "patch-restored") return;
+            Directory.CreateDirectory(Path.GetDirectoryName(replacement)!);
+            using var inserted = new FileStream(replacement, FileMode.CreateNew);
+            inserted.Write("personal"u8);
+        }))
+            tests.Check("Rollback never unlinks an unrelated file inserted after undo verification",
+                TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && File.Exists(collision.Layout.PatchJournal)
+                && File.ReadAllText(replacement) == "personal");
+        File.Delete(replacement);
+        Recover(collision);
+        tests.Check("Rollback can retry after the unrelated pool name is freed", Old(collision, originalId));
+
         var settings = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "Success"));
         string identity = Native.Stat(Resource(settings, "cn")).Id;
         long undoBytes = -1;

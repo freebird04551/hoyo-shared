@@ -15,6 +15,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
     public async Task Run(string target, Hashes? hashes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var original = Native.TryStamp(target, confirmPath: true);
         using var local = hashes == null ? new Hashes(context.Workspace.DataDir, token,
             (e, read) => progress.Bytes($"校验重建文件 {e.Name}", read, e.Size)) : null;
         if (OperationMetrics.Active.Value is { } metrics) Interlocked.Add(ref metrics.RebuildBytes, entry.Size);
@@ -35,7 +36,10 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
             token.ThrowIfCancellationRequested();
             context.BeforeWrite();
             resolver.Clear();
-            verified.Publish(target, false);
+            if (verified.Identity != session.DataId || Native.TryStamp(target, confirmPath: true) != original
+                || !Paths.Equal(Paths.Canonical(target), target))
+                throw new IOException("重建文件或发布目标已被替换：" + entry.Name);
+            verified.Publish(target, link: false, replace: original != null);
             session.Published(target);
             progress.Bytes("重建完成 " + entry.Name, entry.Size, entry.Size, true);
         }

@@ -50,7 +50,7 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
             string safe = Paths.Safe(Root, Path.GetFileName(path));
             var info = Native.Stat(safe);
             removed += Path.GetExtension(path) == ".data" ? (info.Links == 1 ? info.Allocation : 0) : info.Length;
-            Native.DeleteName(safe);
+            Native.DeleteName(safe, info.Id);
             report("清理重建缓存：" + Path.GetFileName(path));
         }
         return removed;
@@ -88,6 +88,7 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
         readonly bool discover;
         readonly bool sparse;
         public string DataPath { get; }
+        public string DataId { get; }
         public IReadOnlyList<Chunk> Chunks => chunks;
         public Session(string root, string identity, Entry entry, BlockReuse reuse)
         {
@@ -108,7 +109,7 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
                     Array.Clear(completed);
                 file = new(DataPath, info == null ? FileMode.CreateNew : FileMode.Open, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.Asynchronous);
                 handle = file.SafeFileHandle;
-                Native.ConfirmPrivateFile(handle, DataPath, info?.Id);
+                DataId = Native.ConfirmPrivateFile(handle, DataPath, info?.Id);
                 sparse = info == null ? Native.MakeSparse(handle) : File.GetAttributes(DataPath).HasFlag(FileAttributes.SparseFile);
                 if (file.Length != entry.Size)
                     file.SetLength(entry.Size);

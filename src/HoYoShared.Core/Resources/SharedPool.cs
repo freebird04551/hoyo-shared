@@ -84,14 +84,17 @@ internal sealed class SharedPool(WorkspaceContext context)
         if (!Directory.Exists(root))
             return;
         progress.Report("检查可清理的共享资源…", true);
+        Ensure();
         int processed = 0, removed = 0;
         foreach (var file in Paths.Files(root, ct, path => progress.Report($"检查共享资源：{path}")))
         {
             context.BeforeWrite();
             string md5 = Path.GetFileNameWithoutExtension(file);
-            if (Path.GetExtension(file) == ".asset" && Hashes.IsDigest(md5) && Path.GetFileName(Path.GetDirectoryName(file)) == md5[..2] && Native.Stat(file).Links == 1)
+            if (Path.GetExtension(file) == ".asset" && Hashes.IsDigest(md5)
+                && Paths.Equal(file, Path.Combine(c.SharedDir, WorkspaceLayout.ObjectName(md5)))
+                && Native.TryStat(file) is { Links: 1 } info)
             {
-                Native.DeleteName(file);
+                Native.DeleteName(file, info.Id);
                 removed++;
             }
             processed++;

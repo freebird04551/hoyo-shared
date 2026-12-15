@@ -145,6 +145,14 @@ internal static class RecoveryTests
             File.WriteAllText(exe, "program");
             tests.Check(gameId + " keeps a substituted backup and the remaining originals",
                 RefusesReplacedBackup(first, "清理本次更新备份") && Directory.Exists(last.Backup) && File.Exists(layout.TransactionFile));
+            using (var changed = new Engine(settings, _ => { })
+            {
+                Context = { TransactionBoundary = phase => { if (phase == "backup-removed") File.Delete(exe); } }
+            })
+                tests.Check(gameId + " retains the remaining backup if a client disappears between deletions",
+                    TestRun.FailsWith<IOException>(changed.Transactions.Recover) && !Directory.Exists(first.Backup)
+                    && !File.Exists(exe) && File.Exists(Path.Combine(last.Backup, "original.dat")) && File.Exists(layout.TransactionFile));
+            File.WriteAllText(exe, "program");
             engine.Transactions.Recover();
             tests.Check(gameId + " clears only its committed backups after ownership is confirmed",
                 items.All(x => Directory.Exists(x.Root) && !Directory.Exists(x.Backup)) && !File.Exists(layout.TransactionFile));

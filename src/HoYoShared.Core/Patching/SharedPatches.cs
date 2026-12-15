@@ -183,9 +183,11 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 progress.Bytes("校验局部更新来源 " + plan.Latest.Name, 0, plan.Previous.Size, true);
                 bool trusted = plan.SourceKey != null && tracker.Probe(file.SafeFileHandle, path).Key == plan.SourceKey;
                 string undoPath = Pending(transaction);
+                string undoId;
                 Record? record = null;
                 using (var backup = new FileStream(undoPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
                 {
+                    undoId = Native.ConfirmPrivateFile(backup.SafeFileHandle, undoPath, null);
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     using var original = trusted ? null : IncrementalHash.CreateHash(HashAlgorithmName.MD5);
                     byte[] buffer = ArrayPool<byte>.Shared.Rent(fast ? PatchPayloads.ScanBytes : BlockPipeline.PageSize);
@@ -254,42 +256,51 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                         }
                     }
                     finally { ArrayPool<byte>.Shared.Return(buffer); }
+                    // Keep the pending payload exclusive until its journal record is durable.
+                    if (record != null)
+                    {
+                        if (OperationMetrics.Active.Value is { } metrics) metrics.UndoBytes += plan.UndoBytes;
+                        boundary("patch-pending");
+                        journal.Append(record);
+                        boundary("patch-recorded");
+                    }
                 }
                 if (record == null)
                 {
-                    Native.DeleteName(undoPath);
+                    Native.DeleteName(undoPath, undoId);
                     continue;
                 }
-                if (OperationMetrics.Active.Value is { } metrics) metrics.UndoBytes += plan.UndoBytes;
-                boundary("patch-pending");
-                journal.Append(record);
-                boundary("patch-recorded");
-                File.Move(undoPath, Undo(transaction, applied.Count));
-                boundary("patch-backed-up");
-                long written = 0;
-                async Task Write(Chunk chunk, long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
+                string undo = Undo(transaction, applied.Count);
+                Native.MovePrivateFile(undoPath, undo, undoId, replace: false);
+                using (var guard = File.OpenRead(undo))
                 {
-                    ct.ThrowIfCancellationRequested();
-                    beforeWrite();
-                    var current = Native.Stat(file.SafeFileHandle);
-                    if (offset < 0 || offset > chunk.Size - bytes.Length || current.Links != plan.Links)
-                        throw new IOException("局部更新写入范围或共享引用发生变化。");
-                    KnownLinks(record, current, transaction);
-                    await RandomAccess.WriteAsync(file.SafeFileHandle, bytes, chunk.Offset + offset, ct);
-                    written += bytes.Length;
-                    progress.Bytes($"更新共享资源 {plan.Latest.Name}", written, undoBytes);
-                    boundary("patch-written");
-                }
-                if (payloads != null)
-                    await payloads.Write(Write, token);
-                else
-                    foreach (var chunk in plan.Changes)
+                    Native.ConfirmPrivateFile(guard.SafeFileHandle, undo, undoId);
+                    boundary("patch-backed-up");
+                    long written = 0;
+                    async Task Write(Chunk chunk, long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
                     {
-                        using var lease = await io.Reserve(ChunkResolver.BufferedBytes(chunk), token);
-                        await transfer(plan.Latest, chunk, (offset, bytes, ct) => Write(chunk, offset, bytes, ct), token);
+                        ct.ThrowIfCancellationRequested();
+                        beforeWrite();
+                        var current = Native.Stat(file.SafeFileHandle);
+                        if (offset < 0 || offset > chunk.Size - bytes.Length || current.Links != plan.Links)
+                            throw new IOException("局部更新写入范围或共享引用发生变化。");
+                        KnownLinks(record, current, transaction);
+                        await RandomAccess.WriteAsync(file.SafeFileHandle, bytes, chunk.Offset + offset, ct);
+                        written += bytes.Length;
+                        progress.Bytes($"更新共享资源 {plan.Latest.Name}", written, undoBytes);
+                        boundary("patch-written");
                     }
-                file.Flush(true);
-                boundary("patch-flushed");
+                    if (payloads != null)
+                        await payloads.Write(Write, token);
+                    else
+                        foreach (var chunk in plan.Changes)
+                        {
+                            using var lease = await io.Reserve(ChunkResolver.BufferedBytes(chunk), token);
+                            await transfer(plan.Latest, chunk, (offset, bytes, ct) => Write(chunk, offset, bytes, ct), token);
+                        }
+                    file.Flush(true);
+                    boundary("patch-flushed");
+                }
                 progress.Report("校验更新结果：" + plan.Latest.Name, true);
                 Hashes.VerifiedFile? pin;
                 if (payloads != null)
@@ -400,7 +411,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                         finally { ArrayPool<byte>.Shared.Return(buffer); }
                     }
                     if (File.Exists(next))
-                        Native.DeleteName(next);
+                        Native.DeleteName(next, record.Identity);
                 }
                 else if (File.Exists(path))
                 {
@@ -408,7 +419,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     if (info.Id != record.Identity)
                         throw new IOException("共享文件在提交期间发生变化。");
                     KnownLinks(record, info, state.Transaction);
-                    Native.DeleteName(path);
+                    Native.DeleteName(path, record.Identity);
                     boundary?.Invoke("patch-retired");
                 }
             }

@@ -7,12 +7,13 @@ internal static class CacheMaintenance
     public static long Run(Workspace settings, IReadOnlyCollection<Manifest> manifests, bool clearChunks, CancellationToken token, Action<string> report)
     {
         long removed = 0;
-        void Delete(string path)
+        void Delete(string path, Native.FileStamp? stamp = null)
         {
             token.ThrowIfCancellationRequested();
-            long size = new FileInfo(path).Length;
-            Native.DeleteName(path);
-            removed += size;
+            stamp ??= Native.TryStamp(path, confirmPath: true);
+            if (stamp == null) return;
+            Native.DeleteName(path, stamp.Id);
+            removed += stamp.Length;
             report($"清理下载缓存：已清理 {removed / 1048576.0:F1} MiB");
         }
         HashSet<string>? currentChunks = null;
@@ -40,11 +41,18 @@ internal static class CacheMaintenance
                 string name = Path.GetFileName(path);
                 if (!Hashes.IsDigest(name) || activeSdk.Contains(name)) continue;
                 string directory = Paths.Safe(packages, name);
-                var marker = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, SdkPackageCache.MarkerFile));
+                string id = Native.DirectoryId(directory) ?? throw new IOException("登录组件缓存目录已丢失。");
+                string markerPath = Paths.Safe(directory, SdkPackageCache.MarkerFile);
+                var stamp = Native.TryStamp(markerPath, confirmPath: true);
+                var marker = Json.ReadCache<SdkCacheMarker>(markerPath);
                 if (marker is not { Tool: SdkPackageCache.ToolName } || marker.GameId != settings.GameId || marker.Package?.Md5 != name)
                 { unknown.Add(name); continue; }
                 long size = Paths.Files(directory, token).Sum(file => new FileInfo(file).Length);
-                Paths.DeleteTree(directory, packages, token, report);
+                Paths.DeleteTree(directory, packages, token, report, id, () =>
+                {
+                    if (stamp == null || Native.TryStamp(markerPath, confirmPath: true) != stamp)
+                        throw new IOException("登录组件缓存归属发生变化，已停止清理。");
+                });
                 removed += size;
             }
             foreach (string path in Directory.EnumerateFiles(packages))
@@ -53,7 +61,9 @@ internal static class CacheMaintenance
                 string name = Path.GetFileName(path), hash = Path.GetFileNameWithoutExtension(name);
                 if (!name.EndsWith(".zip", StringComparison.Ordinal) || !Hashes.IsDigest(hash) || activeSdk.Contains(hash) || unknown.Contains(hash)) continue;
                 string archive = Paths.Safe(packages, name);
-                if (new FileInfo(archive).Length <= ChannelSdk.MaxArchiveBytes && Hashes.Digest(archive, token) == hash) Delete(archive);
+                var stamp = Native.TryStamp(archive, confirmPath: true);
+                if (stamp != null && stamp.Length <= ChannelSdk.MaxArchiveBytes && Hashes.Digest(archive, token) == hash)
+                    Delete(archive, stamp);
             }
         }
         // Missing reference lists mean the installed metadata cannot yet prove

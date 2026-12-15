@@ -45,7 +45,7 @@ public static partial class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CopyFileExW(string source, string target, CopyProgress progress, IntPtr data, ref int cancel, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumeInformationW(string path, System.Text.StringBuilder? name, uint count, out uint serial, out uint max, out uint flags, System.Text.StringBuilder format, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumePathNameW(string path, System.Text.StringBuilder output, uint length);
-    static SafeFileHandle Open(string p, uint access = 0, uint flags = 0x02000000)
+    static SafeFileHandle Open(string p, uint access = 0, uint flags = 0x02000000, uint share = 7)
     {
         OperationMetrics.Active.Value?.Opened();
         // CreateFileW does not inherit the runtime's long-path handling.
@@ -54,7 +54,7 @@ public static partial class Native
             string full = Path.GetFullPath(p);
             p = full.StartsWith(@"\\") ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
         }
-        var h = CreateFileW(p, access, 7, IntPtr.Zero, 3, flags, IntPtr.Zero);
+        var h = CreateFileW(p, access, share, IntPtr.Zero, 3, flags, IntPtr.Zero);
         if (h.IsInvalid)
             throw new Win32Exception(Marshal.GetLastWin32Error(), p);
         return h;
@@ -225,17 +225,19 @@ public static partial class Native
     }
     internal static void LinkVerified(string source, string target, string identity)
     {
-        if (TryStat(target)?.Id == identity) return;
-        LinkName(source, target);
+        if (TryStamp(target, confirmPath: true)?.Id == identity) return;
+        LinkName(source, target, identity);
     }
-    static void LinkName(string source, string target)
+    static void LinkName(string source, string target, string? expectedId = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".link";
+        if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
-            if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (expectedId != null && TryStamp(tmp, confirmPath: true)?.Id != expectedId)
+                throw new IOException("共享来源在创建硬链接时发生变化。");
             Replace(tmp, target);
         }
         finally { if (File.Exists(tmp)) DeleteName(tmp); }
@@ -300,6 +302,24 @@ public static partial class Native
         if ((ReadInfo(handle).Attributes & 0x410) != 0x10)
             throw new IOException("更新目录不是普通目录：" + path);
         return PhysicalId(handle);
+    }
+    // Deny renames while an asynchronous writer is populating this directory.
+    internal static SafeFileHandle HoldDirectory(string path, string expectedId)
+    {
+        var handle = Open(path, 1, 0x02200000, share: 3);
+        try
+        {
+            if (DirectoryId(handle, path) != expectedId)
+                throw new IOException("写入前目录已被替换：" + path);
+            return handle;
+        }
+        catch { handle.Dispose(); throw; }
+    }
+    internal static void MovePrivateFile(string source, string target, string expectedId, bool replace)
+    {
+        using var handle = Open(source, 0x10000, 0x00200000);
+        ConfirmPrivateFile(handle, source, expectedId);
+        Rename(handle, target, replace ? 1 : 0);
     }
     internal static void MoveDirectory(string source, string target, string expectedId)
     {

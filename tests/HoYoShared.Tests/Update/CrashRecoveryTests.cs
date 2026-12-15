@@ -23,6 +23,22 @@ internal static class CrashRecoveryTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        var staged = Prepare(Path.Combine(temporaryRoot, "StageSwap"), "genshin");
+        string stage = staged.Layout.Stage("cn");
+        bool attempted = false;
+        using (var engine = new Engine(staged, message =>
+        {
+            if (attempted || !message.StartsWith("写入客户端版本配置：") || !Directory.Exists(stage)) return;
+            attempted = true;
+            Directory.Move(stage, stage + ".original");
+            Directory.CreateDirectory(stage);
+            File.WriteAllText(Path.Combine(stage, "config.ini"), "personal");
+        }, source: Source(staged)) { Context = { IdleCheck = () => { } } })
+            tests.Check("A stage swap during preparation cannot overwrite a foreign configuration",
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException or UnauthorizedAccessException)
+                && attempted && (!Directory.Exists(stage + ".original") || File.ReadAllText(Path.Combine(stage, "config.ini")) == "personal")
+                && staged.Clients.All(x => Paths.Version(x.Directory) == "1.0.0"));
+
         var edited = Prepare(Path.Combine(temporaryRoot, "ChangedSettings"), "genshin");
         using (var engine = TestFixtures.AtBoundary(edited, Source(edited), phase =>
         {
