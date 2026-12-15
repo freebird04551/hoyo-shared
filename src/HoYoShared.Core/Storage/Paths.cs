@@ -120,19 +120,37 @@ public static class Paths
     public static string Version(string root) => ConfigValue(root, "game_version");
     public static string ConfigValue(string root, string key)
     {
-        string p = Path.Combine(root, "config.ini");
-        if (!File.Exists(p))
-            return "";
-        bool general = false;
-        foreach (var l in File.ReadLines(p))
-        {
-            string s = l.Trim().TrimStart('\uFEFF');
-            if (s.StartsWith('['))
-                general = s.Equals("[General]", StringComparison.OrdinalIgnoreCase);
-            int equal = s.IndexOf('=');
-            if (general && equal >= 0 && s[..equal].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
-                return s[(equal + 1)..].Trim();
-        }
+        foreach (var (name, value) in GeneralSettings(root))
+            if (name.Equals(key, StringComparison.OrdinalIgnoreCase)) return value;
         return "";
+    }
+
+    internal static IEnumerable<(string Key, string Value)> GeneralSettings(string root)
+    {
+        string path = Path.Combine(root, "config.ini");
+        if (!File.Exists(path)) yield break;
+        bool general = false;
+        foreach (string line in File.ReadLines(path))
+        {
+            string text = line.Trim().TrimStart('\uFEFF');
+            if (text.StartsWith('['))
+                general = text.Equals("[General]", StringComparison.OrdinalIgnoreCase);
+            if (!general) continue;
+            int equal = text.IndexOf('=');
+            if (equal >= 0) yield return (text[..equal].Trim(), text[(equal + 1)..].Trim());
+        }
+    }
+}
+
+// A snapshot for multi-key checks. Keep the first occurrence, even if its value is empty.
+internal sealed class ClientConfig
+{
+    readonly Dictionary<string, string> values = new(StringComparer.OrdinalIgnoreCase);
+    public string this[string key] => values.GetValueOrDefault(key, "");
+
+    public ClientConfig(string root)
+    {
+        foreach (var (key, value) in Paths.GeneralSettings(root))
+            values.TryAdd(key, value);
     }
 }

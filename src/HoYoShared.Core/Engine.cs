@@ -86,8 +86,10 @@ public sealed class Engine : IDisposable
                 Context.Log($"{client.Info.Name}需要补齐或修复资源。");
                 return false;
             }
-            return Paths.Version(client.Directory) == manifest.Version && Paths.ConfigValue(client.Directory, "channel") == client.Info.Channel
-                && (manifest.Sdk == null || Paths.ConfigValue(client.Directory, "sdk_version") == manifest.Sdk.Version);
+            // Verification may take minutes. Re-read the client's identity before accepting it.
+            var config = new ClientConfig(client.Directory);
+            return config["game_version"] == manifest.Version && config["channel"] == client.Info.Channel
+                && (manifest.Sdk == null || config["sdk_version"] == manifest.Sdk.Version);
         }
         Context.Log("核对本地资源与官方清单…");
         var readiness = new Dictionary<string, bool>();

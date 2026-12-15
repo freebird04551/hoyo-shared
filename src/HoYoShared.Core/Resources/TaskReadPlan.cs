@@ -1,5 +1,10 @@
 namespace HoYoShared.Core;
 
+internal sealed record LocalReadPlan(string Path, long Offset, int Size)
+{
+    internal const int MaxBytes = 1024 * 1024;
+}
+
 // Windows are planned across target files, in source order, without reading payloads.
 internal static class TaskReadPlan
 {
@@ -32,7 +37,23 @@ internal static class TaskReadPlan
         }
         return result;
     }
-    public static IEnumerable<Entry> Order(IEnumerable<Entry> entries, IReadOnlyDictionary<(string, int), List<LocalChunk>> index) =>
-        index.Count == 0 ? entries : entries.Select((entry, ordinal) => (Entry: entry, Ordinal: ordinal, Source: entry.Chunks.Select(chunk => index.GetValueOrDefault((chunk.Md5, chunk.Size))?.FirstOrDefault()).FirstOrDefault(x => x != null)))
-            .OrderBy(x => x.Source == null ? 1 : 0).ThenBy(x => x.Source?.Path, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Source?.Offset ?? long.MaxValue).ThenBy(x => x.Ordinal).Select(x => x.Entry);
+    public static IEnumerable<Entry> Order(IEnumerable<Entry> entries, IReadOnlyDictionary<(string, int), List<LocalChunk>> index)
+    {
+        if (index.Count == 0) return entries;
+
+        LocalChunk? FirstSource(Entry entry)
+        {
+            foreach (var chunk in entry.Chunks)
+                if (index.TryGetValue((chunk.Md5, chunk.Size), out var sources) && sources.Count > 0)
+                    return sources[0];
+            return null;
+        }
+
+        // LINQ ordering is stable for equal sources, including entries without a local match.
+        return entries.Select(entry => (Entry: entry, Source: FirstSource(entry)))
+            .OrderBy(item => item.Source == null)
+            .ThenBy(item => item.Source?.Path, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Source?.Offset)
+            .Select(item => item.Entry);
+    }
 }

@@ -22,6 +22,13 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             return connection = files.Open(out empty, 4096);
         }
     }
+    SqliteConnection? OpenExisting()
+    {
+        if (!File.Exists(files.FilePath)) return null;
+        var database = Open();
+        return empty ? null : database;
+    }
+
     void Schema(SqliteCommand command)
     {
         if (!empty)
@@ -46,11 +53,8 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     T? ReadSnapshot<T>(string root, out bool present) where T : class
     {
         present = false;
-        if (!File.Exists(files.FilePath))
-            return null;
-        using var command = Open().CreateCommand();
-        if (empty)
-            return null;
+        if (OpenExisting() is not { } database) return null;
+        using var command = database.CreateCommand();
         // The index stores UTF-8 JSON. Hash and parse the same bytes, without a UTF-16 copy.
         command.CommandText = "SELECT CAST(payload AS BLOB),digest FROM scans WHERE root=$root";
         command.Parameters.AddWithValue("$root", root.ToUpperInvariant());
@@ -256,11 +260,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
 
     public void ForgetSnapshots(IReadOnlyCollection<string> keys)
     {
-        if (!File.Exists(files.FilePath))
-            return;
-        var database = Open();
-        if (empty)
-            return;
+        if (OpenExisting() is not { } database) return;
         using var command = database.CreateCommand();
         string filter = "root IN " + BindKeys(command, "$k", keys.Select(key => key.ToUpperInvariant()));
         if (!HasRows(command, "scans", filter))
@@ -273,11 +273,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     }
     public void Prune(IReadOnlyCollection<string> roots)
     {
-        if (!File.Exists(files.FilePath))
-            return;
-        var database = Open();
-        if (empty)
-            return;
+        if (OpenExisting() is not { } database) return;
         using var command = database.CreateCommand();
         var catalogKeys = roots.Select(RootKey).ToArray();
         string catalogFilter = "root NOT IN " + BindKeys(command, "$r", catalogKeys);
