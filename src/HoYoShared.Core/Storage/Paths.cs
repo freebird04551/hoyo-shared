@@ -118,17 +118,13 @@ public static class Paths
         }
     }
     public static string Version(string root) => ConfigValue(root, "game_version");
-    public static string ConfigValue(string root, string key)
-    {
-        foreach (var (name, value) in GeneralSettings(root))
-            if (name.Equals(key, StringComparison.OrdinalIgnoreCase)) return value;
-        return "";
-    }
+    public static string ConfigValue(string root, string key) => ReadConfig(root).GetValueOrDefault(key, "");
 
-    internal static IEnumerable<(string Key, string Value)> GeneralSettings(string root)
+    internal static Dictionary<string, string> ReadConfig(string root)
     {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string path = Path.Combine(root, "config.ini");
-        if (!File.Exists(path)) yield break;
+        if (!File.Exists(path)) return values;
         bool general = false;
         foreach (string line in File.ReadLines(path))
         {
@@ -137,20 +133,9 @@ public static class Paths
                 general = text.Equals("[General]", StringComparison.OrdinalIgnoreCase);
             if (!general) continue;
             int equal = text.IndexOf('=');
-            if (equal >= 0) yield return (text[..equal].Trim(), text[(equal + 1)..].Trim());
+            // The first occurrence wins, including an empty value.
+            if (equal >= 0) values.TryAdd(text[..equal].Trim(), text[(equal + 1)..].Trim());
         }
-    }
-}
-
-// A snapshot for multi-key checks. Keep the first occurrence, even if its value is empty.
-internal sealed class ClientConfig
-{
-    readonly Dictionary<string, string> values = new(StringComparer.OrdinalIgnoreCase);
-    public string this[string key] => values.GetValueOrDefault(key, "");
-
-    public ClientConfig(string root)
-    {
-        foreach (var (key, value) in Paths.GeneralSettings(root))
-            values.TryAdd(key, value);
+        return values;
     }
 }

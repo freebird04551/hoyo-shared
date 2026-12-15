@@ -11,19 +11,18 @@ public sealed record DiscoveryResult(string GameId, string WorkRoot, [property: 
 
 public static class Discovery
 {
-    public static bool IsChannel(string path, ClientInfo client, bool partial = false) =>
-        IsChannel(path, client, partial, static root => new ClientConfig(root));
-
-    static bool IsChannel(string path, ClientInfo client, bool partial, Func<string, ClientConfig> read)
+    public static bool IsChannel(string path, ClientInfo client, bool partial = false)
     {
         if (!Directory.Exists(path)) return false;
         bool executable = File.Exists(Path.Combine(path, client.Executable));
         bool data = Directory.Exists(Path.Combine(path, client.DataDirectory));
         if (partial ? !executable && !data : !executable || !data) return false;
 
-        var config = read(path);
-        if (!partial && config["game_version"].Length == 0) return false;
-        string channel = config["channel"], cps = config["cps"], biz = config["game_biz"];
+        var config = Paths.ReadConfig(path);
+        if (!partial && config.GetValueOrDefault("game_version", "").Length == 0) return false;
+        string channel = config.GetValueOrDefault("channel", "");
+        string cps = config.GetValueOrDefault("cps", "");
+        string biz = config.GetValueOrDefault("game_biz", "");
         if (channel.Length > 0 && channel != client.Channel)
             return false;
         if (client.Channel == "14")
@@ -53,12 +52,6 @@ public static class Discovery
         if (specified?.GameId == game.Id) profiles.Add(specified);
         var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         bool regional = game.Clients.Any(x => x.LocalBiz != null);
-        var configs = new Dictionary<string, ClientConfig>(StringComparer.OrdinalIgnoreCase);
-        ClientConfig ConfigFor(string path)
-        {
-            if (configs.TryGetValue(path, out var saved)) return saved;
-            return configs[path] = new ClientConfig(path);
-        }
         void Root(string? path)
         {
             token.ThrowIfCancellationRequested();
@@ -82,7 +75,7 @@ public static class Discovery
             try
             {
                 path = Paths.Canonical(path);
-                if (!candidates.Any(x => x.Id == client.Id && Paths.Equal(x.Directory, path)) && IsChannel(path, client, true, ConfigFor))
+                if (!candidates.Any(x => x.Id == client.Id && Paths.Equal(x.Directory, path)) && IsChannel(path, client, true))
                     candidates.Add(new(client.Id, path));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
@@ -90,7 +83,7 @@ public static class Discovery
         }
         void AddAll(string path, string source)
         {
-            string localBiz = regional ? ConfigFor(path)["game_biz"] : "";
+            string localBiz = regional ? Paths.ConfigValue(path, "game_biz") : "";
             foreach (var client in game.Clients)
             {
                 // Regional BH3 editions share executable names. A directory hint
@@ -123,7 +116,7 @@ public static class Discovery
                         string? path = value.GetString();
                         // The global launcher stores several BH3 editions under
                         // one API biz; do not classify a different edition by path alone.
-                        if (client.LocalBiz != null && path != null && ConfigFor(path)["game_biz"] != client.RecordBiz
+                        if (client.LocalBiz != null && path != null && Paths.ConfigValue(path, "game_biz") != client.RecordBiz
                             && !Path.GetFileName(path.TrimEnd('\\', '/')).Equals(client.InstallationDirectory, StringComparison.OrdinalIgnoreCase))
                             continue;
                         Add(client, path, "官方启动器安装记录");

@@ -109,17 +109,17 @@ internal static class ConfigurationTests
         File.WriteAllBytes(Path.Combine(directory, cn.Executable), []);
         string file = Path.Combine(directory, "config.ini");
         tests.Check("An absent client config has empty fields and cannot certify a full install",
-            Paths.Version(directory) == "" && new ClientConfig(directory)["channel"] == "" && !Discovery.IsChannel(directory, cn));
+            Paths.Version(directory) == "" && Paths.ReadConfig(directory).Count == 0 && !Discovery.IsChannel(directory, cn));
 
         File.WriteAllText(file, "[Other]\nchannel=14\n \uFEFF[gEnErAl] \n Game_Version = 1.2.3 \nCHANNEL=1\nchannel=14\n" +
             "sdk_version= \nSDK_VERSION=ignored\ncustom = a=b\n[Other]\ngame_biz=ignore\n[General]\nCPS = mihoyo\n");
-        var config = new ClientConfig(directory);
+        var config = Paths.ReadConfig(directory);
         tests.Check("General keys ignore case, BOM and whitespace and keep the first value including blanks",
             config["game_version"] == "1.2.3" && config["Channel"] == "1" && config["SDK_VERSION"] == ""
-            && config["game_biz"] == "" && config["cps"] == "mihoyo" && config["custom"] == "a=b");
+            && !config.ContainsKey("game_biz") && config["cps"] == "mihoyo" && config["custom"] == "a=b");
         tests.Check("Single and multi-field reads agree across sections and duplicate keys",
             new[] { "Game_Version", "channel", "SDK_VERSION", "game_biz", "cps", "custom" }
-                .All(key => Paths.ConfigValue(directory, key) == config[key]));
+                .All(key => Paths.ConfigValue(directory, key) == config.GetValueOrDefault(key, "")));
         tests.Check("Identical client filenames still require the correct channel",
             Discovery.IsChannel(directory, cn) && !Discovery.IsChannel(directory, bili));
         File.WriteAllText(file, "[General]\ngame_version=1.2.3\nchannel=14\ncps=bilibili\n");

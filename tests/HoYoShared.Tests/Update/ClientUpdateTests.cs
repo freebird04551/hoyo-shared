@@ -125,7 +125,7 @@ internal static class ClientUpdateTests
         using (var updateThree = new Engine(triple, _ => { }, source: new FixtureOfficial(cnFiles, glFiles, tripleData, biliFiles)) { Context = { IdleCheck = () => { } } })
         {
             await tests.RunAsync("Three clients and verified Bili SDK commit together", () => updateThree.Update());
-            var biliConfig = new ClientConfig(triple.ClientDirectory("bili"));
+            var biliConfig = Paths.ReadConfig(triple.ClientDirectory("bili"));
             tests.Check("Bili channel and SDK version remain independent",
                 biliConfig["channel"] == "14" && biliConfig["cps"] == "bilibili" && biliConfig["sdk_version"] == "5.0.4"
                 && Paths.ConfigValue(triple.ClientDirectory("cn"), "channel") == "1");

@@ -87,9 +87,10 @@ public sealed class Engine : IDisposable
                 return false;
             }
             // Verification may take minutes. Re-read the client's identity before accepting it.
-            var config = new ClientConfig(client.Directory);
-            return config["game_version"] == manifest.Version && config["channel"] == client.Info.Channel
-                && (manifest.Sdk == null || config["sdk_version"] == manifest.Sdk.Version);
+            var config = Paths.ReadConfig(client.Directory);
+            return config.GetValueOrDefault("game_version", "") == manifest.Version
+                && config.GetValueOrDefault("channel", "") == client.Info.Channel
+                && (manifest.Sdk == null || config.GetValueOrDefault("sdk_version", "") == manifest.Sdk.Version);
         }
         Context.Log("核对本地资源与官方清单…");
         var readiness = new Dictionary<string, bool>();
