@@ -7,18 +7,28 @@ internal sealed class ChunkCache(string directory)
     // Bound retained buffers across caches; oversized requests are not retained.
     static readonly ArrayPool<byte> readBuffers = ArrayPool<byte>.Create(8 * 1024 * 1024, 2);
     internal ArrayPool<byte> Buffers { get; init; } = readBuffers;
-    string PathFor(string md5, bool compressed) => Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk"));
+    const int BufferSize = 128 * 1024;
+    static readonly bool[] formats = [true, false]; // Prefer the compressed cache.
+    FileStream? Open(Chunk chunk, bool compressed)
+    {
+        string name = chunk.Md5 + (compressed ? ".zchunk" : ".chunk");
+        string path = Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + name);
+        return File.Exists(path) ? new(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize,
+            FileOptions.Asynchronous | FileOptions.SequentialScan) : null;
+    }
+    static bool ValidLength(Chunk chunk, bool compressed, long length) =>
+        compressed ? length <= 80L * 1024 * 1024 + 1024 : length == chunk.Size;
+
     public async Task<bool> Stream(Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
     {
-        foreach (bool compressed in new[] { true, false })
+        foreach (bool compressed in formats)
         {
-            string path = PathFor(chunk.Md5, compressed);
-            if (!File.Exists(path)) continue;
             try
             {
-                await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                if (compressed ? file.Length > 80L * 1024 * 1024 + 1024 : file.Length != chunk.Size) continue;
-                await BlockPipeline.Decode(file, compressed, chunk, write, io, token); return true;
+                await using var file = Open(chunk, compressed);
+                if (file == null || !ValidLength(chunk, compressed, file.Length)) continue;
+                await BlockPipeline.Decode(file, compressed, chunk, write, io, token);
+                return true;
             }
             catch (Exception e) when (e is InvalidDataException or FileNotFoundException or DirectoryNotFoundException) { }
         }
@@ -26,16 +36,13 @@ internal sealed class ChunkCache(string directory)
     }
     public async Task<byte[]?> Read(Chunk chunk, CancellationToken token, Action<long, long>? progress = null)
     {
-        foreach (bool compressed in new[] { true, false })
+        foreach (bool compressed in formats)
         {
             token.ThrowIfCancellationRequested();
-            string path = PathFor(chunk.Md5, compressed);
-            if (!File.Exists(path)) continue;
             try
             {
-                await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                long length = file.Length;
-                if (compressed ? length > 80L * 1024 * 1024 + 1024 : length != chunk.Size) continue;
+                await using var file = Open(chunk, compressed);
+                if (file?.Length is not long length || !ValidLength(chunk, compressed, length)) continue;
                 int size = checked((int)length);
                 byte[] data = compressed ? Buffers.Rent(size) : new byte[size];
                 try
@@ -44,7 +51,7 @@ internal sealed class ChunkCache(string directory)
                     progress?.Invoke(0, length);
                     while (read < size)
                     {
-                        int count = await file.ReadAsync(data.AsMemory(read, Math.Min(128 * 1024, size - read)), token).ConfigureAwait(false);
+                        int count = await file.ReadAsync(data.AsMemory(read, Math.Min(BufferSize, size - read)), token).ConfigureAwait(false);
                         if (count == 0) throw new InvalidDataException("缓存块不完整。");
                         read += count;
                         progress?.Invoke(read, length);

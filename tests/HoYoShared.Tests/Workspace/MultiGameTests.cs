@@ -106,18 +106,8 @@ internal static class MultiGameTests
             if (game.Id == "starrail")
             {
                 var layout = settings.Layout;
-                string transaction = Guid.NewGuid().ToString("N");
                 var originalIds = settings.ClientsInOrder.ToDictionary(x => x.Info.Id, x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id);
-                var items = settings.ClientsInOrder.Select(x => new SwitchItem(x.Info.Id, x.Directory, layout.Stage(x.Info.Id), layout.Backup(transaction, x.Info.Id), true)).ToList();
-                foreach (var item in items)
-                {
-                    Directory.CreateDirectory(item.Stage);
-                    Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker), new StageMarker(WorkspaceLayout.MarkerTool, transaction, item.Region, game.Id));
-                }
-                Directory.Move(items[0].Root, items[0].Backup);
-                Directory.Move(items[0].Stage, items[0].Root);
-                Directory.Move(items[1].Root, items[1].Backup);
-                Json.Write(layout.TransactionFile, new Transaction(transaction, "switching", items));
+                TestFixtures.InterruptSwitch(settings);
                 engine.Transactions.Recover();
                 tests.Check("New game-layout transactions restore original executable identities", settings.ClientsInOrder.All(x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == originalIds[x.Info.Id]));
                 await engine.Update();

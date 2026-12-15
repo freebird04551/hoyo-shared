@@ -2,7 +2,7 @@ using HoYoShared.Core;
 
 namespace HoYoShared.App;
 
-internal sealed record AppOptions(string? Root, string? Output, ManagerAction? Action, bool Detect, string? Game = null)
+internal sealed record AppOptions(string? Root, string? Output, ManagerAction? Action, bool Detect, string? Game)
 {
     public bool IsConsole => Detect || Action is not null;
 
@@ -23,34 +23,23 @@ internal sealed record AppOptions(string? Root, string? Output, ManagerAction? A
                     throw new ArgumentException("参数缺少值：" + argument);
                 return args[++i];
             }
-            switch (argument)
+            if (argument == "--root") root = Paths.UserDirectory(Value());
+            else if (argument == "--game") game = GameCatalog.Get(Value()).Id;
+            else if (argument == "--output") output = Value();
+            else if (argument == "--detect") detect = true;
+            else
             {
-                case "--root":
-                    root = Paths.UserDirectory(Value());
-                    break;
-                case "--game":
-                    game = GameCatalog.Get(Value()).Id;
-                    break;
-                case "--output":
-                    output = Value();
-                    break;
-                case "--detect":
-                    detect = true;
-                    break;
-                default:
-                    var command = argument switch
-                    {
-                        "check" => ManagerAction.Check,
-                        "verify" => ManagerAction.Verify,
-                        "update" => ManagerAction.Update,
-                        "usage" => ManagerAction.Usage,
-                        "clear-cache" => ManagerAction.ClearCache,
-                        _ => throw new ArgumentException("未知参数或操作：" + argument)
-                    };
-                    if (action is not null)
-                        throw new ArgumentException("每次只能执行一个操作。");
-                    action = command;
-                    break;
+                var command = argument switch
+                {
+                    "check" => ManagerAction.Check,
+                    "verify" => ManagerAction.Verify,
+                    "update" => ManagerAction.Update,
+                    "usage" => ManagerAction.Usage,
+                    "clear-cache" => ManagerAction.ClearCache,
+                    _ => throw new ArgumentException("未知参数或操作：" + argument)
+                };
+                if (action is not null) throw new ArgumentException("每次只能执行一个操作。");
+                action = command;
             }
         }
         if (detect && action is not null)

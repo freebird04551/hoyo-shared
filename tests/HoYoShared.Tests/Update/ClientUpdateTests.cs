@@ -13,7 +13,8 @@ internal static class ClientUpdateTests
         string scenario = Path.Combine(root, "Scenario");
         var setup = TestFixtures.Workspace(scenario, "genshin", "global", "cn");
         TestFixtures.InitializeClients(setup, "1.0.0");
-        string cnRoot = setup.ClientDirectory("cn");
+        string cnRoot = setup.ClientDirectory("cn"), globalRoot = setup.ClientDirectory("global");
+        string screenshot = Path.Combine(globalRoot, "screenshot.txt");
         string ini = Path.Combine(cnRoot, "config.ini");
         File.AppendAllText(ini, "GAME_VERSION=stale\nsub_channel=7\nSub_Channel=8\n; note\n[Local]\ngame_version=custom\n[GENERAL]\ngame_version=stale\n");
         string[] personal = ["chunk/notes.txt", "staging/backup.zip", "untouched.hoyo-part"];
@@ -23,8 +24,8 @@ internal static class ClientUpdateTests
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, name);
         }
-        File.WriteAllText(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt"), "personal runtime");
-        string readonlyRuntime = Path.Combine(setup.ClientDirectory("global"), "readonly-runtime.dat");
+        File.WriteAllText(screenshot, "personal runtime");
+        string readonlyRuntime = Path.Combine(globalRoot, "readonly-runtime.dat");
         File.WriteAllText(readonlyRuntime, "read-only runtime fixture");
         File.SetAttributes(readonlyRuntime, FileAttributes.ReadOnly);
         byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
@@ -36,22 +37,24 @@ internal static class ClientUpdateTests
         using (var updater = new Engine(setup, _ => { }, source: fake) { Context = { IdleCheck = () => { } } })
         {
             tests.Check("Full two-client update commits verified staged directories", (await updater.Update()).Version == cnFiles.Version);
-            tests.Check("Both config versions updated", Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0");
+            tests.Check("Both config versions updated", Paths.Version(cnRoot) == "2.0.0" && Paths.Version(globalRoot) == "2.0.0");
             tests.Check("Managed duplicate keys keep the effective subchannel and preserve unrelated sections",
                 Paths.ConfigValue(cnRoot, "sub_channel") == "7" && File.ReadLines(ini).Contains("; note")
                 && File.ReadLines(ini).Contains("game_version=custom") && !File.ReadAllText(ini).Contains("stale"));
             tests.Check("Untracked files survive reserved-looking names and backup deletion",
                 personal.All(name => File.ReadAllText(Paths.Safe(cnRoot, name)) == name));
-            tests.Run("Identical resources have pool and two-client hardlinks", () => { string a = Paths.Safe(setup.ClientDirectory("cn"), cnFiles.Entries[0].Name), b = Paths.Safe(setup.ClientDirectory("global"), glFiles.Entries[0].Name); Assert(Native.Stat(a).Id == Native.Stat(b).Id && Native.Stat(a).Links == 3); });
-            tests.Check("Executables retain independent inodes", Native.Stat(Path.Combine(setup.ClientDirectory("cn"), "YuanShen.exe")).Id != Native.Stat(Path.Combine(setup.ClientDirectory("global"), "GenshinImpact.exe")).Id);
-            tests.Check("Untracked runtime is preserved", File.ReadAllText(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")) == "personal runtime");
+            string resourcePath = Paths.Safe(cnRoot, cnFiles.Entries[0].Name);
+            var sharedFile = Native.Stat(resourcePath);
+            tests.Check("Identical resources have pool and two-client hardlinks",
+                sharedFile.Id == Native.Stat(Paths.Safe(globalRoot, glFiles.Entries[0].Name)).Id && sharedFile.Links == 3);
+            tests.Check("Executables retain independent inodes", Native.Stat(Path.Combine(cnRoot, "YuanShen.exe")).Id != Native.Stat(Path.Combine(globalRoot, "GenshinImpact.exe")).Id);
+            tests.Check("Untracked runtime is preserved", File.ReadAllText(screenshot) == "personal runtime");
             tests.Check("Read-only runtime survives update and backup cleanup", File.ReadAllText(readonlyRuntime) == "read-only runtime fixture" && (File.GetAttributes(readonlyRuntime) & FileAttributes.ReadOnly) != 0);
             tests.Check("Shared bytes download through CN manifest provider", fake.Requests.Any(x => x.StartsWith("https://cn.mihoyo.com/")) && !fake.Requests.Any(x => x.StartsWith("https://global.hoyoverse.com/")));
-            tests.Check("Successful transaction cleans only its backups", !File.Exists(Path.Combine(setup.DataDir, "transaction.json")) && !Directory.EnumerateFileSystemEntries(setup.BackupDir).Any());
+            tests.Check("Successful transaction cleans only its backups", !File.Exists(setup.Layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(setup.BackupDir).Any());
             int requests = fake.Requests.Count;
             await updater.Update();
             tests.Check("Up-to-date resource maintenance requires no download", fake.Requests.Count == requests);
-            string resourcePath = Paths.Safe(cnRoot, cnFiles.Entries[0].Name);
             string oldIdentity = Native.Stat(resourcePath).Id;
             string executableIdentity = Native.Stat(Path.Combine(cnRoot, "YuanShen.exe")).Id;
             Native.Copy(resourcePath, resourcePath);
@@ -172,7 +175,7 @@ internal static class ClientUpdateTests
             { Context = { IdleCheck = () => { } } })
         {
             tests.Check("Corrupt download aborts update", await FailsWithAsync(updater.Update));
-            tests.Check("Failed update retains both old versions and runtime", Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0" && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")));
+            tests.Check("Failed update retains both old versions and runtime", Paths.Version(cnRoot) == "2.0.0" && Paths.Version(globalRoot) == "2.0.0" && File.Exists(screenshot));
         }
         string obsolete = Path.Combine(setup.Layout.Stage("global"), "obsolete.tmp");
         File.WriteAllText(obsolete, "obsolete content from an interrupted attempt");
@@ -181,10 +184,11 @@ internal static class ClientUpdateTests
         {
             await retry.Update();
             tests.Check("Retry rebuilds staging without carrying obsolete files",
-                Paths.Version(setup.ClientDirectory("cn")) == "3.0.0" && Paths.Version(setup.ClientDirectory("global")) == "3.0.0" && !File.Exists(Path.Combine(setup.ClientDirectory("global"), "obsolete.tmp")) && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")));
+                Paths.Version(cnRoot) == "3.0.0" && Paths.Version(globalRoot) == "3.0.0" && !File.Exists(Path.Combine(globalRoot, "obsolete.tmp")) && File.Exists(screenshot));
         }
         string tripleRoot = Path.Combine(root, "ThreeClients");
         var triple = TestFixtures.Workspace(tripleRoot, "genshin", "global", "cn", "bili");
+        string tripleCn = triple.ClientDirectory("cn"), biliRoot = triple.ClientDirectory("bili");
         foreach (var client in triple.ClientsInOrder)
         {
             Directory.CreateDirectory(Path.Combine(client.Directory, client.Info.DataDirectory));
@@ -201,48 +205,45 @@ internal static class ClientUpdateTests
         var biliFiles = cnFiles with { Sdk = sdkInfo };
         var tripleData = new Dictionary<string, byte[]>(data) { [sdkInfo.Md5 + ".zip"] = sdkBytes };
         tests.Run("Optional Bili directory validates on the shared volume", triple.Validate);
-        tests.Check("Bili directory cannot overlap another client", FailsWith(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));
-        tests.Check("Partial Bili install is identified by its own channel", Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("bili"), true) && !Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("cn")));
-        string sdkPath = Path.Combine(triple.ClientDirectory("bili"), "YuanShen_Data", "Plugins", "PCGameSDK.dll");
+        tests.Check("Bili directory cannot overlap another client", FailsWith(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = tripleCn } : x).ToList() }).Validate()));
+        tests.Check("Partial Bili install is identified by its own channel", Discovery.IsChannel(biliRoot, genshin.Client("bili"), true) && !Discovery.IsChannel(biliRoot, genshin.Client("cn")));
+        string sdkPath = Path.Combine(biliRoot, "YuanShen_Data", "Plugins", "PCGameSDK.dll");
+        string officialSdk = Path.Combine(tripleCn, "YuanShen_Data", "Plugins", "PCGameSDK.dll");
         using (var updateThree = new Engine(triple, _ => { }, source: new MultiGameOfficial(genshin, new(manifests) { ["bili"] = biliFiles }, tripleData))
             { Context = { IdleCheck = () => { } } })
         {
             tests.Check("Three clients and verified Bili SDK commit together", (await updateThree.Update()).Version == cnFiles.Version);
             tests.Check("SDK download leaves an unrelated hardlinked part intact",
                 File.ReadAllText(existing) == "original" && Native.Stat(existing).Id == Native.Stat(part).Id);
-            var biliConfig = Paths.ReadConfig(triple.ClientDirectory("bili"));
+            var biliConfig = Paths.ReadConfig(biliRoot);
             tests.Check("Bili channel and SDK version remain independent",
                 biliConfig["channel"] == "14" && biliConfig["cps"] == "bilibili" && biliConfig["sdk_version"] == "5.0.4"
-                && Paths.ConfigValue(triple.ClientDirectory("cn"), "channel") == "1");
-            tests.Run("Three client paths and pool reference one resource", () =>
-            {
-                var a = Native.Stat(Paths.Safe(triple.ClientDirectory("global"), glFiles.Entries[0].Name));
-                Assert(a.Links == 4 && a.Id == Native.Stat(Paths.Safe(triple.ClientDirectory("cn"), cnFiles.Entries[0].Name)).Id && a.Id == Native.Stat(Paths.Safe(triple.ClientDirectory("bili"), biliFiles.Entries[0].Name)).Id);
-            });
-            tests.Check("Bili executable and login components are not shared", File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll")) && Native.Stat(sdkPath).Links == 1 && Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id != Native.Stat(Path.Combine(triple.ClientDirectory("bili"), "YuanShen.exe")).Id);
+                && Paths.ConfigValue(tripleCn, "channel") == "1");
+            var shared = Native.Stat(Paths.Safe(triple.ClientDirectory("global"), glFiles.Entries[0].Name));
+            tests.Check("Three client paths and pool reference one resource", shared.Links == 4
+                && shared.Id == Native.Stat(Paths.Safe(tripleCn, cnFiles.Entries[0].Name)).Id
+                && shared.Id == Native.Stat(Paths.Safe(biliRoot, biliFiles.Entries[0].Name)).Id);
+            tests.Check("Bili executable and login components are not shared",
+                File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(officialSdk) && Native.Stat(sdkPath).Links == 1
+                && Native.Stat(Path.Combine(tripleCn, "YuanShen.exe")).Id != Native.Stat(Path.Combine(biliRoot, "YuanShen.exe")).Id);
             var checkedAll = (await updateThree.CheckAsync()).Clients;
             var biliCheck = checkedAll.Single(x => x.Region == "bili");
             tests.Check("Local check includes Bili SDK files",
                 checkedAll.Count == 3 && biliCheck.VerifiedFiles == 4 && biliCheck.FailedFiles.Count == 0);
-            string officialExecutableId = Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id;
+            string officialExecutableId = Native.Stat(Path.Combine(tripleCn, "YuanShen.exe")).Id;
             File.WriteAllText(sdkPath, "corrupted login DLL fixture");
             checkedAll = (await updateThree.CheckAsync()).Clients;
             tests.Check("SDK corruption is detected independently",
                 checkedAll.Single(x => x.Region == "bili").FailedFiles.Count == 1);
             await updateThree.Update();
             tests.Check("Next update repairs SDK without modifying official login",
-                File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll")));
-            tests.Check("Repairing Bili does not rebuild the ready official client", Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id == officialExecutableId);
+                File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(officialSdk));
+            tests.Check("Repairing Bili does not rebuild the ready official client", Native.Stat(Path.Combine(tripleCn, "YuanShen.exe")).Id == officialExecutableId);
 
-            string tripleId = Guid.NewGuid().ToString("N");
-            var tripleItems = triple.ClientsInOrder.Select(x => new SwitchItem(x.Info.Id, x.Directory, triple.Layout.Stage(x.Info.Id), triple.Layout.Backup(tripleId, x.Info.Id), true)).ToList();
-            foreach (var item in tripleItems)
-            { Directory.CreateDirectory(item.Stage); Json.Write(Path.Combine(item.Stage, ".hoyo-shared-stage.json"), new StageMarker("HoYoShared", tripleId, item.Region, "genshin")); }
-            Directory.Move(tripleItems[0].Root, tripleItems[0].Backup);
-            Directory.Move(tripleItems[0].Stage, tripleItems[0].Root);
-            Directory.Move(tripleItems[1].Root, tripleItems[1].Backup);
-            Json.Write(Path.Combine(triple.DataDir, "transaction.json"), new Transaction(tripleId, "switching", tripleItems));
-            tests.Run("Interrupted three-client switch restores every old client", () => { updateThree.Transactions.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
+            TestFixtures.InterruptSwitch(triple);
+            updateThree.Transactions.Recover();
+            tests.Check("Interrupted three-client switch restores every old client",
+                triple.Clients.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login));
         }
         tests.Check("Channel SDK resources never enter the static pool", !genshin.CanShare(entry with { Category = "channel-sdk" }));
         foreach (var invalid in new[] { TestFixtures.SdkArchive("../outside.dll", login), TestFixtures.SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login, false) })

@@ -43,6 +43,27 @@ internal static class TestFixtures
         }
     }
 
+    // The first client has switched, the second is between renames, the rest are untouched.
+    public static Transaction InterruptSwitch(Workspace workspace)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        var layout = workspace.Layout;
+        var items = workspace.Clients.Select(x => new SwitchItem(x.Id, x.Directory,
+            layout.Stage(x.Id), layout.Backup(id, x.Id), true)).ToList();
+        foreach (var item in items)
+        {
+            Directory.CreateDirectory(item.Stage);
+            Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker),
+                new StageMarker(WorkspaceLayout.MarkerTool, id, item.Region, workspace.GameId));
+        }
+        Directory.Move(items[0].Root, items[0].Backup);
+        Directory.Move(items[0].Stage, items[0].Root);
+        Directory.Move(items[1].Root, items[1].Backup);
+        var transaction = new Transaction(id, "switching", items);
+        Json.Write(layout.TransactionFile, transaction);
+        return transaction;
+    }
+
     public static Entry InstallProgram(Workspace workspace)
     {
         var client = workspace.ClientsInOrder.Single();

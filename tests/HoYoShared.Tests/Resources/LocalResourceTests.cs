@@ -56,23 +56,13 @@ internal static class LocalResourceTests
                 Assert(engine.ClearCache().RemovedBytes >= bytes.Length && File.Exists(unknown)
                 && !Paths.Files(Path.Combine(settings.CacheDir, "rebuild")).Any(path => path.EndsWith(".data")));
             });
-            string id = Guid.NewGuid().ToString("N");
-            var items = new List<SwitchItem>();
-            foreach (var r in new[] { "global", "cn" })
-                items.Add(new(r, settings.ClientDirectory(r), settings.Layout.Stage(r), settings.Layout.Backup(id, r), true));
-            var tx = new Transaction(id, "switching", items);
-            foreach (var item in items)
-            {
-                File.WriteAllText(Path.Combine(item.Root, "old.txt"), item.Region);
-                Directory.CreateDirectory(item.Stage);
-                Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker), new StageMarker("HoYoShared", id, item.Region, "genshin"));
-            }
-            Directory.Move(items[0].Root, items[0].Backup);
-            Directory.Move(items[0].Stage, items[0].Root);
-            Directory.Move(items[1].Root, items[1].Backup);
-            Json.Write(settings.Layout.TransactionFile, tx);
-            tests.Run("Crash between directory renames rolls both clients back", () => { engine.Transactions.Recover(); Assert(File.ReadAllText(Path.Combine(settings.ClientDirectory("global"), "old.txt")) == "global" && File.ReadAllText(Path.Combine(settings.ClientDirectory("cn"), "old.txt")) == "cn"); Assert(Directory.Exists(items[0].Stage) && Directory.Exists(items[1].Stage)); });
-            Json.Write(settings.Layout.TransactionFile, tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] });
+            foreach (var client in settings.Clients)
+                File.WriteAllText(Path.Combine(client.Directory, "old.txt"), client.Id);
+            var tx = TestFixtures.InterruptSwitch(settings);
+            engine.Transactions.Recover();
+            tests.Check("Crash between directory renames rolls both clients back", tx.Items.All(item =>
+                File.ReadAllText(Path.Combine(item.Root, "old.txt")) == item.Region && Directory.Exists(item.Stage)));
+            Json.Write(settings.Layout.TransactionFile, tx with { Items = [tx.Items[0] with { Backup = Path.GetTempPath() }, tx.Items[1]] });
             tests.Check("Recovery refuses forged external backup path", FailsWith(engine.Transactions.Recover));
         }
         return tests.Passed;

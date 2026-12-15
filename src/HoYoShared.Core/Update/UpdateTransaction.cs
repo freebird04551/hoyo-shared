@@ -5,7 +5,7 @@ namespace HoYoShared.Core;
 internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePreparation resources) : IDisposable
 {
     readonly SharedPatches patches = new(context.Workspace);
-    readonly Dictionary<string, string?> originalClients = [];
+    readonly Dictionary<string, (string? Id, bool Empty)> originalClients = [];
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
@@ -64,25 +64,24 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     }
     void Validate(Transaction t)
     {
-        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.Clients.Count || t.Items.Any(x => x == null) || t.Items.Select(x => x.Region).Distinct().Count() != t.Items.Count || t.Items.Any(x => !c.Clients.Any(client => client.Id == x.Region)))
-            throw new IOException("更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。");
+        const string invalid = "更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。";
+        if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.Clients.Count)
+            throw new IOException(invalid);
+        var remaining = c.Clients.ToDictionary(client => client.Id, client => client.Directory);
         foreach (var x in t.Items)
         {
+            if (x?.Region == null || !remaining.Remove(x.Region, out var root)) throw new IOException(invalid);
             string[] paths = [x.Root, x.Stage, x.Backup];
             if (paths.Any(p => string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p)))
                 throw new IOException("更新记录中的路径无效，已保留现有文件。");
-            if (!Paths.Equal(x.Root, c.ClientDirectory(x.Region)) || !Paths.Equal(x.Stage, layout.Stage(x.Region)) || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
+            if (!Paths.Equal(x.Root, root) || !Paths.Equal(x.Stage, layout.Stage(x.Region))
+                || !Paths.Equal(x.Backup, layout.Backup(t.Id, x.Region)))
                 throw new IOException("更新记录中的目录与当前设置不一致，请确认资源目录。");
-            ValidatePaths(x);
-        }
-    }
-    static void ValidatePaths(SwitchItem item)
-    {
-        foreach (var path in new[] { item.Root, item.Stage, item.Backup })
-            if (File.Exists(path) || Native.IsReparsePoint(path) || !Paths.Equal(path, Paths.Canonical(path)))
+            if (paths.Any(p => File.Exists(p) || Native.IsReparsePoint(p) || !Paths.Equal(p, Paths.Canonical(p))))
                 throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");
-        if (!item.Existed && Directory.Exists(item.Backup))
-            throw new IOException("新安装的客户端不应有备份，已保留现有目录。");
+            if (!x.Existed && Directory.Exists(x.Backup))
+                throw new IOException("新安装的客户端不应有备份，已保留现有目录。");
+        }
     }
     void ConfirmTransaction(Transaction expected)
     {
@@ -93,14 +92,12 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     string? BackupIdentity(SwitchItem item, bool committed)
     {
         string? id = Directory.Exists(item.Backup) ? Native.CleanupId(item.Backup) : null;
-        if ((committed || id != null) && originalClients.TryGetValue(item.Region, out var original)
-            && original != id && original != id + ":empty")
+        if ((committed || id != null) && originalClients.TryGetValue(item.Region, out var original) && original.Id != id)
             throw new IOException("备份与原客户端目录不匹配，已停止操作。");
         return id;
     }
     (bool Switched, string? BackupId) RollbackState(Transaction t, SwitchItem item)
     {
-        ValidatePaths(item);
         bool root = Directory.Exists(item.Root), stage = Directory.Exists(item.Stage);
         string? backup = BackupIdentity(item, committed: false);
         bool switched = root && t.OwnsStage(item.Root, item.Region, c.GameId);
@@ -139,10 +136,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 if (state.Switched) Directory.Move(x.Root, x.Stage);
                 if (state.BackupId != null) Directory.Move(x.Backup, x.Root);
             }
-            Json.Write(layout.TransactionFile, t with
-            {
-                Phase = "building"
-            }, durable: true);
+            Json.Write(layout.TransactionFile, t with { Phase = "building" }, durable: true);
         }
         patches.Finish(t.Id, false, context.IdleCheck, context.TransactionBoundary);
     }
@@ -249,10 +243,10 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             foreach (var item in switching.Items)
             {
                 context.BeforeWrite(true);
-                progress.Report("切换目录：" + c.Game.Client(item.Region).Name, true);
+                var client = c.ClientsInOrder.Single(x => x.Info.Id == item.Region);
+                progress.Report("切换目录：" + client.Info.Name, true);
                 c.EnsureCurrent();
                 ConfirmTransaction(switching);
-                var client = c.ClientsInOrder.Single(x => x.Info.Id == item.Region);
                 if (Preflight.ClientIdentity(client) != originalClients[item.Region] || Directory.Exists(item.Backup)
                     || !Prepared(item.Stage, switching, item.Region))
                     throw new IOException("切换前游戏目录或暂存目录已变化，已停止操作。");
