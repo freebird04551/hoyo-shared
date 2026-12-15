@@ -3,11 +3,12 @@
 需要 Windows 10/11 x64 和 .NET 10 SDK（或兼容后续 SDK）。
 
 ~~~powershell
-dotnet build HoYoShared.slnx -c Release
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ~~~
 
-临时打包请使用独立目录，例如 `./scripts/build.ps1 -OutputDirectory ("work/build-" + [guid]::NewGuid().ToString("N"))`。默认输出在 `dist`。请勿将输出目录指向已有正式包，构建会替换同名 EXE、ZIP 和 SHA256 校验文件。构建脚本不运行测试。分发包包含运行库，无需另装 .NET。
+脚本先执行 Release 构建（警告视为错误），依次运行核心和界面回归，核对退出码、通过条数和最终汇总。任一环节失败即停止，性能基准和低磁盘专项需单独运行。通过后在独立暂存目录生成自包含的单文件 EXE，核对产品版本、ZIP 文件清单及每个文件的内容、EXE 和 ZIP 的 SHA256。
+
+临时打包请使用独立目录，例如 `./scripts/build.ps1 -OutputDirectory ("work/build-" + [guid]::NewGuid().ToString("N"))`。默认输出在 `dist`。校验通过后会依次替换同名 EXE、ZIP 和 SHA256 校验文件，请勿指向已有正式包。分发包包含运行库，无需另装 .NET。
 
 需要检查改动时，可在本机按需运行：
 
@@ -65,4 +66,4 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 
 `seekPenalty` 是乱序场景中目标设备报告的寻道开销，1 表示有，0 表示无，−1 表示未知。`writeOps` 是进程级逻辑写操作次数，包含元数据。比较写入顺序时，请在两版使用相同的新测试入口，旧测试程序缺少乱序负载。可在独立源码副本中仅将 `src/HoYoShared.Core/Resources/RebuildExecutor.cs` 换成 `347c0f3` 的版本，编译后将其测试 DLL 作为第四个参数。
 
-GitHub 不运行自动测试，提交、拉取请求和标签推送也不会自动触发工作流。需要发布时，在 Actions 的 Release 工作流中手动选择与程序版本一致的 `v*` 标签并运行；它只校对标签、打包和上传 EXE、ZIP 与 SHA256 校验文件。
+提交、拉取请求和标签推送不会自动触发工作流。需要发布时，在 Actions 的 Release 工作流中手动选择与程序版本一致的 `v*` 标签并运行。工作流核对标签后执行同一构建脚本，全部通过并找到对应更新日志才上传 EXE、ZIP 与 SHA256 校验文件。本地运行脚本不会上传文件。
