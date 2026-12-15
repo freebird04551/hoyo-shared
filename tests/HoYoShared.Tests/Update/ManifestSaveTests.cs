@@ -87,8 +87,9 @@ internal static class ManifestSaveTests
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");
         TestFixtures.InitializeClients(settings, "0.0.0");
-        using var source = new Source(settings.Game, manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" }] });
-        source.Manifest.Entries.Add(TestFixtures.InstallProgram(settings));
+        var client = manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" },
+            TestFixtures.InstallProgram(settings)] };
+        using var source = new MultiGameOfficial(settings.Game, new() { ["cn"] = client }, new() { ["original"] = [1, 2, 3] });
         using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
         engine.Update().GetAwaiter().GetResult();
         string legacy = Path.Combine(settings.DataDir, "hashes.json");
@@ -98,22 +99,15 @@ internal static class ManifestSaveTests
         string installed = settings.Layout.Manifest("cn");
         fingerprint = Native.Stat(installed).Fingerprint;
         engine.Update().GetAwaiter().GetResult();
-        tests.Check("A complete no-op update leaves the installed manifest untouched", Native.Stat(installed).Fingerprint == fingerprint && source.Downloads == 1);
-        source.Manifest.Entries[0] = source.Manifest.Entries[0] with { Download = new() { UrlPrefix = "https://changed.mihoyo.com" } };
+        tests.Check("A complete no-op update leaves the installed manifest untouched", Native.Stat(installed).Fingerprint == fingerprint && source.Requests.Count == 1);
+        client.Entries[0] = client.Entries[0] with { Download = new() { UrlPrefix = "https://changed.mihoyo.com" } };
         engine.Update().GetAwaiter().GetResult();
         tests.Check("A no-download update still saves changed metadata at the same game version", Native.Stat(installed).Fingerprint != fingerprint
-            && Json.Read<Manifest>(installed)!.Entries[0].Download.UrlPrefix == "https://changed.mihoyo.com" && source.Downloads == 1);
+            && Json.Read<Manifest>(installed)!.Entries[0].Download.UrlPrefix == "https://changed.mihoyo.com" && source.Requests.Count == 1);
         return tests.Passed;
     }
     sealed class CancelDuringSerialization(CancellationTokenSource cancellation)
     {
         public string Value { get { cancellation.Cancel(); return "changed"; } }
-    }
-    sealed class Source(GameDefinition game, Manifest manifest) : Official(game)
-    {
-        public Manifest Manifest { get; set; } = manifest;
-        public int Downloads;
-        public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(Manifest);
-        public override Task<byte[]> Get(string url, int limit, CancellationToken token) { Downloads++; return Task.FromResult<byte[]>([1, 2, 3]); }
     }
 }

@@ -150,6 +150,8 @@ public class Official : IDisposable
         var manifests = build.GetProperty("manifests").EnumerateArray().Where(item => wanted.Contains(item.GetProperty("matching_field").GetString()!)).ToArray();
         if (manifests.Select(x => x.GetProperty("matching_field").GetString()).Distinct().Count() != manifests.Length)
             throw new InvalidDataException("官方资源分类重复。");
+        if (manifests.Length != wanted.Count)
+            throw new InvalidDataException("官方清单分类缺失或路径重复。");
         var cachedManifests = new List<string>(manifests.Length);
         async Task<(string CacheName, List<Entry> Entries)> ReadCategory(JsonElement item)
         {
@@ -163,16 +165,8 @@ public class Official : IDisposable
             if (size <= 0 || size > 128 * 1024 * 1024)
                 throw new InvalidDataException("官方清单大小无效。");
             // Keep the original protobuf bytes so a cache hit can prove the official checksum.
-            byte[]? raw = null;
-            if (File.Exists(file) && new FileInfo(file).Length == 2L + (size + 2L) / 3 * 4)
-            {
-                try
-                {
-                    using var input = File.OpenRead(file);
-                    raw = JsonSerializer.Deserialize<byte[]>(input, Json.Options);
-                }
-                catch (JsonException) { /* Re-fetch a damaged cache. */ }
-            }
+            long encodedSize = 2L + (size + 2L) / 3 * 4; // Quoted Base64
+            var raw = Json.ReadCache<byte[]>(file, encodedSize);
             bool refresh = raw == null || raw.Length != size || Hashes.Digest(raw) != checksum;
             if (refresh)
             {
@@ -202,8 +196,7 @@ public class Official : IDisposable
                 cachedManifests.Add(cacheName);
                 entries.AddRange(files);
             }
-        if (!wanted.SetEquals(manifests.Select(item => item.GetProperty("matching_field").GetString()!)) ||
-            entries.Select(x => x.Name.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
+        if (entries.Select(x => x.Name.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
             throw new InvalidDataException("官方清单分类缺失或路径重复。");
         ChannelSdk? sdk = null;
         if (client.NeedsChannelSdk)

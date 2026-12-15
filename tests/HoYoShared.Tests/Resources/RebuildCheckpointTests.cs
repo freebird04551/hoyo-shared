@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using HoYoShared.Core;
 using ZstdSharp;
@@ -179,25 +178,7 @@ internal static class RebuildCheckpointTests
         {
             string crashRoot = Path.Combine(root, removeRecord ? "ProcessKillNoRecord" : "ProcessKill");
             Directory.CreateDirectory(crashRoot);
-            var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
-            foreach (string arg in new[] { typeof(RebuildCheckpointTests).Assembly.Location, "--rebuild-child", crashRoot, removeRecord.ToString() })
-                start.ArgumentList.Add(arg);
-            using (var child = Process.Start(start)!)
-            {
-                var error = child.StandardError.ReadToEndAsync();
-                var output = child.StandardOutput.ReadToEndAsync();
-                try
-                {
-                    var timer = Stopwatch.StartNew();
-                    while (!File.Exists(Path.Combine(crashRoot, "ready.json")) && !child.HasExited && timer.Elapsed < TimeSpan.FromSeconds(15))
-                        await Task.Delay(20);
-                    if (!File.Exists(Path.Combine(crashRoot, "ready.json")))
-                        throw new Exception("Resume child failed: " + (child.HasExited ? await error : "timeout"));
-                }
-                finally { if (!child.HasExited) child.Kill(true); await child.WaitForExitAsync(); }
-                _ = await error;
-                _ = await output;
-            }
+            CrashRecoveryTests.Interrupt("--rebuild-child", crashRoot, 15, removeRecord.ToString());
             var crashSettings = At(crashRoot);
             using (var source = new Source(crashSettings.Game))
             using (var engine = new Engine(crashSettings, _ => { }, source: source))
@@ -225,16 +206,12 @@ internal static class RebuildCheckpointTests
             return Task.FromResult(response);
         }
     }
-    sealed class Fragments(byte[] bytes) : Stream
+    sealed class Fragments(byte[] bytes) : ReadOnlyStream
     {
         int position;
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         { cancellationToken.ThrowIfCancellationRequested(); int count = Math.Min(113, Math.Min(buffer.Length, bytes.Length - position)); bytes.AsMemory(position, count).CopyTo(buffer); position += count; return ValueTask.FromResult(count); }
-        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).Result;
-        public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException(); public override long Position { get => position; set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException(); public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => position; set => throw new NotSupportedException(); }
     }
 }

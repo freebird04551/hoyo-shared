@@ -4,12 +4,12 @@ using HoYoShared.Core;
 
 internal static class CrashRecoveryTests
 {
-    public static int Child(string root, string gameId, string boundary)
+    public static int Child(string root, string gameId, string boundary, Official? source = null)
     {
         TestDirectory.RequireTestRoot(root);
         var settings = Workspace.Load(root);
         if (settings.GameId != gameId) throw new IOException("Unexpected crash-test game.");
-        using var engine = new Engine(settings, _ => { }, source: new Source(settings.Game))
+        using var engine = new Engine(settings, _ => { }, source: source ?? new Source(settings.Game))
         {
             Context = {
                 IdleCheck = () => { },
@@ -67,11 +67,13 @@ internal static class CrashRecoveryTests
         return tests.Passed;
     }
     internal static void Interrupt(Workspace settings, string boundary) =>
-        Interrupt("--crash-child", settings.Root, settings.GameId, boundary);
+        Interrupt("--crash-child", settings.Root, 20, settings.GameId, boundary);
 
-    internal static void Interrupt(string command, string root, params string[] arguments)
+    internal static void Interrupt(string command, string root, int timeoutSeconds, params string[] arguments)
     {
+        TestDirectory.RequireTestRoot(root);
         string ready = Path.Combine(root, "ready.json");
+        File.Delete(ready);
         var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
         start.ArgumentList.Add(typeof(CrashRecoveryTests).Assembly.Location);
         start.ArgumentList.Add(command);
@@ -83,7 +85,7 @@ internal static class CrashRecoveryTests
         try
         {
             var timer = Stopwatch.StartNew();
-            while (!File.Exists(ready) && !process.HasExited && timer.Elapsed < TimeSpan.FromSeconds(20)) Thread.Sleep(20);
+            while (!File.Exists(ready) && !process.HasExited && timer.Elapsed < TimeSpan.FromSeconds(timeoutSeconds)) Thread.Sleep(20);
             if (!File.Exists(ready))
                 throw new IOException(command + " did not reach " + string.Join(" ", arguments) + (process.HasExited ? ": " + error.GetAwaiter().GetResult() : " within timeout"));
         }

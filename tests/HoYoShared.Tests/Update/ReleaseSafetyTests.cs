@@ -58,10 +58,4 @@ internal static class ReleaseSafetyTests
         finally { File.SetAttributes(old, FileAttributes.Normal); File.SetAttributes(replacement, FileAttributes.Normal); }
         return tests.Passed;
     }
-    sealed class CountingSource(GameDefinition game) : Official(game)
-    {
-        public int Calls { get; private set; }
-        public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token)
-        { Calls++; throw new Exception("Network must not be reached"); }
-    }
 }

@@ -577,30 +577,6 @@ internal static class SharedPatchTests
         }
         return tests.Passed;
     }
-    public static int Child(string root, string phase)
-    {
-        TestDirectory.RequireTestRoot(root);
-        var settings = Workspace.Load(root);
-        using var source = new Source(true);
-        using var engine = new Engine(settings, _ => { }, source: source)
-        {
-            Context = {
-                IdleCheck = () => { },
-                TransactionBoundary = value =>
-                {
-                    if (value != phase)
-                        return;
-                    Json.Write(Path.Combine(root, "ready.json"), new { phase }, durable: true);
-                    Thread.Sleep(Timeout.Infinite);
-                }
-            }
-        };
-        engine.Update().GetAwaiter().GetResult();
-        return 1;
-    }
-    static void Interrupt(Workspace settings, string phase)
-    {
-        File.Delete(Path.Combine(settings.Root, "ready.json"));
-        CrashRecoveryTests.Interrupt("--patch-child", settings.Root, phase);
-    }
+    static void Interrupt(Workspace settings, string phase) =>
+        CrashRecoveryTests.Interrupt("--patch-child", settings.Root, 20, phase);
 }

@@ -9,15 +9,7 @@ internal static class StageFeedbackTests
         string root = Path.Combine(temporaryRoot, "StageFeedback");
         var game = GameCatalog.Get("genshin");
         var data = new Dictionary<string, byte[]>();
-        Entry Entry(string name, string text)
-        {
-            byte[] bytes = Encoding.UTF8.GetBytes(text);
-            string md5 = Hashes.Digest(bytes);
-            data[md5] = bytes;
-            return new() { Name = name, Md5 = md5, Size = bytes.Length,
-                Chunks = [new() { Id = md5, Md5 = md5, Size = bytes.Length, CompressedSize = bytes.Length }],
-                Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
-        }
+        Entry Entry(string name, string text) => data.AddFile(name, Encoding.UTF8.GetBytes(text));
         var manifests = game.Clients.Where(client => client.Id is "cn" or "global").ToDictionary(client => client.Id,
             client => new Manifest { Version = "2.0.0", Entries = [Entry(client.Executable, "program " + client.Id),
                 Entry(client.DataDirectory + "/StreamingAssets/a.blk", "shared a"), Entry(client.DataDirectory + "/StreamingAssets/b.blk", "shared b")] });

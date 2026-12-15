@@ -105,11 +105,8 @@ internal static class ProcessingTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream(request)) });
         }
     }
-    sealed class StalledStream(TaskCompletionSource? entered = null) : Stream
+    sealed class StalledStream(TaskCompletionSource? entered = null) : ReadOnlyStream
     {
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
         public override long Length => throw new NotSupportedException();
         public override long Position { get => 0; set => throw new NotSupportedException(); }
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
@@ -120,9 +117,6 @@ internal static class ProcessingTests
         }
         public override void Flush() => throw new NotSupportedException();
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
     sealed class Source(Workspace settings, byte[] data, Func<ClientInfo, Manifest> manifest) : Official(settings.Game)
     {

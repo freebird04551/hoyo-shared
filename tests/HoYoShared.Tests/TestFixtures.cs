@@ -98,6 +98,27 @@ internal static class TestFixtures
     };
 }
 
+internal sealed class MultiGameOfficial(GameDefinition game, Dictionary<string, Manifest> manifests, Dictionary<string, byte[]> data) : Official(game)
+{
+    public List<string> Requests { get; } = [];
+    public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifests[region]);
+    public override Task<byte[]> Get(string url, int limit, CancellationToken token)
+    {
+        lock (Requests) Requests.Add(url);
+        return Task.FromResult(data[url.Split('/').Last()]);
+    }
+}
+
+internal sealed class CountingSource(GameDefinition game) : Official(game)
+{
+    public int Calls { get; private set; }
+    public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token)
+    {
+        Calls++;
+        throw new InvalidOperationException("Network must not be reached.");
+    }
+}
+
 internal sealed class TestJournal(Action<string>? onCapture = null) : IChangeJournal
 {
     public JournalPoint Point = new(1, 0, 10);

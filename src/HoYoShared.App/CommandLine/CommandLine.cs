@@ -14,20 +14,19 @@ internal static class CommandLine
         AttachConsole(uint.MaxValue);
         var found = options.Detect || options.Root == null ? Discovery.Find(options.Root, options.Game) : null;
         var settings = found == null ? Workspace.Load(options.Root!) : found.Workspace;
-        var protectedPaths = new List<string>();
-        if (options.Root != null) protectedPaths.Add(options.Root);
-        if (found != null)
+        string? output = options.Output;
+        List<string> protectedPaths = [];
+        if (output != null)
         {
-            protectedPaths.Add(found.WorkRoot);
-            protectedPaths.AddRange(found.ClientDirectories.Values);
+            if (options.Root != null) protectedPaths.Add(options.Root);
+            if (settings != null)
+                protectedPaths.AddRange(settings.Clients.Select(c => c.Directory).Append(settings.Root));
+            if (found != null)
+                protectedPaths.AddRange(found.ClientDirectories.Values.Append(found.WorkRoot));
+            output = CheckOutput(output, protectedPaths);
         }
-        if (settings != null)
-        {
-            protectedPaths.Add(settings.Root);
-            protectedPaths.AddRange(settings.Clients.Select(c => c.Directory));
-        }
-        string? output = options.Output == null ? null : CheckOutput(options.Output, protectedPaths);
         object result;
+        int exitCode = 0;
         try
         {
             if (options.Detect) result = found!;
@@ -42,11 +41,12 @@ internal static class CommandLine
         }
         catch (Exception error)
         {
-            Write(new { error = error.Message }, output, protectedPaths, true);
-            return 1;
+            result = new { error = error.Message };
+            exitCode = 1;
         }
-        Write(result, output, protectedPaths);
-        return 0;
+        if (output != null) Json.Write(CheckOutput(output, protectedPaths), result);
+        (exitCode == 0 ? Console.Out : Console.Error).WriteLine(JsonSerializer.Serialize(result, Json.Options));
+        return exitCode;
     }
 
     public static int Error(Exception error)
@@ -68,11 +68,5 @@ internal static class CommandLine
             protectedPaths.Any(p => p.Length > 0 && Paths.Inside(actual, p)) || Library.Manages(actual))
             throw new IOException("结果文件不能位于游戏或管理目录中，也不能使用硬链接。");
         return path;
-    }
-
-    static void Write(object value, string? output, List<string> protectedPaths, bool error = false)
-    {
-        if (output != null) Json.Write(CheckOutput(output, protectedPaths), value);
-        (error ? Console.Error : Console.Out).WriteLine(JsonSerializer.Serialize(value, Json.Options));
     }
 }

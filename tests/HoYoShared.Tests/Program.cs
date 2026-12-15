@@ -3,7 +3,8 @@ if (args is ["--benchmark-worker", var benchmarkCase]) return Benchmark.Worker(b
 if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
 if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
 if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return RebuildCheckpointTests.Child(rebuildRoot, bool.Parse(removeRecord));
-if (args is ["--patch-child", var patchRoot, var patchPhase]) return SharedPatchTests.Child(patchRoot, patchPhase);
+if (args is ["--patch-child", var patchRoot, var patchPhase])
+    return CrashRecoveryTests.Child(patchRoot, "genshin", patchPhase, new SharedPatchTests.Source(true));
 
 int count = 0;
 using var directory = new TestDirectory();

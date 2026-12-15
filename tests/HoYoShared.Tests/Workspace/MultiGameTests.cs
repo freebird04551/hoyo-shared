@@ -161,14 +161,3 @@ internal static class MultiGameTests
         return tests.Passed;
     }
 }
-
-internal sealed class MultiGameOfficial(GameDefinition game, Dictionary<string, Manifest> manifests, Dictionary<string, byte[]> data) : Official(game)
-{
-    public List<string> Requests { get; } = [];
-    public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifests[region]);
-    public override Task<byte[]> Get(string url, int limit, CancellationToken token)
-    {
-        lock (Requests) Requests.Add(url);
-        return Task.FromResult(data[url.Split('/').Last()]);
-    }
-}

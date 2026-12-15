@@ -6,10 +6,11 @@ public static class Json
 {
     public static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     public static T? Read<T>(string path) => File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) : default;
-    internal static T? ReadCache<T>(string path)
+    internal static T? ReadCache<T>(string path, long? expectedLength = null)
     {
-        try
-        { return Read<T>(path); }
+        using var input = OpenExisting(path);
+        if (input == null || expectedLength.HasValue && input.Length != expectedLength) return default;
+        try { return JsonSerializer.Deserialize<T>(input, Options); }
         catch (JsonException) { return default; }
     }
     public static void Write<T>(string path, T value, bool durable = false)

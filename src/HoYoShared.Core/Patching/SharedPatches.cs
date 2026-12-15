@@ -31,17 +31,20 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (paths.Count(path => Native.TryStat(path)?.Id == info.Id) != info.Links)
             throw new IOException("共享文件包含未识别的引用，请保留恢复数据。");
     }
-    void ClearUndo(string transaction)
+    void ClearFinished(string transaction)
     {
-        string pending = Pending(transaction);
-        Independent(pending);
-        if (File.Exists(pending)) Native.DeleteName(pending);
+        foreach (string path in new[] { Records, Pending(transaction) })
+        {
+            Independent(path);
+            if (File.Exists(path)) Native.DeleteName(path);
+        }
         foreach (string file in Directory.EnumerateFiles(Root, transaction + "-*.undo"))
         {
             string name = Path.GetFileNameWithoutExtension(file)[(transaction.Length + 1)..];
             if (int.TryParse(name, out int index) && index >= 0 && name == index.ToString(System.Globalization.CultureInfo.InvariantCulture))
             { string safe = Paths.Safe(Root, Path.GetFileName(file)); Independent(safe); Native.DeleteName(safe); }
         }
+        Native.DeleteName(Finished);
     }
     bool Owned(bool create)
     {
@@ -64,19 +67,12 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (Native.TryStat(path) is { Links: not 1 })
             throw new IOException("局部更新恢复记录不能使用硬链接。");
     }
-    void ClearRecords()
-    {
-        string path = Records;
-        Independent(path);
-        if (File.Exists(path))
-            Native.DeleteName(path);
-    }
     string Save(Header header)
     {
         Independent(Journal);
         string payload = System.Text.Json.JsonSerializer.Serialize(header, Json.Options);
         var envelope = new Envelope(payload, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload))));
-        if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options).Length > 32 * 1024 * 1024)
+        if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options).Length > PatchJournal.MaximumBytes)
             throw new IOException("局部更新记录过大，已停止修改并保留恢复数据。");
         Json.Write(Journal, envelope, durable: true);
         return envelope.Digest;
@@ -97,7 +93,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             throw new IOException("局部更新日志状态冲突，请保留恢复数据。");
         string path = finished ? Finished : Journal;
         Independent(path);
-        if (new FileInfo(path).Length > 32L * 1024 * 1024)
+        if (new FileInfo(path).Length > PatchJournal.MaximumBytes)
             throw new IOException("局部更新记录过大。");
         var envelope = Json.Read<Envelope>(path) ?? throw new IOException("局部更新记录无法读取。");
         if (envelope.Payload == null || envelope.Digest != Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(envelope.Payload))))
@@ -341,11 +337,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (state == null)
         {
             if (transaction != null && File.Exists(Finished))
-            {
-                ClearRecords();
-                ClearUndo(transaction);
-                Native.DeleteName(Finished);
-            }
+                ClearFinished(transaction);
             return;
         }
         beforeWrite();
@@ -439,9 +431,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             boundary?.Invoke("patch-journal-cleared");
         }
         finally { foreach (var file in protectedFiles) file.Dispose(); Dispose(); }
-        ClearRecords();
-        ClearUndo(state.Transaction);
-        Native.DeleteName(Finished);
+        ClearFinished(state.Transaction);
     }
     public void Dispose() { foreach (var pin in verifiedFiles.Values) pin.Dispose(); verifiedFiles.Clear(); }
 }

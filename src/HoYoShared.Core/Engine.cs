@@ -183,9 +183,10 @@ public sealed class Engine : IDisposable
             if (c.Clients.FirstOrDefault(x => x.Id == client.Id) is { } installed)
             {
                 manifest = ResourceSelection.Apply(c.Game, client, installed.Directory, manifest);
+                var files = manifest.Files;
                 if (string.IsNullOrWhiteSpace(manifest.Version) ||
-                    !manifest.Files.Any(e => e.Size > 0 && e.Name.Equals(client.Executable, StringComparison.OrdinalIgnoreCase)) ||
-                    !manifest.Files.Any(e => e.Size > 0 && e.Name.Replace('\\', '/').StartsWith(client.DataDirectory + "/", StringComparison.OrdinalIgnoreCase)))
+                    !files.Any(e => e.Size > 0 && e.Name.Equals(client.Executable, StringComparison.OrdinalIgnoreCase)) ||
+                    !files.Any(e => e.Size > 0 && e.Name.Replace('\\', '/').StartsWith(client.DataDirectory + "/", StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException(client.Name + "清单缺少程序或游戏资源，已停止更新。");
             }
             if (client.NeedsChannelSdk && manifest.Sdk == null)
