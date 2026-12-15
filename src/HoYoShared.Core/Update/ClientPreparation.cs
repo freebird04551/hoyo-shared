@@ -4,7 +4,6 @@ namespace HoYoShared.Core;
 
 internal sealed class ClientPreparation(WorkspaceContext context, ResourcePreparation resources, SharedPool pool)
 {
-    IoScheduler io => resources.Scheduler;
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
@@ -86,7 +85,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         var pending = new List<Task<(Entry Entry, string Destination, bool Common)>>(2);
         async Task<(Entry, string, bool)> Rebuild(Entry entry, string destination, bool common)
         {
-            await resources.Reconstruct(sources.DownloadEntry(item, entry), destination, index, providers, hashes, cancellation.Token, io.Prefetch);
+            await resources.Reconstruct(sources.DownloadEntry(item, entry), destination, index, providers, hashes, cancellation.Token);
             return (entry, destination, common);
         }
         void Complete(Entry entry, string destination, bool common)
@@ -136,7 +135,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                     if (File.Exists(dest))
                         Native.DeleteName(dest);
                     pending.Add(Rebuild(e, dest, found.Common));
-                    if (pending.Count >= io.ParallelFiles)
+                    if (pending.Count >= resources.Scheduler.Policy.Files)
                         await CompleteNext();
                 }
             }

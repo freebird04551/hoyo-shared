@@ -96,8 +96,6 @@ internal sealed class IoScheduler(Func<string, (string Id, bool? Seeks)>? descri
     readonly Lane network = new(16, 8, 180), cpu = new(Math.Clamp(Environment.ProcessorCount, 1, 8), Math.Clamp(Environment.ProcessorCount / 2, 1, 4), 80);
     internal int ReservedBytes => memory.Used;
     public void Retry() => network.Backoff();
-    public int ParallelFiles => Policy.Files;
-    public int Prefetch => Policy.Files;
     public Task<IDisposable> Reserve(int bytes, CancellationToken token) { memory.Resize(Policy.PayloadBytes); return memory.Acquire(bytes, token); }
     internal IDisposable? TryReserve(int bytes) { memory.Resize(Policy.PayloadBytes); return memory.TryAcquire(bytes); }
     public Task<T> Network<T>(Func<Task<T>> operation, CancellationToken token, long bytes) => network.Run(operation, token, bytes, ceiling: Policy.Network);

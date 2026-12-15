@@ -9,15 +9,14 @@ internal sealed class ResourcePreparation : IDisposable
     {
         this.context = context;
         Resolver = new(context, reuse);
+        Rebuilds = new(context.Workspace, reuse);
         context.Official.Progress = value => { if (value.Retry) Scheduler.Retry(); context.Progress.Transfer(value); };
     }
-    readonly object cacheGate = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<(string, long), Lazy<Task<string>>> fileJobs = new();
     ResourceIndex? resourceIndex;
-    RebuildStore? rebuildStore;
     public IoScheduler Scheduler => reuse.Scheduler;
     public ResourceIndex Index => resourceIndex ??= new(c.DataDir);
-    public RebuildStore Rebuilds { get { lock (cacheGate) return rebuildStore ??= new(c, reuse); } }
+    public RebuildStore Rebuilds { get; }
     public void ResetJobs() => fileJobs.Clear();
     public void ClearReaders() { Resolver.Clear(); reuse.ClearHandles(); }
     public void PlanReads(ChunkDemand demand, Dictionary<(string, int), List<LocalChunk>> index)
@@ -79,10 +78,10 @@ internal sealed class ResourcePreparation : IDisposable
         }
         finally { scan.EndStage(); }
     }
-    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes, CancellationToken token, int parallelChunks)
+    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes, CancellationToken token)
     {
         ManifestParser.Validate(entry);
-        var executor = new RebuildExecutor(context, Resolver, Rebuilds, entry, index, providers, parallelChunks);
+        var executor = new RebuildExecutor(context, Resolver, Rebuilds, entry, index, providers, Scheduler.Policy.Files);
         if (hashes == null || !c.Game.CanShare(entry))
         { await executor.Run(target, hashes, token); return; }
         var key = (entry.Md5, entry.Size);

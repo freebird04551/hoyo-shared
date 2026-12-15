@@ -9,7 +9,7 @@ internal static class TestFixtures
         Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
     {
         try
-        { await engine.Resources.Reconstruct(entry, target, index, providers, hashes, engine.Context.Token, 8); }
+        { await engine.Resources.Reconstruct(entry, target, index, providers, hashes, engine.Context.Token); }
         finally { engine.Resources.Resolver.Clear(); }
     }
 
