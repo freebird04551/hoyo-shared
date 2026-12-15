@@ -29,20 +29,17 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
     async Task<ReadOnlyMemory<byte>> ReadChunk(Entry entry, Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> cnProviders, CancellationToken token, LocalReadPlan? plan)
     {
         token.ThrowIfCancellationRequested();
-        if (await reuse.Read(chunk, token) is { } reused)
-            return reused;
-        if (index.TryGetValue((chunk.Md5, chunk.Size), out var locations))
+        if (reuse.Hot(chunk, promote: true) is { } hot) return hot;
+        foreach (var (location, registered) in Locations(chunk, index))
         {
-            foreach (var loc in locations)
+            var reader = registered ? reuse.RangeReader : localChunks;
+            try
             {
-                try
-                {
-                    var raw = await io.Read(loc.Path, loc.Offset, () => localChunks.Read(loc.Path, loc.Offset, chunk.Size, token, plan), token);
-                    if (Hashes.DigestMemory(raw) == chunk.Md5)
-                        return raw;
-                }
-                catch (IOException) { }
+                var raw = await io.Read(location.Path, location.Offset,
+                    () => reader.Read(location.Path, location.Offset, chunk.Size, token, registered ? null : plan), token);
+                if (Hashes.DigestMemory(raw) == chunk.Md5) return raw;
             }
+            catch (IOException) { }
         }
         if (await io.Run(c.CacheDir, () => chunkCache.Read(chunk, token, (read, total) => progress.Bytes($"读取缓存块 · {entry.Name}", read, total)), token) is { } cached)
             return cached;
@@ -71,11 +68,13 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
                 else
                 {
                     bool found = false;
-                    foreach (var candidate in Locations(chunk, index))
+                    foreach (var (location, registered) in Locations(chunk, index))
                     {
+                        bool partial = registered && location.Path.EndsWith(".data", StringComparison.OrdinalIgnoreCase)
+                            && Paths.Inside(location.Path, c.Layout.Rebuild);
                         try
                         {
-                            using var source = new StreamedBlock(candidate.Location.Path, candidate.Location.Offset, chunk, writable: candidate.Partial);
+                            using var source = new StreamedBlock(location.Path, location.Offset, chunk, writable: partial);
                             await source.CopyTo(session, at, Write, io, shared);
                             found = true;
                             break;
@@ -90,10 +89,10 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
         }
         catch (BlockWriteFailure error) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException!).Throw(); throw; }
     }
-    IEnumerable<(LocalChunk Location, bool Partial)> Locations(Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index)
+    IEnumerable<(LocalChunk Location, bool Registered)> Locations(Chunk chunk, Dictionary<(string, int), List<LocalChunk>> index)
     {
         foreach (var range in reuse.Locations(chunk))
-            yield return (range, range.Path.EndsWith(".data", StringComparison.OrdinalIgnoreCase) && Paths.Inside(range.Path, c.Layout.Rebuild));
+            yield return (range, true);
         if (index.TryGetValue((chunk.Md5, chunk.Size), out var installed))
             foreach (var range in installed) yield return (range, false);
     }

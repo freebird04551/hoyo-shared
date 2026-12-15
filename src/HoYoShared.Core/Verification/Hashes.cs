@@ -7,7 +7,8 @@ namespace HoYoShared.Core;
 
 public sealed class Hashes : IDisposable
 {
-    public static bool IsDigest(string value) => value.Length == 32 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    public static bool IsDigest(string? value) => value is { Length: 32 }
+        && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     readonly HashIndex index;
     readonly UsnTracker usn = new();
     readonly object gate = new();

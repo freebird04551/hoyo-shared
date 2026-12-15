@@ -12,7 +12,7 @@ internal static class LocalResourceTests
         foreach (var p in new[] { settings.ClientDirectory("global"), settings.ClientDirectory("cn"), settings.DataDir, settings.CacheDir, settings.SharedDir, settings.BackupDir })
             Directory.CreateDirectory(p);
         tests.Run("Same NTFS volume configuration", settings.Validate);
-        tests.Run("Reject overlapping configuration", () => Throws(() => new Workspace(settings.Root, settings.Config with { Clients = [new("cn", settings.ClientDirectory("global")), new("global", settings.ClientDirectory("global"))] }).Validate()));
+        tests.Check("Reject overlapping configuration", FailsWith(() => new Workspace(settings.Root, settings.Config with { Clients = [new("cn", settings.ClientDirectory("global")), new("global", settings.ClientDirectory("global"))] }).Validate()));
         string source = Path.Combine(root, "source.dat"), linked = Path.Combine(root, "linked.dat");
         File.WriteAllBytes(source, bytes);
         tests.Run("Native hardlink identity", () => { Native.Link(source, linked); Assert(Native.Stat(source).Id == Native.Stat(linked).Id && Native.Stat(source).Links == 2); });
@@ -29,7 +29,8 @@ internal static class LocalResourceTests
             { Paths.DeleteTree(backup, root); Assert(File.ReadAllBytes(retained).SequenceEqual(bytes) && (File.GetAttributes(retained) & FileAttributes.ReadOnly) != 0 && Native.Stat(retained).Links == 1); }
             finally { File.SetAttributes(retained, FileAttributes.Normal); }
         });
-        tests.Run("Lock excludes second manager", () => { using var first = WorkspaceLease.Acquire(settings); Throws(() => { using var second = WorkspaceLease.Acquire(settings); }); });
+        using (var first = WorkspaceLease.Acquire(settings))
+            tests.Check("Lock excludes second manager", FailsWith(() => { using var second = WorkspaceLease.Acquire(settings); }));
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         TestFixtures.IndexAll(index, new()
         {
@@ -42,7 +43,7 @@ internal static class LocalResourceTests
             Directory.CreateDirectory(Path.Combine(settings.CacheDir, "chunks"));
             File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
             await tests.RunAsync("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []));
-            await tests.RunAsync("Final file checksum rejects corrupt reconstruction", () => ThrowsAsync(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, [])));
+            tests.Check("Final file checksum rejects corrupt reconstruction", await FailsWithAsync(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, [])));
             tests.Check("Failed reconstruction removes temporary file", !File.Exists(Path.Combine(root, "bad.dat.hoyo-part")));
             tests.Run("Cache cleaner removes owned partial data and preserves unrelated files", () =>
             {
@@ -67,7 +68,8 @@ internal static class LocalResourceTests
             Directory.Move(items[1].Root, items[1].Backup);
             Json.Write(settings.Layout.TransactionFile, tx);
             tests.Run("Crash between directory renames rolls both clients back", () => { engine.Transactions.Recover(); Assert(File.ReadAllText(Path.Combine(settings.ClientDirectory("global"), "old.txt")) == "global" && File.ReadAllText(Path.Combine(settings.ClientDirectory("cn"), "old.txt")) == "cn"); Assert(Directory.Exists(items[0].Stage) && Directory.Exists(items[1].Stage)); });
-            tests.Run("Recovery refuses forged external backup path", () => { Json.Write(settings.Layout.TransactionFile, tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] }); Throws(engine.Transactions.Recover); });
+            Json.Write(settings.Layout.TransactionFile, tx with { Items = [items[0] with { Backup = Path.GetTempPath() }, items[1]] });
+            tests.Check("Recovery refuses forged external backup path", FailsWith(engine.Transactions.Recover));
         }
         return tests.Passed;
     }

@@ -108,7 +108,8 @@ internal static class BatchedVerificationTests
                 byte[] owner = new byte[4 * 1024 * 1024]; owner[0] = (byte)item.i;
                 reuse.Remember(item.chunk, owner.AsMemory(0, 1));
             }
-            tests.Check("Tiny slices are charged for their full backing arrays within the hot-cache budget", await reuse.Read(chunks[0], default) == null && (await reuse.Read(chunks[^1], default))!.Value.Span[0] == 16);
+            tests.Check("Tiny slices are charged for their full backing arrays within the hot-cache budget",
+                reuse.Hot(chunks[0], promote: true) == null && reuse.Hot(chunks[^1], promote: true)!.Value.Span[0] == 16);
         }
         using (var reuse = new BlockReuse(new MemoryPolicy(() => 1L << 30)))
         {
@@ -125,7 +126,7 @@ internal static class BatchedVerificationTests
                 byte[] other = new byte[4 * 1024 * 1024]; other[0] = (byte)i;
                 reuse.Remember(new Chunk { Size = 1, Md5 = Hashes.Digest([other[0]]) }, other.AsMemory(0, 1));
             }
-            tests.Check("Slices of one window count its backing storage once without evicting useful blocks", (await reuse.Read(firstChunk!, default))!.Value.Span[0] == 128);
+            tests.Check("Slices of one window count its backing storage once without evicting useful blocks", reuse.Hot(firstChunk!, promote: true)!.Value.Span[0] == 128);
         }
         string indexData = Path.Combine(root, "Targeted");
         string special = "quoted' OR 1=1 --", digest = Hashes.Digest(bytes);

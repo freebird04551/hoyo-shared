@@ -31,23 +31,15 @@ internal static class TestFixtures
     public static (byte[] Bytes, Entry Entry) LocalResource()
     {
         var bytes = "reusable game resource fixture"u8.ToArray();
-        var digest = Hashes.Digest(bytes);
-        return (bytes, new Entry
-        {
-            Name = "GenshinImpact_Data/StreamingAssets/AssetBundles/a.blk",
-            Size = bytes.Length,
-            Md5 = digest,
-            Chunks = [new() { Id = "chunk-id", Md5 = digest, Size = bytes.Length, CompressedSize = bytes.Length }]
-        });
+        return (bytes, FileEntry("GenshinImpact_Data/StreamingAssets/AssetBundles/a.blk", bytes, "", "chunk-id"));
     }
 
     public static void InitializeClients(Workspace workspace, string version)
     {
-        foreach (var client in workspace.Clients)
+        foreach (var client in workspace.ClientsInOrder)
         {
-            var info = workspace.Game.Client(client.Id);
-            Directory.CreateDirectory(Path.Combine(client.Directory, info.DataDirectory));
-            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version={version}\nchannel={info.Channel}\n");
+            Directory.CreateDirectory(Path.Combine(client.Directory, client.Info.DataDirectory));
+            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version={version}\nchannel={client.Info.Channel}\n");
         }
     }
 
@@ -79,13 +71,13 @@ internal static class TestFixtures
         return entry;
     }
 
-    public static Entry FileEntry(string name, byte[] data, string prefix = "https://fixture.mihoyo.com")
+    public static Entry FileEntry(string name, byte[] data, string prefix = "https://fixture.mihoyo.com", string? chunkId = null)
     {
         string digest = Hashes.Digest(data);
         return new()
         {
             Name = name, Md5 = digest, Size = data.Length,
-            Chunks = [new() { Id = digest, Md5 = digest, Size = data.Length, CompressedSize = data.Length }],
+            Chunks = [new() { Id = chunkId ?? digest, Md5 = digest, Size = data.Length, CompressedSize = data.Length }],
             Download = new() { UrlPrefix = prefix }
         };
     }

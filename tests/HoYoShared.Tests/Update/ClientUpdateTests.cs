@@ -121,7 +121,7 @@ internal static class ClientUpdateTests
             var result = await ManagerActions.ExecuteAsync(setup, ManagerAction.Check, _ => { });
             Assert(result is CheckResult { Clients.Count: 2 } check && check.Clients[0].FailedFiles.Count == 0);
         });
-        await tests.RunAsync("Shared operation entry rejects unknown actions", () => ThrowsAsync(() => ManagerActions.ExecuteAsync(setup, (ManagerAction)999, _ => { })));
+        tests.Check("Shared operation entry rejects unknown actions", await FailsWithAsync(() => ManagerActions.ExecuteAsync(setup, (ManagerAction)999, _ => { })));
 
         var mixed = TestFixtures.Workspace(Path.Combine(root, "MixedSeparators"), genshin.Id, "cn");
         TestFixtures.InitializeClients(mixed, "1.0.0");
@@ -179,7 +179,7 @@ internal static class ClientUpdateTests
         using (var updater = new Engine(setup, _ => { }, source: new MultiGameOfficial(genshin, next, new() { [retryId] = "corrupt delivery"u8.ToArray() }))
             { Context = { IdleCheck = () => { } } })
         {
-            await tests.RunAsync("Corrupt download aborts update", () => ThrowsAsync(() => updater.Update()));
+            tests.Check("Corrupt download aborts update", await FailsWithAsync(updater.Update));
             tests.Check("Failed update retains both old versions and runtime", Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0" && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")));
         }
         string obsolete = Path.Combine(setup.Layout.Stage("global"), "obsolete.tmp");
@@ -211,7 +211,7 @@ internal static class ClientUpdateTests
         var biliFiles = cnFiles with { Sdk = sdkInfo };
         var tripleData = new Dictionary<string, byte[]>(data) { [sdkInfo.Md5 + ".zip"] = sdkBytes };
         tests.Run("Optional Bili directory validates on the shared volume", triple.Validate);
-        tests.Run("Bili directory cannot overlap another client", () => Throws(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));
+        tests.Check("Bili directory cannot overlap another client", FailsWith(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = triple.ClientDirectory("cn") } : x).ToList() }).Validate()));
         tests.Check("Partial Bili install is identified by its own channel", Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("bili"), true) && !Discovery.IsChannel(triple.ClientDirectory("bili"), genshin.Client("cn")));
         string sdkPath = Path.Combine(triple.ClientDirectory("bili"), "YuanShen_Data", "Plugins", "PCGameSDK.dll");
         using (var updateThree = new Engine(triple, _ => { }, source: new MultiGameOfficial(genshin, new(manifests) { ["bili"] = biliFiles }, tripleData))
@@ -261,7 +261,7 @@ internal static class ClientUpdateTests
         {
             var package = Package(invalid);
             using var badSource = new MultiGameOfficial(genshin, manifests, new() { [package.Md5 + ".zip"] = invalid });
-            await tests.RunAsync("Malformed SDK package is rejected before game mutation", () => ThrowsAsync(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5), genshin).Resolve(biliFiles with { Sdk = package }, _ => { }, default)));
+            tests.Check("Malformed SDK package is rejected before game mutation", await FailsWithAsync(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5), genshin).Resolve(biliFiles with { Sdk = package }, _ => { }, default)));
         }
         return tests.Passed;
     }

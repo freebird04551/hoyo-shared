@@ -149,6 +149,18 @@ internal static class ChunkCacheAndReadWindowTests
             await engine.Reconstruct(rebuilt, target, fallback, []);
             tests.Check("A corrupt member of a batched read falls back independently without discarding valid members", source.Requests == 0 && Hashes.Digest(target) == rebuilt.Md5);
         }
+        using (var source = new CompressedSource(resume.Game, encoded))
+        using (var engine = new Engine(resume, _ => { }, source: source))
+        using (var writer = File.Open(damaged, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+        {
+            var resolver = engine.Resources.Resolver;
+            resolver.Reuse.Register(damaged, rebuilt.Chunks);
+            var second = await resolver.Buffered(rebuilt, parts[1], [], [], null, default);
+            var first = await resolver.Buffered(rebuilt, parts[0], new() { [(parts[0].Md5, parts[0].Size)] = [new(localPath, 0)] }, [], null, default);
+            tests.Check("Writable registered ranges are checked before falling back to installed blocks",
+                source.Requests == 0 && first.Span.SequenceEqual(localBytes.AsSpan(0, 4096))
+                && second.Span.SequenceEqual(localBytes.AsSpan(4096, 4096)) && resolver.Reuse.Hot(parts[1]) != null);
+        }
         byte[] large = new byte[ChunkResolver.StreamThreshold];
         new Random(35).NextBytes(large);
         string intact = Path.Combine(root, "large-valid");

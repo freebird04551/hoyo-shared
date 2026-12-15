@@ -76,7 +76,7 @@ internal static class LocalChunkReaderTests
         tests.Check("Local source handles are released before switching and deleting the previous client", source.Requests.Count == 0 && !File.Exists(original) && !File.Exists(layout.TransactionFile)
             && latest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         var index = new Dictionary<(string, int), List<LocalChunk>> { [(Hashes.Digest(content), content.Length)] = [new(path, 0)] };
-        var standalone = new Entry { Name = "standalone.bin", Size = content.Length, Md5 = Hashes.Digest(content), Chunks = [new() { Id = "local", Md5 = Hashes.Digest(content), Size = content.Length, CompressedSize = content.Length }] };
+        var standalone = TestFixtures.FileEntry("standalone.bin", content, "", "local");
         await engine.Reconstruct(standalone, Path.Combine(root, "standalone.bin"), index, []);
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             tests.Check("Standalone reconstruction closes source handles while the engine remains alive", exclusive.Length == content.Length);

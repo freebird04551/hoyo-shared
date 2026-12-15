@@ -52,7 +52,7 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
     {
         if (!ValidateRoot(false))
             return 0;
-        reuse.ClearHandles();
+        reuse.RangeReader.Clear();
         long removed = 0;
         foreach (string path in Directory.EnumerateFiles(Root))
         {
@@ -297,7 +297,7 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
             flushed = true;
             file.Dispose();
             closed = true;
-            reuse.ClearHandles();
+            reuse.RangeReader.Clear();
         }
         public void Published(string target)
         {

@@ -16,9 +16,10 @@ internal static class SoftwareUpdateTests
     static string Release(string tag, bool draft = false, bool prerelease = false) => JsonSerializer.Serialize(new { tag_name = tag, draft, prerelease, html_url = "https://example.invalid/untrusted" });
     public static async Task Run()
     {
-        static async Task<bool> Rejected(Func<Task> action)
+        static async Task<bool> Rejected(string content, HttpStatusCode status = HttpStatusCode.OK)
         {
-            try { await action(); return false; }
+            var handler = new Handler((_, _) => Task.FromResult(Response(content, status)));
+            try { await SoftwareUpdates.Check(default, handler); return false; }
             catch (Exception error) when (error is IOException or HttpRequestException) { return true; }
         }
         var handler = new Handler((_, _) => Task.FromResult(Response(Release("v0.10.0"))));
@@ -30,12 +31,11 @@ internal static class SoftwareUpdateTests
         Assert("The current software version has the same three-component format as releases", SoftwareUpdates.CurrentVersion.Build >= 0 && SoftwareUpdates.CurrentVersion.Revision == -1);
         foreach (string invalid in new[] { "{bad JSON", "null", "[]", "{}", Release("v1.0.0", draft: true), Release("v1.0.0", prerelease: true), Release("v1.0.0-rc.1"), Release("v1.0"), Release("v1.0.0.1"), Release(""), Release("v01.0.0") })
             Assert("Malformed or non-release metadata is never reported as an up-to-date result: " + invalid,
-                await Rejected(() => SoftwareUpdates.Check(default, new Handler((_, _) => Task.FromResult(Response(invalid))))));
+                await Rejected(invalid));
         foreach (var code in new[] { HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests, HttpStatusCode.NotFound, HttpStatusCode.InternalServerError, HttpStatusCode.Redirect })
             Assert("GitHub errors are not interpreted as no available update: " + code,
-                await Rejected(() => SoftwareUpdates.Check(default, new Handler((_, _) => Task.FromResult(Response("{}", code))))));
-        Assert("Oversized release metadata has a bounded response buffer", await Rejected(() => SoftwareUpdates.Check(default,
-            new Handler((_, _) => Task.FromResult(Response(new string('x', 1024 * 1024 + 1)))))));
+                await Rejected("{}", code));
+        Assert("Oversized release metadata has a bounded response buffer", await Rejected(new string('x', 1024 * 1024 + 1)));
         using (var cancellation = new CancellationTokenSource())
         {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

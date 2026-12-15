@@ -3,7 +3,7 @@ using HoYoShared.Core;
 
 internal static class ProcessingTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "Processing");
@@ -40,14 +40,14 @@ internal static class ProcessingTests
 
         var networkEvents = new List<TransferProgress>();
         using (var network = new Official(GameCatalog.Get("genshin"), new Handler(_ => new MemoryStream(content))) { Progress = networkEvents.Add })
-            tests.Check("Official downloads report received bytes without a live network", network.Get("https://fixture.mihoyo.com/a", content.Length, default).GetAwaiter().GetResult().SequenceEqual(content)
+            tests.Check("Official downloads report received bytes without a live network", (await network.Get("https://fixture.mihoyo.com/a", content.Length, default)).SequenceEqual(content)
                 && networkEvents.Any(x => x.Bytes > 0 && x.Bytes < content.Length) && networkEvents[^1].Bytes == content.Length);
         var stalled = new Handler(_ => new StalledStream());
         int retries = 0;
         using (var network = new Official(GameCatalog.Get("genshin"), stalled) { ReadTimeout = TimeSpan.FromMilliseconds(25), RetryDelay = _ => TimeSpan.Zero, Progress = x => { if (x.Retry) retries++; } })
         {
-            bool timedOut = TestRun.FailsWith<TimeoutException>(
-                () => network.Get("https://fixture.mihoyo.com/stalled", 1024, default).GetAwaiter().GetResult());
+            bool timedOut = await TestRun.FailsWithAsync(
+                () => network.Get("https://fixture.mihoyo.com/stalled", 1024, default), e => e is TimeoutException);
             tests.Check("A response body that stops returning data has a bounded timeout and retry count", timedOut && stalled.Calls == 4 && retries == 3);
         }
         using (var cancellation = new CancellationTokenSource())
@@ -56,31 +56,35 @@ internal static class ProcessingTests
             var handler = new Handler(_ => new StalledStream(entered));
             using var network = new Official(GameCatalog.Get("genshin"), handler);
             var pending = network.Get("https://fixture.mihoyo.com/cancel", 1024, cancellation.Token);
-            entered.Task.GetAwaiter().GetResult(); cancellation.Cancel();
-            tests.Check("Cancelling a pending response body exits without retrying", TestRun.FailsWith<OperationCanceledException>(() => pending.GetAwaiter().GetResult()) && handler.Calls == 1);
+            await entered.Task;
+            cancellation.Cancel();
+            tests.Check("Cancelling a pending response body exits without retrying",
+                await TestRun.FailsWithAsync(() => pending, e => e is OperationCanceledException) && handler.Calls == 1);
         }
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Workspace"), "genshin", "cn", "global");
         byte[] small = [1, 2, 3, 4];
-        Entry Entry(string name) => new() { Name = name, Size = small.Length, Md5 = Hashes.Digest(small), Chunks = [new() { Id = "chunk", Md5 = Hashes.Digest(small), Size = small.Length, CompressedSize = small.Length }], Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
+        Entry Entry(string name) => TestFixtures.FileEntry(name, small, chunkId: "chunk");
         Manifest Manifest(ClientInfo client) => new() { Version = "1.0.0", Entries = [Entry(client.Executable), Entry(client.DataDirectory + "/StreamingAssets/AssetBundles/resource.blk")] };
         using var fixture = new Source(settings, small, Manifest);
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, fixture))
-            tests.Check("Cancellation during final reconstruction validation keeps the destination unmodified", TestRun.FailsWith<OperationCanceledException>(() => engine.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []).GetAwaiter().GetResult())
+            tests.Check("Cancellation during final reconstruction validation keeps the destination unmodified",
+                await TestRun.FailsWithAsync(() => engine.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []), e => e is OperationCanceledException)
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { Context = { IdleCheck = () => { } } })
-            tests.Check("Completion state is not published before cancellable pool maintenance has finished", TestRun.FailsWith<OperationCanceledException>(() => engine.Update().GetAwaiter().GetResult()) && !messages.Any(x => x.Contains("已就绪")));
+            tests.Check("Completion state is not published before cancellable pool maintenance has finished",
+                await TestRun.FailsWithAsync(engine.Update, e => e is OperationCanceledException) && !messages.Any(x => x.Contains("已就绪")));
         using (var engine = new Engine(settings, messages.Add, source: fixture) { Context = { IdleCheck = () => { } } })
         {
             string oldState = Path.Combine(settings.DataDir, "state.json");
             File.WriteAllText(oldState, "untouched");
-            var result = engine.Update().GetAwaiter().GetResult();
+            var result = await engine.Update();
             tests.Check("An update cancelled after commit can resume through sharing and cleanup", result.SharedFiles > 0 && !File.Exists(settings.Layout.TransactionFile)
                 && messages.Any(x => x.StartsWith("共享资源检查完成")) && messages.Any(x => x.StartsWith("保存已安装资源清单")));
-            engine.CheckAsync().GetAwaiter().GetResult();
+            await engine.CheckAsync();
             tests.Check("No reads or writes depend on a historical state file", File.ReadAllText(oldState) == "untouched");
             messages.Clear(); engine.Usage();
             tests.Check("Disk usage scans have explicit start and completion feedback", messages[0].StartsWith("正在统计游戏") && messages[^1].StartsWith("占用统计完成"));

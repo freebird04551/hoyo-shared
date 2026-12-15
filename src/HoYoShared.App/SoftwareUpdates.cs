@@ -8,6 +8,7 @@ namespace HoYoShared.App;
 internal static class SoftwareUpdates
 {
     internal const string ReleasePage = "https://github.com/freebird04551/hoyo-shared/releases/latest";
+    const string InvalidMetadata = "无法读取软件版本信息，请稍后重试。";
     internal static readonly Version CurrentVersion = Version.Parse(typeof(SoftwareUpdates).Assembly.GetName().Version!.ToString(3));
 
     public static async Task<Version> Check(CancellationToken token, HttpMessageHandler? handler = null)
@@ -29,13 +30,13 @@ internal static class SoftwareUpdates
                 || !data.TryGetProperty("draft", out var draft) || draft.ValueKind != JsonValueKind.False
                 || !data.TryGetProperty("prerelease", out var prerelease) || prerelease.ValueKind != JsonValueKind.False
                 || !data.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String)
-                throw new IOException("无法读取软件版本信息，请稍后重试。");
+                throw new IOException(InvalidMetadata);
             string number = tag.GetString()!;
             if (number.StartsWith('v')) number = number[1..];
             if (!Version.TryParse(number, out var version) || version.Build < 0 || version.Revision >= 0 || number != version.ToString(3))
-                throw new IOException("无法读取软件版本信息，请稍后重试。");
+                throw new IOException(InvalidMetadata);
             return version;
         }
-        catch (JsonException error) { throw new IOException("无法读取软件版本信息，请稍后重试。", error); }
+        catch (JsonException error) { throw new IOException(InvalidMetadata, error); }
     }
 }

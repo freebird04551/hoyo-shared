@@ -17,7 +17,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
             return manifest;
         var progress = new StageProgress(report);
         progress.Report("校验 B服登录组件缓存…", true);
-        if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > ChannelSdk.MaxArchiveBytes)
+        if (!sdk.HasValidArchiveInfo)
             throw new InvalidDataException("登录组件的下载信息无效。");
         string directory = Paths.Safe(Root, sdk.Md5);
         var saved = Json.ReadCache<SdkCacheMarker>(Paths.Safe(directory, MarkerFile));
@@ -117,7 +117,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
         {
             token.ThrowIfCancellationRequested();
             if (file == null || file.Category != "channel-sdk" || !Allowed(sdk, file.Name)
-                || file.Md5 == null || !Hashes.IsDigest(file.Md5) || !remaining.TryAdd(file.Name, file))
+                || !Hashes.IsDigest(file.Md5) || !remaining.TryAdd(file.Name, file))
                 return false;
             if (verify == null) continue;
             string path = Paths.Safe(directory, file.Name);

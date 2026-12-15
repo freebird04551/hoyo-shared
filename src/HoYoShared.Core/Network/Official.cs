@@ -209,7 +209,7 @@ public class Official : IDisposable
             var pkg = info.GetProperty("channel_sdk_pkg");
             sdk = new() { Version = info.GetProperty("version").GetString()!, Url = pkg.GetProperty("url").GetString()!, Md5 = pkg.GetProperty("md5").GetString()!.ToLowerInvariant(), Size = long.Parse(pkg.GetProperty("size").ToString()), PkgVersionFileName = info.GetProperty("pkg_version_file_name").GetString()! };
             ValidateUrl(new Uri(sdk.Url));
-            if (!Hashes.IsDigest(sdk.Md5) || sdk.Size <= 0 || sdk.Size > ChannelSdk.MaxArchiveBytes)
+            if (!sdk.HasValidArchiveInfo)
                 throw new InvalidDataException("B服 SDK 校验信息无效。");
         }
         return new()

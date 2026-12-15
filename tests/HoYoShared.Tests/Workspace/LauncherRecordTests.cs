@@ -12,12 +12,12 @@ internal static class LauncherRecordTests
         tests.Run("MMKV reads registered game only", () => { using var j = LauncherRecords.Parse(Map(("other", Value("{}")), ("hk4e_cn", Value("{\"installPath\":\"X:\\\\Game\"}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("installPath").GetString() == @"X:\Game"); });
         tests.Run("MMKV last write wins", () => { using var j = LauncherRecords.Parse(Map(("hk4e_cn", Value("{\"n\":1}")), ("hk4e_cn", Value("{\"n\":2}"))), "hk4e_cn"); Assert(j!.RootElement.GetProperty("n").GetInt32() == 2); });
         tests.Check("MMKV tombstone", LauncherRecords.Parse(Map(("hk4e_cn", Value("{}")), ("hk4e_cn", null)), "hk4e_cn") == null);
-        tests.Run("MMKV truncation", () => Throws(() => LauncherRecords.Parse([255, 255, 255, 127, 0], "hk4e_cn")));
+        tests.Check("MMKV truncation", FailsWith(() => LauncherRecords.Parse([255, 255, 255, 127, 0], "hk4e_cn")));
         tests.Check("MMKV missing game", LauncherRecords.Parse(Map(("hk4e_global", Value("{}"))), "hk4e_cn") == null);
         tests.Run("MMKV rejects non-object game records", () =>
         {
             foreach (string json in new[] { "[]", "null", "1" })
-                Throws(() => LauncherRecords.Parse(Map(("hk4e_cn", Value(json))), "hk4e_cn"));
+                Assert(FailsWith(() => LauncherRecords.Parse(Map(("hk4e_cn", Value(json))), "hk4e_cn")));
         });
         byte[] launcherOld = Map(("hk4e_cn", Value("{\"n\":1}"))), launcherNew = Map(("hk4e_cn", Value("{\"n\":2}")));
         string launcherRecord = Path.Combine(root, "launcher-record.dat");
@@ -46,7 +46,7 @@ internal static class LauncherRecordTests
         tests.Run("Continuously changing installation records stop after bounded retries", () =>
         {
             int reads = 0;
-            Throws(() => LauncherRecords.ReadSnapshots(() => reads++ % 2 == 0 ? launcherOld : launcherNew, "hk4e_cn", default));
+            Assert(FailsWith(() => LauncherRecords.ReadSnapshots(() => reads++ % 2 == 0 ? launcherOld : launcherNew, "hk4e_cn", default)));
             Assert(reads == 8);
         });
         tests.Run("Cancelling installation discovery interrupts its retry wait", () =>
@@ -62,7 +62,7 @@ internal static class LauncherRecordTests
         tests.Run("Oversized installation record headers are rejected before allocation", () =>
         {
             File.WriteAllBytes(launcherRecord, [255, 255, 255, 255, 0]);
-            Throws(() => LauncherRecords.ReadFile(launcherRecord, "hk4e_cn"));
+            Assert(FailsWith(() => LauncherRecords.ReadFile(launcherRecord, "hk4e_cn")));
         });
         return tests.Passed;
     }

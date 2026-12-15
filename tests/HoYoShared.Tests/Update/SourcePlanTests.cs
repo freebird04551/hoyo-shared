@@ -11,9 +11,8 @@ internal static class SourcePlanTests
         string root = Path.Combine(temporaryRoot, "SourcePlans");
         var settings = TestFixtures.Workspace(root, "genshin", "cn", "global", "bili");
         byte[] bytes = [1, 2, 3];
-        Entry EntryFor(string region) => new() { Name = settings.Game.Client(region).DataDirectory + "/StreamingAssets/common.blk", Md5 = Hashes.Digest(bytes), Size = bytes.Length,
-            Chunks = [new() { Id = region + "-chunk", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = bytes.Length }],
-            Download = new() { UrlPrefix = "https://" + region + ".mihoyo.com" } };
+        Entry EntryFor(string region) => TestFixtures.FileEntry(settings.Game.Client(region).DataDirectory + "/StreamingAssets/common.blk",
+            bytes, $"https://{region}.mihoyo.com", region + "-chunk");
         var cn = EntryFor("cn"); var global = EntryFor("global");
         var login = new Entry { Name = "plugins/login.dll", Md5 = Hashes.Digest(bytes), Size = bytes.Length, Category = "channel-sdk" };
         var sdk = new ChannelSdk { Md5 = Hashes.Digest([4]), Files = [login] };

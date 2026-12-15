@@ -12,7 +12,8 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
     readonly Dictionary<byte[], int> owners = new(ReferenceEqualityComparer.Instance);
     readonly LinkedList<(string, int)> order = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<(string, int), LocalChunk[]> ranges = new();
-    readonly LocalChunkReader reader = new() { OpenFile = path => File.OpenHandle(path, FileMode.Open, FileAccess.Read,
+    // Registered ranges include active rebuild files, which must remain writable.
+    internal LocalChunkReader RangeReader { get; } = new() { OpenFile = path => File.OpenHandle(path, FileMode.Open, FileAccess.Read,
         FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess) };
     long bytes;
     internal IoScheduler Scheduler { get; } = new() { Policy = memoryPolicy ?? new() };
@@ -46,23 +47,6 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
         }
     }
     public IEnumerable<LocalChunk> Locations(Chunk chunk) => ranges.GetValueOrDefault((chunk.Md5, chunk.Size)) ?? [];
-    public async Task<ReadOnlyMemory<byte>?> Read(Chunk chunk, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var key = (chunk.Md5, chunk.Size);
-        if (Hot(chunk, promote: true) is { } hit) return hit;
-        if (ranges.TryGetValue(key, out var locations))
-            foreach (var location in locations)
-            {
-                try
-                {
-                    var data = await Scheduler.Read(location.Path, location.Offset, () => reader.Read(location.Path, location.Offset, chunk.Size, token), token);
-                    if (Hashes.DigestMemory(data) == chunk.Md5) { Remember(chunk, data); return data; }
-                }
-                catch (IOException) { }
-            }
-        return null;
-    }
     public void Remember(Chunk chunk, ReadOnlyMemory<byte> data)
     {
         byte[]? owner = MemoryMarshal.TryGetArray(data, out var backing) ? backing.Array : null;
@@ -108,6 +92,10 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
                 new[] { location }.Concat(old.Where(x => x != location)).Take(4).ToArray());
         }
     }
-    public void ClearHandles() => reader.Clear();
-    public void Dispose() { reader.Dispose(); lock (gate) { memory.Clear(); owners.Clear(); order.Clear(); future.Clear(); bytes = 0; } ranges.Clear(); }
+    public void Dispose()
+    {
+        RangeReader.Dispose();
+        lock (gate) { memory.Clear(); owners.Clear(); order.Clear(); future.Clear(); bytes = 0; }
+        ranges.Clear();
+    }
 }

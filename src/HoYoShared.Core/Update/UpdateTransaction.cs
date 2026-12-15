@@ -85,7 +85,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     {
         var t = Read();
         if (t is null)
-        { patches.Finish(null, false, () => context.IdleCheck()); return; }
+        { patches.Finish(null, false, context.IdleCheck); return; }
         if (t.Phase == "committed")
         {
             Complete(t);
@@ -122,7 +122,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 Phase = "building"
             }, durable: true);
         }
-        patches.Finish(t.Id, false, () => context.IdleCheck(), context.TransactionBoundary);
+        patches.Finish(t.Id, false, context.IdleCheck, context.TransactionBoundary);
     }
     bool Prepared(string root, Transaction transaction, string region)
     {

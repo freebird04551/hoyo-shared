@@ -162,11 +162,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
                     deletedName.Value = entry.Name;
                     delete.ExecuteNonQuery();
                     foreach (var chunk in entry.Chunks)
-                    {
-                        if (chunk.Offset < 0 || chunk.Size < 0 || chunk.Offset > entry.Size - chunk.Size || !Hashes.IsDigest(chunk.Md5))
-                            continue;
-                        blocks.Add(entry, chunk, token);
-                    }
+                        if (chunk.CanIndex(entry.Size)) blocks.Add(entry, chunk, token);
                     savedName.Value = entry.Name;
                     savedSignature.Value = fileSignature;
                     save.ExecuteNonQuery();

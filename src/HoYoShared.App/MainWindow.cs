@@ -223,11 +223,10 @@ public sealed partial class MainWindow : Window
         using var operation = cancellation = new CancellationTokenSource();
         SetValue(PageLoadingKey, pageSwitch);
         RefreshControls();
-        StatusText.Text = initial;
         try
         {
             T result;
-            using (var progress = new UiProgressSession(Dispatcher, initial, value => StatusText.Text = value,
+            using (var progress = new UiProgressSession(StatusText, initial,
                 () => ReferenceEquals(cancellation, operation) && !operation.IsCancellationRequested))
                 result = await execute(progress.Report, operation.Token);
             complete(result);
@@ -240,7 +239,7 @@ public sealed partial class MainWindow : Window
             RefreshControls();
             SetValue(PageLoadingKey, false);
             if (heightFitQueued) FitHeightToContent();
-            if (closeRequested) _ = Dispatcher.BeginInvoke(() => Close());
+            if (closeRequested) _ = Dispatcher.BeginInvoke(Close);
         }
     }
     void Append(params IEnumerable<string> messages)

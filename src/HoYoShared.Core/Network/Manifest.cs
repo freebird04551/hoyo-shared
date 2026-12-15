@@ -21,6 +21,9 @@ public sealed record Chunk
     [JsonPropertyName("5")]
     public int Size { get; init; }
     [JsonPropertyName("7")] public string CompressedMd5 { get; init; } = "";
+
+    internal bool CanIndex(long length) => Offset >= 0 && Size >= 0 && Size <= length
+        && Offset <= length - Size && Hashes.IsDigest(Md5);
 }
 public sealed record Entry
 {
@@ -75,7 +78,7 @@ public sealed record Manifest
         if (manifest?.Entries == null || manifest.ExcludedFiles == null || manifest.ExcludedFiles.Any(path => path == null)
             || manifest.ExcludedCategories == null || manifest.CachedManifests == null
             || client.NeedsChannelSdk && manifest.Sdk == null
-            || manifest.Sdk is { } sdk && (sdk.Files is not { Count: > 1 } || sdk.Md5 == null || !Hashes.IsDigest(sdk.Md5)))
+            || manifest.Sdk is { } sdk && (sdk.Files is not { Count: > 1 } || !Hashes.IsDigest(sdk.Md5)))
             throw new InvalidDataException(error);
 
         void ValidateEntries(IEnumerable<Entry> entries)
@@ -83,7 +86,7 @@ public sealed record Manifest
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in entries)
             {
-                if (file == null || file.Size < 0 || file.Md5 == null || !Hashes.IsDigest(file.Md5)
+                if (file == null || file.Size < 0 || !Hashes.IsDigest(file.Md5)
                     || file.Chunks == null || !names.Add(file.Name))
                     throw new InvalidDataException(error);
                 _ = Paths.RelativeParts(file.Name);
@@ -99,6 +102,7 @@ public sealed record Manifest
 public sealed record ChannelSdk
 {
     internal const int MaxArchiveBytes = 256 * 1024 * 1024;
+    internal bool HasValidArchiveInfo => Size is > 0 and <= MaxArchiveBytes && Hashes.IsDigest(Md5);
     public string Version { get; init; } = "";
     public string Url { get; init; } = "";
     public string Md5 { get; init; } = "";

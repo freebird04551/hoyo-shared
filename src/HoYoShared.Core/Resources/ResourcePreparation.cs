@@ -18,7 +18,7 @@ internal sealed class ResourcePreparation : IDisposable
     public ResourceIndex Index => resourceIndex ??= new(c.DataDir);
     public RebuildStore Rebuilds { get; }
     public void ResetJobs() => fileJobs.Clear();
-    public void ClearReaders() { Resolver.Clear(); reuse.ClearHandles(); }
+    public void ClearReaders() { Resolver.Clear(); reuse.RangeReader.Clear(); }
     public void PlanReads(ChunkDemand demand, Dictionary<(string, int), List<LocalChunk>> index)
     {
         reuse.Plan(demand.Frequency);
@@ -61,8 +61,7 @@ internal sealed class ResourcePreparation : IDisposable
                         path = Paths.Safe(root, entry.Name);
                         if (!File.Exists(path)) break;
                     }
-                    if (chunk.Offset < 0 || chunk.Size < 0 || chunk.Offset > entry.Size - chunk.Size || !Hashes.IsDigest(chunk.Md5))
-                        continue;
+                    if (!chunk.CanIndex(entry.Size)) continue;
                     if (!index.TryGetValue(key, out var list)) index[key] = list = [];
                     if (list.Count >= 4) continue;
                     list.Add(new(path, chunk.Offset));

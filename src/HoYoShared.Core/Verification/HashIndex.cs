@@ -34,6 +34,13 @@ internal sealed class HashIndex(string directory) : IDisposable
         files.DeleteFiles();
         exists = false; needsSchema = false; lookups.Clear(); lookupOrder.Clear();
     }
+    static VerifiedHash? ReadHash(SqliteDataReader row)
+    {
+        if (row.IsDBNull(0) || row.IsDBNull(1)) return null;
+        string digest = row.GetString(0);
+        long size = row.GetInt64(1);
+        return Hashes.IsDigest(digest) && size >= 0 ? new(digest, size) : null;
+    }
     public void Prepare(IEnumerable<string> keys)
     {
         if (!(exists ??= File.Exists(files.FilePath))) return;
@@ -47,15 +54,11 @@ internal sealed class HashIndex(string directory) : IDisposable
             {
                 using var command = database.CreateCommand();
                 var parameters = batch.Select((key, i) => { string name = "$k" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
-                command.CommandText = "SELECT key,digest,size FROM hashes WHERE key IN (" + string.Join(',', parameters) + ")";
+                command.CommandText = "SELECT digest,size,key FROM hashes WHERE key IN (" + string.Join(',', parameters) + ")";
                 OperationMetrics.Active.Value?.Query();
                 using var rows = command.ExecuteReader();
                 foreach (string key in batch) CacheLookup(key, null);
-                while (rows.Read())
-                {
-                    string key = rows.GetString(0), digest = rows.GetString(1); long size = rows.GetInt64(2);
-                    if (Hashes.IsDigest(digest) && size >= 0) CacheLookup(key, new(digest, size));
-                }
+                while (rows.Read()) CacheLookup(rows.GetString(2), ReadHash(rows));
             }
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { DiscardCorruptCache(); }
@@ -79,12 +82,7 @@ internal sealed class HashIndex(string directory) : IDisposable
             lookup.Parameters[0].Value = key;
             OperationMetrics.Active.Value?.Query();
             using var result = lookup.ExecuteReader();
-            VerifiedHash? found = null;
-            if (result.Read() && !result.IsDBNull(0) && !result.IsDBNull(1))
-            {
-                string digest = result.GetString(0); long size = result.GetInt64(1);
-                if (Hashes.IsDigest(digest) && size >= 0) found = new(digest, size);
-            }
+            var found = result.Read() ? ReadHash(result) : null;
             CacheLookup(key, found);
             return found;
         }

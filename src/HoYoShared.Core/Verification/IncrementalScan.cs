@@ -25,7 +25,8 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             RequireFresh = true;
             if (previous is not { Schema: 1, Files: not null, Directories: not null } || cursor == null || previous.RootId != Native.Stat(root).Id || full)
                 return skipped;
-            if (previous.Files.Count > 200000 || previous.Directories.Count > 200000 || previous.Files.Values.Any(file => file == null || string.IsNullOrEmpty(file.Id) || file.Digest == null || !Hashes.IsDigest(file.Digest) || file.Size < 0))
+            if (previous.Files.Count > 200000 || previous.Directories.Count > 200000 ||
+                previous.Files.Values.Any(file => file == null || string.IsNullOrEmpty(file.Id) || !Hashes.IsDigest(file.Digest) || file.Size < 0))
                 return skipped;
             var changes = journal.Read(root, cursor, point, token);
             if (changes == null)

@@ -10,9 +10,7 @@ internal static class ManifestSaveTests
         static bool Rejected(Action action) => TestRun.FailsWith(action, error => error is IOException or UnauthorizedAccessException);
         string root = Path.Combine(temporaryRoot, "ManifestSaving");
         string path = Path.Combine(root, "Data", "installed.json");
-        var entry = new Entry { Name = "Example_Data/StreamingAssets/资源.blk", Size = 3, Md5 = Hashes.Digest([1, 2, 3]),
-            Chunks = [new() { Id = "original", Size = 3, CompressedSize = 3, Md5 = Hashes.Digest([1, 2, 3]) }],
-            Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
+        var entry = TestFixtures.FileEntry("Example_Data/StreamingAssets/资源.blk", [1, 2, 3], chunkId: "original");
         var manifest = new Manifest { Version = "1.0.0", Entries = [entry] };
         Json.WriteIfChanged(path, manifest);
         tests.Check("A missing installed manifest is created with the normal JSON format", File.ReadAllBytes(path).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(manifest, Json.Options)));
