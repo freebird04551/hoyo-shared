@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text.Json;
 using HoYoShared.Core;
 
 internal static class TestFixtures
@@ -32,7 +34,36 @@ internal static class TestFixtures
         });
     }
 
-    public static Entry FileEntry(string name, byte[] data, string prefix)
+    public static void InitializeClients(Workspace workspace, string version)
+    {
+        foreach (var client in workspace.Clients)
+        {
+            Directory.CreateDirectory(client.Directory);
+            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version={version}\n");
+        }
+    }
+
+    public static byte[] SdkArchive(string path, byte[] content, bool manifestMatches = true)
+    {
+        using var memory = new MemoryStream();
+        using (var zip = new ZipArchive(memory, ZipArchiveMode.Create, true))
+        {
+            using (var output = zip.CreateEntry(path).Open()) output.Write(content);
+            using var writer = new StreamWriter(zip.CreateEntry("sdk_pkg_version").Open());
+            string md5 = manifestMatches ? Hashes.Digest(content) : new string('0', 32);
+            writer.WriteLine(JsonSerializer.Serialize(new { remoteName = path, fileSize = content.Length, md5 }));
+        }
+        return memory.ToArray();
+    }
+
+    public static Entry AddFile(this Dictionary<string, byte[]> payloads, string name, byte[] bytes)
+    {
+        var entry = FileEntry(name, bytes);
+        payloads[entry.Md5] = bytes;
+        return entry;
+    }
+
+    public static Entry FileEntry(string name, byte[] data, string prefix = "https://fixture.mihoyo.com")
     {
         string digest = Hashes.Digest(data);
         return new()

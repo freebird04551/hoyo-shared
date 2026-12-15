@@ -1,6 +1,5 @@
 using System.Net;
 using HoYoShared.Core;
-using Microsoft.Data.Sqlite;
 
 internal static class PerformanceTuningTests
 {
@@ -132,14 +131,7 @@ internal static class PerformanceTuningTests
             journal.Changes = [new(Native.Stat(live).Id, "outside", "alias", 0x100)];
             tests.Check("Changes during cleanup remain visible on the next invocation", !NewScan().CanSkip(manifests));
             journal.Changes = [];
-            using (var databaseConnection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
-            {
-                databaseConnection.Open();
-                using var command = databaseConnection.CreateCommand();
-                command.CommandText = "UPDATE scans SET digest='damaged' WHERE root=$root";
-                command.Parameters.AddWithValue("$root", MaintenanceScan.Key);
-                command.ExecuteNonQuery();
-            }
+            new TestDatabase(database).Execute("UPDATE scans SET digest='damaged' WHERE root=$root", ("$root", MaintenanceScan.Key));
             tests.Check("A damaged cleanup snapshot never suppresses the full scan", !NewScan().CanSkip(manifests));
             journal.Unavailable = true;
             identity = Native.Stat(database).Fingerprint;

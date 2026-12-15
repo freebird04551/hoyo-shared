@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using HoYoShared.Core;
@@ -7,14 +6,11 @@ using ZstdSharp.Unsafe;
 
 internal static class MultiGameTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
-        bool Reject(Action action)
-        {
-            try { action(); return false; }
-            catch (Exception e) when (e is IOException or ArgumentException or InvalidDataException) { return true; }
-        }
+        static bool Expected(Exception error) => error is IOException or ArgumentException or InvalidDataException;
+        static bool Reject(Action action) => TestRun.FailsWith(action, Expected);
         using var categories = JsonDocument.Parse("""
             {"categories":[
               {"matching_field":"game","type":"CATEGORY_TYPE_RESOURCE","scenarios":["CATEGORY_SCENARIO_FULL"]},
@@ -79,11 +75,7 @@ internal static class MultiGameTests
             string root = Path.Combine(temporaryRoot, "Games", game.Id);
             var settings = TestFixtures.Workspace(root, game.Id, "cn", "global");
             Directory.CreateDirectory(settings.DataDir);
-            foreach (var client in settings.ClientsInOrder)
-            {
-                Directory.CreateDirectory(client.Directory);
-                File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=0.1.0\n");
-            }
+            TestFixtures.InitializeClients(settings, "0.1.0");
             Json.Write(settings.Layout.ConfigFile, settings.Config);
             var cn = game.Client("cn"); var global = game.Client("global");
             string bundleName = "/StreamingAssets/Asb/common" + (game.Id == "starrail" ? ".block" : game.Id == "genshin" ? ".blk" : ".unity3d");
@@ -92,7 +84,7 @@ internal static class MultiGameTests
                 bundleName, resource, executable, overseas);
             using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
             using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
-            var result = engine.Update().GetAwaiter().GetResult();
+            var result = await engine.Update();
             tests.Check(game.Id + " returns the committed version and sharing statistics", () =>
                 result.Version == (cnManifest.Version == glManifest.Version ? cnManifest.Version : "mixed") &&
                 result.SharedFiles == 1 && result.SharedBytes == resource.Length && result.SavedBytes == resource.Length &&
@@ -107,7 +99,7 @@ internal static class MultiGameTests
             tests.Check(game.Id + " downloads common data through the domestic provider", () => source.Requests.All(x => x.Contains("mihoyo.com")));
             if (game.HasAudioPackages)
                 tests.Check(game.Id + " writes the declared audio marker for a new client", () => File.ReadAllText(Paths.Safe(glp.Directory, global.DataDirectory + "/" + game.AudioScanPath)).Trim() == "Chinese");
-            var checkedClients = engine.CheckAsync().GetAwaiter().GetResult().Clients;
+            var checkedClients = (await engine.CheckAsync()).Clients;
             tests.Check(game.Id + " verifies both installed client manifests", () => checkedClients.Count == 2 && checkedClients.All(x => x.VerifiedFiles > 0 && x.FailedFiles.Count == 0));
             tests.Check(game.Id + " rejects foreign-game static paths", () => !game.CanShare(cnManifest.Entries[0] with { Name = (game.Id == "genshin" ? "StarRail_Data" : "YuanShen_Data") + "/StreamingAssets/common.unity3d" }));
             tests.Check(game.Id + " maintains isolated transaction ownership", () => !File.Exists(settings.Layout.TransactionFile) && Json.Read<PoolMarker>(Path.Combine(settings.SharedDir, WorkspaceLayout.PoolMarker))?.GameId == game.Id);
@@ -128,7 +120,7 @@ internal static class MultiGameTests
                 Json.Write(layout.TransactionFile, new Transaction(transaction, "switching", items));
                 engine.Transactions.Recover();
                 tests.Check("New game-layout transactions restore original executable identities", () => settings.ClientsInOrder.All(x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == originalIds[x.Info.Id]));
-                engine.Update().GetAwaiter().GetResult();
+                await engine.Update();
                 tests.Check("New-layout interrupted transactions can resume and clean their own backups", () => !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
             }
         }
@@ -143,28 +135,23 @@ internal static class MultiGameTests
         using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable }))
         using (var engine = new Engine(single, _ => { }, source: source) { Context = { IdleCheck = () => { } } })
         {
-            engine.Update().GetAwaiter().GetResult();
+            await engine.Update();
             tests.Check("A single overseas client can use CN downloads without installing CN", () => single.ClientsInOrder.Count == 1 && !File.Exists(single.Layout.Manifest("cn")) && source.Requests.All(x => x.Contains("mihoyo.com")));
         }
         tests.Check("Duplicate channels are rejected before resource operations", () => Reject(() => new Workspace(single.Root, single.Config with { Clients = [single.Clients[0], single.Clients[0]] }).Validate()));
-        tests.Check("Invalid operation values are rejected", () => Reject(() => ManagerActions.ExecuteAsync(single, (ManagerAction)(-1), _ => { }).GetAwaiter().GetResult()));
+        tests.Check("Invalid operation values are rejected", await TestRun.FailsWithAsync(
+                () => ManagerActions.ExecuteAsync(single, (ManagerAction)(-1), _ => { }), Expected));
 
         byte[] login = Encoding.UTF8.GetBytes("Star Rail Bilibili channel SDK fixture");
-        using var archiveStream = new MemoryStream();
-        using (var zip = new ZipArchive(archiveStream, ZipArchiveMode.Create, true))
-        {
-            using (var output = zip.CreateEntry("StarRail_Data/Plugins/PCGameSDK.dll").Open()) output.Write(login);
-            using var writer = new StreamWriter(zip.CreateEntry("sdk_pkg_version").Open());
-            writer.WriteLine(JsonSerializer.Serialize(new { remoteName = "StarRail_Data/Plugins/PCGameSDK.dll", md5 = Hashes.Digest(login), fileSize = login.Length }));
-        }
-        byte[] archive = archiveStream.ToArray();
+        byte[] archive = TestFixtures.SdkArchive("StarRail_Data/Plugins/PCGameSDK.dll", login);
         var sdk = new ChannelSdk { Md5 = Hashes.Digest(archive), Size = archive.Length, Url = "https://fixture.mihoyo.com/sdk.zip", Version = "1.0.0" };
         using (var source = new MultiGameOfficial(rail, [], new() { ["sdk.zip"] = archive }))
         {
             string cache = Path.Combine(temporaryRoot, "MultiSdk");
-            var resolved = new SdkPackageCache(source, cache, rail).Resolve(new() { Sdk = sdk }, _ => { }, default).GetAwaiter().GetResult();
+            var resolved = await new SdkPackageCache(source, cache, rail).Resolve(new() { Sdk = sdk }, _ => { }, default);
             tests.Check("Channel SDK extraction follows the selected game's plugin roots", () => resolved.Sdk!.Files.Any(x => x.Name == "StarRail_Data/Plugins/PCGameSDK.dll"));
-            tests.Check("A different game cannot adopt another game's SDK cache", () => Reject(() => new SdkPackageCache(source, cache, GameCatalog.Get("zzz")).Resolve(new() { Sdk = sdk }, _ => { }, default).GetAwaiter().GetResult()));
+            tests.Check("A different game cannot adopt another game's SDK cache", await TestRun.FailsWithAsync(
+                    () => new SdkPackageCache(source, cache, GameCatalog.Get("zzz")).Resolve(new() { Sdk = sdk }, _ => { }, default), Expected));
         }
         tests.Check("SDK static assets remain outside the sharing policy", () => !rail.CanShare(new() { Name = "StarRail_Data/StreamingAssets/MiHoYoSDKRes/login.unity3d" }));
         var duplicateWorkspace = Workspace.Create(Path.Combine(temporaryRoot, "OtherWorkspace"), "starrail", [new("cn", Path.Combine(temporaryRoot, "Games", "starrail", "CN"))]);

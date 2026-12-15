@@ -1,28 +1,23 @@
-using System.IO.Compression;
 using System.Text;
-using System.Text.Json;
 using HoYoShared.Core;
 
 internal static class MaintenanceTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
-        static bool Rejected(Action action)
-        {
-            try { action(); return false; }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException) { return true; }
-        }
+        static bool Expected(Exception error) => error is IOException or UnauthorizedAccessException or OperationCanceledException;
+        static bool Rejected(Action action) => TestRun.FailsWith(action, Expected);
         string root = Path.Combine(temporaryRoot, "Maintenance");
         Workspace SettingsAt(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn", "global");
-        void Update(Workspace settings, Source source)
+        async Task Update(Workspace settings, Source source)
         {
             using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
-            engine.Update().GetAwaiter().GetResult();
+            await engine.Update();
         }
         using var source = new Source();
         var settings = SettingsAt("Guard");
-        Update(settings, source);
+        await Update(settings, source);
         string cnAsset = Paths.Safe(settings.ClientDirectory("cn"), source.Asset("cn").Name);
         string globalAsset = Paths.Safe(settings.ClientDirectory("global"), source.Asset("global").Name);
         Native.Copy(cnAsset, globalAsset);
@@ -30,11 +25,11 @@ internal static class MaintenanceTests
         bool active = false;
         using (var engine = new Engine(settings, message => { if (message.StartsWith("核对本地资源与官方清单")) active = true; }, source: source)
         { Context = { IdleCheck = () => { if (active) throw new IOException("fixture game started"); } } })
-            tests.Check("A game started during verification prevents same-version relinking", Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("A game started during verification prevents same-version relinking", await TestRun.FailsWithAsync(engine.Update, Expected)
                 && Native.Stat(globalAsset).Id == separateId && Native.Stat(cnAsset).Id != separateId);
 
         var upgrade = SettingsAt("UpgradeGuard");
-        Update(upgrade, source);
+        await Update(upgrade, source);
         using var newer = new Source("2.0.0");
         active = false;
         using (var engine = new Engine(upgrade, _ => { }, source: newer)
@@ -44,7 +39,7 @@ internal static class MaintenanceTests
                 TransactionBoundary = phase => { if (phase == "prepared") active = true; }
             }
         })
-            tests.Check("A launcher started while preparing an update prevents directory switching", Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("A launcher started while preparing an update prevents directory switching", await TestRun.FailsWithAsync(engine.Update, Expected)
                 && upgrade.Clients.All(x => Paths.Version(x.Directory) == "1.0.0") && File.Exists(upgrade.Layout.TransactionFile));
 
         var alternate = new Workspace(Path.Combine(root, "OtherWorkspace"), settings.Config);
@@ -87,18 +82,18 @@ internal static class MaintenanceTests
         long executable = source.Manifest("global").Entries[0].Size;
         using (var engine = new Engine(reuse, _ => { }, source: source)
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => Preflight.Reserve + executable * 2 } })
-            tests.Run("A missing client needs space only for unique files when its resources can be linked", () =>
+            await tests.RunAsync("A missing client needs space only for unique files when its resources can be linked", async () =>
             {
-                engine.Update().GetAwaiter().GetResult();
+                await engine.Update();
                 TestRun.Assert(estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), source.Asset("cn").Name)).Id
                     == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), source.Asset("global").Name)).Id);
             });
         var empty = SettingsAt("SpaceEmpty");
         using (var engine = new Engine(empty, _ => { }, source: source)
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => long.MaxValue } })
-            tests.Run("Space estimation counts a missing common resource and downloaded chunks once", () =>
+            await tests.RunAsync("Space estimation counts a missing common resource and downloaded chunks once", async () =>
             {
-                engine.Update().GetAwaiter().GetResult();
+                await engine.Update();
                 long unique = source.Manifest("cn").Entries[0].Size + executable;
                 TestRun.Assert(estimated == source.Asset("cn").Size + unique);
             });
@@ -110,7 +105,7 @@ internal static class MaintenanceTests
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(resume, _ => { }, cancellation.Token, newer)
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            tests.Check("Cancelling preparation retains an owned resumable stage and the original client", Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("Cancelling preparation retains an owned resumable stage and the original client", await TestRun.FailsWithAsync(engine.Update, Expected)
                 && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(resume.Layout.TransactionFile));
         string stage = resume.Layout.Stage("cn");
         string stagedExecutable = Paths.Safe(stage, newer.Manifest("cn").Entries[0].Name);
@@ -119,7 +114,7 @@ internal static class MaintenanceTests
         string obsolete = Path.Combine(stage, "obsolete.bin");
         Write(obsolete, "obsolete prepared file");
         File.SetAttributes(obsolete, FileAttributes.ReadOnly);
-        Update(resume, newer);
+        await Update(resume, newer);
         tests.Check("Resuming reuses verified prepared files without replacing their file identities", Native.Stat(Paths.Safe(resume.ClientDirectory("cn"), newer.Manifest("cn").Entries[0].Name)).Id == stageId);
         tests.Check("Resuming refreshes runtime data and removes only obsolete owned stage files", File.ReadAllText(runtime) == "new preferences"
             && !File.Exists(Path.Combine(resume.ClientDirectory("cn"), "obsolete.bin")) && resume.Clients.All(x => Paths.Version(x.Directory) == "2.0.0"));
@@ -128,13 +123,13 @@ internal static class MaintenanceTests
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(damaged, _ => { }, cancellation.Token, source)
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            TestRun.Assert(Rejected(() => engine.Update().GetAwaiter().GetResult()));
+            TestRun.Assert(await TestRun.FailsWithAsync(engine.Update, Expected));
         string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), source.Manifest("cn").Entries[0].Name);
         File.WriteAllBytes(damagedExe, new byte[source.Manifest("cn").Entries[0].Size]);
         File.SetAttributes(damagedExe, FileAttributes.ReadOnly);
-        tests.Run("A corrupt read-only prepared file is rebuilt instead of blindly reused", () =>
+        await tests.RunAsync("A corrupt read-only prepared file is rebuilt instead of blindly reused", async () =>
         {
-            Update(damaged, source);
+            await Update(damaged, source);
             TestRun.Assert(Hashes.Digest(Paths.Safe(damaged.ClientDirectory("cn"), source.Manifest("cn").Entries[0].Name)) == source.Manifest("cn").Entries[0].Md5);
         });
 
@@ -152,7 +147,7 @@ internal static class MaintenanceTests
         tests.Run("A missing hash cache is rebuilt from actual files", () =>
         {
             using (var hashes = new Hashes(hashData)) TestRun.Assert(hashes.Matches(liveFile, Of(liveFile)));
-            TestRun.Assert(PhysicalHashes.Read(hashPath).Count == 1);
+            TestRun.Assert(TestDatabase.PhysicalHashes(hashPath).Count == 1);
         });
         tests.Run("Hash-cache pruning retains current fingerprints and removes deleted file records", () =>
         {
@@ -161,17 +156,17 @@ internal static class MaintenanceTests
                 TestRun.Assert(hashes.Matches(deletedFile, Of(deletedFile)));
                 File.Delete(deletedFile); hashes.Keep([liveFile]);
             }
-            TestRun.Assert(PhysicalHashes.Read(hashPath).Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
+            TestRun.Assert(TestDatabase.PhysicalHashes(hashPath).Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
         });
         // Preserve ownership and schema in the header, damage only the b-tree.
         using (var file = File.OpenWrite(hashPath)) { file.Position = 100; file.WriteByte(0xff); }
         tests.Run("A corrupted index is replaced only when actual content is verified", () =>
         {
             using (var hashes = new Hashes(hashData)) TestRun.Assert(hashes.Matches(liveFile, Of(liveFile)));
-            TestRun.Assert(PhysicalHashes.Read(hashPath).Count == 1 && File.ReadAllText(liveFile) == "live fingerprint");
+            TestRun.Assert(TestDatabase.PhysicalHashes(hashPath).Count == 1 && File.ReadAllText(liveFile) == "live fingerprint");
         });
 
-        byte[] sdkArchive = SdkArchive();
+        byte[] sdkArchive = TestFixtures.SdkArchive("YuanShen_Data/Plugins/test.dll", [1, 2, 3, 4]);
         var sdk = new ChannelSdk { Version = "1.0.0", Md5 = Hashes.Digest(sdkArchive), Size = sdkArchive.Length, Url = "https://fixture.mihoyo.com/sdk.zip" };
         source.Data["sdk.zip"] = sdkArchive;
         foreach (ChannelSdk? damagedPackage in new ChannelSdk?[] { null, sdk with { Files = null! } })
@@ -179,9 +174,9 @@ internal static class MaintenanceTests
             string cache = Path.Combine(root, "SdkRepair", Guid.NewGuid().ToString("N"));
             string sdkRoot = Path.Combine(cache, "sdk", sdk.Md5);
             Json.Write(Path.Combine(sdkRoot, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", damagedPackage!, "genshin"));
-            tests.Run("An owned SDK marker with a missing package or file list is safely rebuilt", () =>
+            await tests.RunAsync("An owned SDK marker with a missing package or file list is safely rebuilt", async () =>
             {
-                var resolved = new SdkPackageCache(source, cache, GameCatalog.Get("genshin")).Resolve(new() { Sdk = sdk }, _ => { }, default).GetAwaiter().GetResult();
+                var resolved = await new SdkPackageCache(source, cache, GameCatalog.Get("genshin")).Resolve(new() { Sdk = sdk }, _ => { }, default);
                 TestRun.Assert(resolved.Sdk!.Files.Count == 2 && Hashes.Digest(Path.Combine(cache, "sdk", sdk.Md5 + ".zip")) == sdk.Md5);
             });
         }
@@ -215,19 +210,6 @@ internal static class MaintenanceTests
     }
 
     static void Write(string path, string text) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); }
-    static byte[] SdkArchive()
-    {
-        const string path = "YuanShen_Data/Plugins/test.dll";
-        byte[] content = [1, 2, 3, 4];
-        using var memory = new MemoryStream();
-        using (var zip = new ZipArchive(memory, ZipArchiveMode.Create, true))
-        {
-            using (var stream = zip.CreateEntry(path).Open()) stream.Write(content);
-            using var writer = new StreamWriter(zip.CreateEntry("sdk_pkg_version").Open());
-            writer.WriteLine(JsonSerializer.Serialize(new { remoteName = path, fileSize = content.Length, md5 = Hashes.Digest(content) }));
-        }
-        return memory.ToArray();
-    }
     sealed class Source : Official
     {
         readonly Dictionary<string, Manifest> manifests = [];
@@ -237,13 +219,8 @@ internal static class MaintenanceTests
             foreach (string region in new[] { "cn", "global" })
             {
                 var client = GameCatalog.Get("genshin").Client(region);
-                Entry Entry(string name, byte[] bytes)
-                {
-                    string md5 = Hashes.Digest(bytes); Data[md5] = bytes;
-                    return new() { Name = name, Size = bytes.Length, Md5 = md5, Chunks = [new() { Id = md5, Md5 = md5, Size = bytes.Length, CompressedSize = bytes.Length }], Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
-                }
-                manifests[region] = new() { Version = version, Entries = [Entry(client.Executable, Encoding.UTF8.GetBytes(region + version)),
-                    Entry(client.DataDirectory + "/StreamingAssets/AssetBundles/a.blk", Enumerable.Repeat((byte)version[0], 8192).ToArray())] };
+                manifests[region] = new() { Version = version, Entries = [Data.AddFile(client.Executable, Encoding.UTF8.GetBytes(region + version)),
+                    Data.AddFile(client.DataDirectory + "/StreamingAssets/AssetBundles/a.blk", Enumerable.Repeat((byte)version[0], 8192).ToArray())] };
             }
         }
         public Manifest Manifest(string region) => manifests[region];

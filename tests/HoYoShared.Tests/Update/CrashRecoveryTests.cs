@@ -107,12 +107,15 @@ internal static class CrashRecoveryTests
     {
         readonly GameDefinition profile = game;
         static readonly byte[] Executable = Encoding.UTF8.GetBytes("new executable fixture"), Resource = Encoding.UTF8.GetBytes("new immutable resource fixture"), Unchanged = Encoding.UTF8.GetBytes("unchanged binary fixture");
-        static Entry Entry(string name, byte[] data) => new() { Name = name, Md5 = Hashes.Digest(data), Size = data.Length,
-            Chunks = [new() { Id = Hashes.Digest(data), Md5 = Hashes.Digest(data), Size = data.Length, CompressedSize = data.Length }], Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token)
         {
             var client = profile.Client(region);
-            return Task.FromResult(new Manifest { Version = "2.0.0", Entries = [Entry(client.Executable, Executable), Entry("unchanged.dll", Unchanged), Entry(client.DataDirectory + "/StreamingAssets/test.blk", Resource)] });
+            return Task.FromResult(new Manifest { Version = "2.0.0", Entries =
+            [
+                TestFixtures.FileEntry(client.Executable, Executable),
+                TestFixtures.FileEntry("unchanged.dll", Unchanged),
+                TestFixtures.FileEntry(client.DataDirectory + "/StreamingAssets/test.blk", Resource)
+            ] });
         }
         public override Task<byte[]> Get(string url, int limit, CancellationToken token) => Task.FromResult(url.EndsWith(Hashes.Digest(Resource), StringComparison.Ordinal) ? Resource
             : url.EndsWith(Hashes.Digest(Unchanged), StringComparison.Ordinal) ? Unchanged : Executable);

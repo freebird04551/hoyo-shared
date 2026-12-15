@@ -7,7 +7,7 @@ internal static class ManifestSaveTests
     public static int Run(string temporaryRoot)
     {
         var tests = new TestRun();
-        bool Rejected(Action action) { try { action(); return false; } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; } }
+        static bool Rejected(Action action) => TestRun.FailsWith(action, error => error is IOException or UnauthorizedAccessException);
         string root = Path.Combine(temporaryRoot, "ManifestSaving");
         string path = Path.Combine(root, "Data", "installed.json");
         var entry = new Entry { Name = "Example_Data/StreamingAssets/资源.blk", Size = 3, Md5 = Hashes.Digest([1, 2, 3]),

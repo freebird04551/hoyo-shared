@@ -41,7 +41,7 @@ internal static class VerificationTests
             hashes.Matches(file, entry);
         }
         catch (OperationCanceledException) { didCancel = true; }
-        var cache = PhysicalHashes.Read(Path.Combine(data, "verification.db"));
+        var cache = TestDatabase.PhysicalHashes(Path.Combine(data, "verification.db"));
         tests.Check("Cancellation saves completed files but never caches a partially read file", () => didCancel && cache.ContainsKey(Native.Stat(smallFile).Fingerprint) && !cache.ContainsKey(Native.Stat(file).Fingerprint));
         int reads = 0;
         using (var resumed = new Hashes(data, progress: (_, _) => reads++))
@@ -59,11 +59,11 @@ internal static class VerificationTests
             }
             tests.Check("Fast scans batch verified fingerprints instead of rewriting the cache every 64 files", () => !File.Exists(Path.Combine(root, "Checkpoint", "verification.db")));
         }
-        tests.Check("Finishing a batched scan saves all completed fingerprints", () => PhysicalHashes.Read(Path.Combine(root, "Checkpoint", "verification.db")).Count == 64);
+        tests.Check("Finishing a batched scan saves all completed fingerprints", () => TestDatabase.PhysicalHashes(Path.Combine(root, "Checkpoint", "verification.db")).Count == 64);
         string timedData = Path.Combine(root, "TimedCheckpoint"), timedFile = Path.Combine(timedData, "verification.db");
         using (var timed = new Hashes(timedData) { CheckpointInterval = TimeSpan.Zero })
         {
-            tests.Check("Long-running scans retain periodic checkpoints before disposal", () => timed.Matches(smallFile, small) && PhysicalHashes.Read(timedFile).Count == 1);
+            tests.Check("Long-running scans retain periodic checkpoints before disposal", () => timed.Matches(smallFile, small) && TestDatabase.PhysicalHashes(timedFile).Count == 1);
             string identity = Native.Stat(timedFile).Id;
             timed.Matches(smallFile, small, force: true);
             timed.Save();

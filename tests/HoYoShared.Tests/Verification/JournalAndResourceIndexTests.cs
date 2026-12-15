@@ -98,21 +98,16 @@ internal static class JournalAndResourceIndexTests
             index.Prune([]);
             tests.Check("Retired client catalogs and scan cursors are pruned together", index.Snapshot<JournalPoint>(root + "|cursor") == null);
             index.Snapshots([(root + "|files", new Dictionary<string, int> { ["value"] = 1 }), (root + "|cursor", new JournalPoint(1, 0, 10))]);
-            using (var sql = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(data, "resources.db"), Pooling = false }.ToString()))
-            {
-                sql.Open();
-                using var command = sql.CreateCommand();
-                command.CommandText = "CREATE TRIGGER fail_cursor BEFORE INSERT ON scans WHEN NEW.root LIKE '%|CURSOR' BEGIN SELECT RAISE(ABORT,'fixture'); END";
-                command.ExecuteNonQuery();
-                bool failed = false;
-                try
-                { index.Snapshots([(root + "|files", new Dictionary<string, int> { ["value"] = 2 }), (root + "|cursor", new JournalPoint(1, 0, 20))]); }
-                catch (SqliteException) { failed = true; }
-                tests.Check("A failed cursor commit also rolls back its file-identity snapshot", failed && index.Snapshot<Dictionary<string, int>>(root + "|files")!["value"] == 1 && index.Snapshot<JournalPoint>(root + "|cursor")!.Next == 10);
-                command.CommandText = "DROP TRIGGER fail_cursor; UPDATE scans SET digest='damaged' WHERE root LIKE '%|FILES'";
-                command.ExecuteNonQuery();
-                tests.Check("A damaged snapshot checksum is present but cannot certify any files", index.Snapshot<Dictionary<string, int>>(root + "|files", out bool present) == null && present);
-            }
+            var db = new TestDatabase(Path.Combine(data, "resources.db"));
+            db.Execute("CREATE TRIGGER fail_cursor BEFORE INSERT ON scans WHEN NEW.root LIKE '%|CURSOR' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+            bool failed = TestRun.FailsWith<SqliteException>(() =>
+                index.Snapshots([(root + "|files", new Dictionary<string, int> { ["value"] = 2 }), (root + "|cursor", new JournalPoint(1, 0, 20))]));
+            tests.Check("A failed cursor commit also rolls back its file-identity snapshot", failed
+                && index.Snapshot<Dictionary<string, int>>(root + "|files")!["value"] == 1
+                && index.Snapshot<JournalPoint>(root + "|cursor")!.Next == 10);
+            db.Execute("DROP TRIGGER fail_cursor; UPDATE scans SET digest='damaged' WHERE root LIKE '%|FILES'");
+            tests.Check("A damaged snapshot checksum is present but cannot certify any files",
+                index.Snapshot<Dictionary<string, int>>(root + "|files", out bool present) == null && present);
             index.Add([], manifest, root, [], default);
         }
         string indexPath = Path.Combine(data, "resources.db");
@@ -132,8 +127,7 @@ internal static class JournalAndResourceIndexTests
         File.Delete(alias);
         string foreignDir = Path.Combine(root, "Foreign");
         Directory.CreateDirectory(foreignDir);
-        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(foreignDir, "resources.db"), Pooling = false }.ToString()))
-        { connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "PRAGMA application_id=42; CREATE TABLE keep(value)"; command.ExecuteNonQuery(); }
+        new TestDatabase(Path.Combine(foreignDir, "resources.db")).Execute("PRAGMA application_id=42; CREATE TABLE keep(value)");
         string foreignDigest = Hashes.Digest(Path.Combine(foreignDir, "resources.db"));
         rejected = false;
         using (var index = new ResourceIndex(foreignDir))

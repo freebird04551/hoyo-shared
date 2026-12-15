@@ -5,7 +5,7 @@ internal static class ConfigurationTests
     public static int Run(string temporaryRoot)
     {
         var tests = new TestRun();
-        bool Reject(Action action) { try { action(); return false; } catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { return true; } }
+        static bool Reject(Action action) => TestRun.FailsWith(action, e => e is IOException or System.Text.Json.JsonException);
         string root = Path.Combine(temporaryRoot, "Configuration");
         tests.Check("User directories normalize quotes, slashes and parent segments", () => Paths.Equal(Paths.UserDirectory("  \"" + Path.Combine(root, "unused", "..", "管理 目录").Replace('\\', '/') + "\"  "), Path.Combine(root, "管理 目录")));
         foreach (string invalid in new[] { "", "relative", "E:relative", @"\relative", @"\\server\share", @"E:\", @"E:\folder:stream", @"E:\folder.\child", @"E:\folder \child", @"E:\CON\child", "E:\\bad\nname" })

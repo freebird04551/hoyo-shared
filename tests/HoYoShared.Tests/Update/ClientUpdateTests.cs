@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Text;
 using HoYoShared.Core;
 using static TestRun;
@@ -13,9 +12,7 @@ internal static class ClientUpdateTests
         string md5 = entry.Md5;
         string scenario = Path.Combine(root, "Scenario");
         var setup = TestFixtures.Workspace(scenario, "genshin", "global", "cn");
-        foreach (var client in setup.Clients) Directory.CreateDirectory(client.Directory);
-        File.WriteAllText(Path.Combine(setup.ClientDirectory("cn"), "config.ini"), "[General]\ngame_version=1.0.0\n");
-        File.WriteAllText(Path.Combine(setup.ClientDirectory("global"), "config.ini"), "[General]\ngame_version=1.0.0\n");
+        TestFixtures.InitializeClients(setup, "1.0.0");
         File.WriteAllText(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt"), "personal runtime");
         string readonlyRuntime = Path.Combine(setup.ClientDirectory("global"), "readonly-runtime.dat");
         File.WriteAllText(readonlyRuntime, "read-only runtime fixture");
@@ -103,19 +100,7 @@ internal static class ClientUpdateTests
         }
         Directory.CreateDirectory(Path.Combine(triple.ClientDirectory("bili"), "YuanShen_Data"));
         byte[] login = Encoding.UTF8.GetBytes("independent Bilibili login SDK fixture");
-        byte[] SdkArchive(string sdkPath, byte[] content, bool manifestMatches = true)
-        {
-            using var memory = new MemoryStream();
-            using (var zip = new ZipArchive(memory, ZipArchiveMode.Create, true))
-            {
-                using (var output = zip.CreateEntry(sdkPath).Open())
-                    output.Write(content);
-                using var writer = new StreamWriter(zip.CreateEntry("sdk_pkg_version").Open());
-                writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { remoteName = sdkPath, fileSize = content.Length, md5 = manifestMatches ? Hashes.Digest(content) : new string('0', 32) }));
-            }
-            return memory.ToArray();
-        }
-        var sdkBytes = SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login);
+        var sdkBytes = TestFixtures.SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login);
         ChannelSdk Package(byte[] archive) => new() { Version = "5.0.4", Url = "https://launcher-webstatic.mihoyo.com/" + Hashes.Digest(archive) + ".zip", Md5 = Hashes.Digest(archive), Size = archive.Length };
         var sdkInfo = Package(sdkBytes);
         var biliFiles = cnFiles with { Sdk = sdkInfo };
@@ -127,7 +112,10 @@ internal static class ClientUpdateTests
         using (var updateThree = new Engine(triple, _ => { }, source: new FixtureOfficial(cnFiles, glFiles, tripleData, biliFiles)) { Context = { IdleCheck = () => { } } })
         {
             await tests.RunAsync("Three clients and verified Bili SDK commit together", () => updateThree.Update());
-            tests.Check("Bili channel and SDK version remain independent", Paths.ConfigValue(triple.ClientDirectory("bili"), "channel") == "14" && Paths.ConfigValue(triple.ClientDirectory("bili"), "cps") == "bilibili" && Paths.ConfigValue(triple.ClientDirectory("bili"), "sdk_version") == "5.0.4" && Paths.ConfigValue(triple.ClientDirectory("cn"), "channel") == "1");
+            var biliConfig = new ClientConfig(triple.ClientDirectory("bili"));
+            tests.Check("Bili channel and SDK version remain independent",
+                biliConfig["channel"] == "14" && biliConfig["cps"] == "bilibili" && biliConfig["sdk_version"] == "5.0.4"
+                && Paths.ConfigValue(triple.ClientDirectory("cn"), "channel") == "1");
             tests.Run("Three client paths and pool reference one resource", () =>
             {
                 var a = Native.Stat(Paths.Safe(triple.ClientDirectory("global"), glFiles.Entries[0].Name));
@@ -161,7 +149,7 @@ internal static class ClientUpdateTests
             tests.Run("Interrupted three-client switch restores every old client", () => { updateThree.Transactions.Recover(); Assert(triple.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && File.ReadAllBytes(sdkPath).SequenceEqual(login)); });
         }
         tests.Check("Channel SDK resources never enter the static pool", !genshin.CanShare(entry with { Category = "channel-sdk" }));
-        foreach (var invalid in new[] { SdkArchive("../outside.dll", login), SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login, false) })
+        foreach (var invalid in new[] { TestFixtures.SdkArchive("../outside.dll", login), TestFixtures.SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login, false) })
         {
             var package = Package(invalid);
             using var badSource = new FixtureOfficial(cnFiles, glFiles, new() { { package.Md5 + ".zip", invalid } });

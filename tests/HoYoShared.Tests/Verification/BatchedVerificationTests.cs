@@ -139,7 +139,7 @@ internal static class BatchedVerificationTests
         }
         string beforeIndex = Native.Stat(Path.Combine(indexData, "verification.db")).Fingerprint;
         using (var index = new HashIndex(indexData)) index.Prepare([special]);
-        tests.Check("Read-only batches leave existing committed index records intact", PhysicalHashes.Read(Path.Combine(indexData, "verification.db"))[special] == digest && Native.Stat(Path.Combine(indexData, "verification.db")).Fingerprint == beforeIndex);
+        tests.Check("Read-only batches leave existing committed index records intact", TestDatabase.PhysicalHashes(Path.Combine(indexData, "verification.db"))[special] == digest && Native.Stat(Path.Combine(indexData, "verification.db")).Fingerprint == beforeIndex);
         return tests.Passed;
     }
     static bool Exclusive(string path)

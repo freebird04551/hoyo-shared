@@ -10,79 +10,65 @@ internal static class HashIndexTests
         string data = Path.Combine(root, "Data"), path = Path.Combine(data, "verification.db");
         string digest = Hashes.Digest([1, 2, 3]);
         using (var index = new HashIndex(data)) { index.Put("first", digest, 3); index.Put("second", digest, 3); index.Save(); }
-        tests.Check("Incremental hash transactions persist distinct physical records", PhysicalHashes.Read(path).Count == 2);
+        tests.Check("Incremental hash transactions persist distinct physical records", TestDatabase.PhysicalHashes(path).Count == 2);
         string lazy = Path.Combine(root, "Lazy");
         using (var index = new HashIndex(lazy)) { index.Prepare(["missing"]); tests.Check("Preparing a scan without a cache creates no database", !Directory.Exists(lazy)); }
         string empty = Path.Combine(root, "Empty"); Directory.CreateDirectory(empty);
         string emptyPath = Path.Combine(empty, "verification.db"); File.WriteAllBytes(emptyPath, []);
         using (var index = new HashIndex(empty)) { index.Prepare(["first", "second", "missing"]); tests.Check("An empty index remains a cache miss before the first result batch", index.Get("missing") == null && new FileInfo(emptyPath).Length == 0); index.Put("new", digest, 3); index.Save(); }
-        tests.Check("The first result batch creates and commits its schema with its records", PhysicalHashes.Read(emptyPath).Keys.SequenceEqual(["new"]));
+        tests.Check("The first result batch creates and commits its schema with its records", TestDatabase.PhysicalHashes(emptyPath).Keys.SequenceEqual(["new"]));
         string rollback = Path.Combine(root, "FirstRollback");
         using (var index = new HashIndex(rollback))
         {
             index.Put("retry", null!, 3);
-            bool failed = false;
-            try { index.Save(); } catch (InvalidOperationException) { failed = true; }
-            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(rollback, "verification.db"), Pooling = false }.ToString()))
-            {
-                connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table'";
-                tests.Check("Failure in the first result batch also rolls back schema creation", failed && (long)command.ExecuteScalar()! == 0);
-            }
+            bool failed = TestRun.FailsWith<InvalidOperationException>(index.Save);
+            var database = new TestDatabase(Path.Combine(rollback, "verification.db"));
+            tests.Check("Failure in the first result batch also rolls back schema creation",
+                failed && database.Read("SELECT count(*) FROM sqlite_master WHERE type='table'") == "0");
             index.Put("retry", digest, 3); index.Save();
         }
-        tests.Check("A rolled-back first batch can be corrected and committed on retry", PhysicalHashes.Read(Path.Combine(rollback, "verification.db")).Keys.SequenceEqual(["retry"]));
+        tests.Check("A rolled-back first batch can be corrected and committed on retry", TestDatabase.PhysicalHashes(Path.Combine(rollback, "verification.db")).Keys.SequenceEqual(["retry"]));
         using (var index = new HashIndex(data)) { index.Prepare(["second"]); tests.Check("A point lookup works without preloading a scan", index.Get("second")?.Digest == digest && index.Get("missing") == null); index.Prepare(["first", "second", "missing"]); tests.Check("Bulk preloading preserves point lookup results", index.Get("first")?.Digest == digest && index.Get("missing") == null); }
         string identity = Native.Stat(path).Fingerprint;
         using (var index = new HashIndex(data)) { index.Put("first", digest, 3); index.Save(); }
         tests.Check("An unchanged verification row leaves the database untouched", Native.Stat(path).Fingerprint == identity);
         using (var index = new HashIndex(data)) { index.Keep(["second"]); index.Save(); }
-        tests.Check("Index pruning removes obsolete rows without rebuilding surviving records", PhysicalHashes.Read(path).Keys.SequenceEqual(["second"]));
+        tests.Check("Index pruning removes obsolete rows without rebuilding surviving records", TestDatabase.PhysicalHashes(path).Keys.SequenceEqual(["second"]));
         File.SetAttributes(path, FileAttributes.ReadOnly);
         var blocked = new HashIndex(data);
         bool refused = false;
         try { blocked.Put("third", digest, 3); blocked.Save(); } catch (SqliteException) { refused = true; }
         finally { try { blocked.Dispose(); } catch (SqliteException) { } File.SetAttributes(path, FileAttributes.Normal); }
-        tests.Check("A blocked incremental commit preserves the existing index", refused && PhysicalHashes.Read(path).Keys.SequenceEqual(["second"]));
+        tests.Check("A blocked incremental commit preserves the existing index", refused && TestDatabase.PhysicalHashes(path).Keys.SequenceEqual(["second"]));
         string alias = Path.Combine(root, "index-alias"); Native.Link(path, alias);
-        bool rejected = false;
-        using (var index = new HashIndex(data))
-            try { _ = index.Get("second"); } catch (IOException) { rejected = true; }
-        tests.Check("Mutable SQLite indexes cannot write through hardlinked cache files", rejected && Native.Stat(alias).Links == 2);
+        static bool RefusesLookup(string directory, string key)
+        {
+            using var index = new HashIndex(directory);
+            return TestRun.FailsWith<IOException>(() => index.Get(key));
+        }
+        tests.Check("Mutable SQLite indexes cannot write through hardlinked cache files", RefusesLookup(data, "second") && Native.Stat(alias).Links == 2);
         File.Delete(alias);
         string foreignData = Path.Combine(root, "Foreign"); Directory.CreateDirectory(foreignData);
         string foreign = Path.Combine(foreignData, "verification.db");
-        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = foreign, Pooling = false }.ToString()))
-        {
-            connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "PRAGMA application_id=42; CREATE TABLE keep(value TEXT); INSERT INTO keep VALUES('preserved');"; command.ExecuteNonQuery();
-        }
+        var foreignDb = new TestDatabase(foreign);
+        foreignDb.Execute("PRAGMA application_id=42; CREATE TABLE keep(value TEXT); INSERT INTO keep VALUES('preserved');");
         string original = Hashes.Digest(foreign);
-        rejected = false;
-        using (var index = new HashIndex(foreignData))
-            try { _ = index.Get("any"); } catch (IOException) { rejected = true; }
-        tests.Check("Foreign SQLite databases are rejected without being reinitialized", rejected && Hashes.Digest(foreign) == original);
-        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = foreign, Pooling = false }.ToString()))
-        {
-            connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "PRAGMA application_id=0; DROP TABLE keep; CREATE VIEW keep_view AS SELECT 'preserved';"; command.ExecuteNonQuery();
-        }
-        original = Hashes.Digest(foreign); rejected = false;
-        using (var index = new HashIndex(foreignData))
-            try { _ = index.Get("any"); } catch (IOException) { rejected = true; }
-        tests.Check("A foreign database containing only views is also left untouched", rejected && Hashes.Digest(foreign) == original);
+        tests.Check("Foreign SQLite databases are rejected without being reinitialized", RefusesLookup(foreignData, "any") && Hashes.Digest(foreign) == original);
+        foreignDb.Execute("PRAGMA application_id=0; DROP TABLE keep; CREATE VIEW keep_view AS SELECT 'preserved';");
+        original = Hashes.Digest(foreign);
+        tests.Check("A foreign database containing only views is also left untouched", RefusesLookup(foreignData, "any") && Hashes.Digest(foreign) == original);
         string resources = Path.Combine(foreignData, "resources.db");
         File.Copy(foreign, resources);
-        rejected = false;
+        bool rejected;
         using (var index = new ResourceIndex(foreignData))
-            try { _ = index.Snapshot<string>("missing"); } catch (IOException) { rejected = true; }
+            rejected = TestRun.FailsWith<IOException>(() => index.Snapshot<string>("missing"));
         tests.Check("Resource indexing preserves unowned views too", rejected && Hashes.Digest(resources) == original);
 
         foreach (string suffix in new[] { "-journal", "-wal", "-shm" })
         {
             string sidecar = path + suffix;
             Native.Link(foreign, sidecar);
-            rejected = false;
-            using (var index = new HashIndex(data))
-                try { _ = index.Get("second"); } catch (IOException) { rejected = true; }
-            tests.Check("SQLite refuses hardlinked auxiliary files " + suffix, rejected && Hashes.Digest(foreign) == original);
+            tests.Check("SQLite refuses hardlinked auxiliary files " + suffix, RefusesLookup(data, "second") && Hashes.Digest(foreign) == original);
             File.Delete(sidecar);
         }
         byte[] record = new byte[76]; BitConverter.TryWriteBytes(record.AsSpan(), record.Length); BitConverter.TryWriteBytes(record.AsSpan(4), (ushort)3);

@@ -3,34 +3,23 @@ using HoYoShared.Core;
 
 internal static class StagingAndPublicationTests
 {
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
-        static bool Rejected(Action action)
-        {
-            try { action(); return false; }
-            catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException) { return true; }
-        }
+        static Task<bool> Rejected(Func<Task> action) => TestRun.FailsWithAsync(action,
+            error => error is IOException or InvalidDataException or OperationCanceledException);
         string root = Path.Combine(temporaryRoot, "StagingAndPublication");
         var game = GameCatalog.Get("genshin");
         var data = new Dictionary<string, byte[]>();
-        Entry Entry(string name, byte[] bytes)
-        {
-            string digest = Hashes.Digest(bytes);
-            data[digest] = bytes;
-            return new() { Name = name, Size = bytes.Length, Md5 = digest,
-                Chunks = [new() { Id = digest, Md5 = digest, Size = bytes.Length, CompressedSize = bytes.Length }],
-                Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
-        }
         static void Write(string path, byte[] bytes) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, bytes); }
-        var rebuilt = Entry("rebuilt.bin", Enumerable.Repeat((byte)71, 2 * 1024 * 1024 + 19).ToArray());
+        var rebuilt = data.AddFile("rebuilt.bin", Enumerable.Repeat((byte)71, 2 * 1024 * 1024 + 19).ToArray());
         var reconstruction = Workspace.Create(Path.Combine(root, "Reconstruction"), game.Id, [new("cn", Path.Combine(root, "UnusedClient"))]);
         string destination = Path.Combine(reconstruction.Root, rebuilt.Name);
         int reads = 0;
         using (var hashes = new Hashes(reconstruction.DataDir, progress: (_, _) => reads++))
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
         {
-            engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult();
+            await engine.Reconstruct(rebuilt, destination, [], [], hashes);
             int verifiedReads = reads;
             tests.Check("Reconstructed files reuse their completed whole-file verification after rename", () => verifiedReads > 1
                 && hashes.Matches(destination, rebuilt) && reads == verifiedReads);
@@ -46,14 +35,14 @@ internal static class StagingAndPublicationTests
         }
         Write(destination, Encoding.UTF8.GetBytes("existing destination"));
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
-            tests.Check("A whole-file checksum failure cannot publish reconstructed data", () => Rejected(() => engine.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []).GetAwaiter().GetResult())
+            tests.Check("A whole-file checksum failure cannot publish reconstructed data", await Rejected(() => engine.Reconstruct(rebuilt with { Md5 = new string('0', 32) }, destination, [], []))
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
         string cancelledData = Path.Combine(root, "CancelledHash");
         using (var cancellation = new CancellationTokenSource())
         using (var hashes = new Hashes(cancelledData, cancellation.Token, (_, bytes) => { if (bytes > 0) cancellation.Cancel(); }))
         using (var engine = new Engine(reconstruction, _ => { }, cancellation.Token, new MultiGameOfficial(game, [], data)))
         {
-            tests.Check("Cancelling reconstructed-file verification retains the destination and clears partial output", () => Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes).GetAwaiter().GetResult())
+            tests.Check("Cancelling reconstructed-file verification retains the destination and clears partial output", await Rejected(() => engine.Reconstruct(rebuilt, destination, [], [], hashes))
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
             hashes.Save();
             tests.Check("Interrupted reconstructed-file verification never seeds a completed hash", () => !File.Exists(Path.Combine(cancelledData, "verification.db")));
@@ -69,9 +58,9 @@ internal static class StagingAndPublicationTests
         var original = new Dictionary<string, string>();
         foreach (var client in settings.ClientsInOrder)
         {
-            var files = new List<Entry> { Entry("patch.bin", patch), Entry(client.Info.Executable, program),
-                Entry(client.Info.DataDirectory + "/Plugins/PCGameSDK.dll", plugin), Entry("coupled.dll", coupled),
-                Entry(client.Info.DataDirectory + "/StreamingAssets/a.blk", asset) };
+            var files = new List<Entry> { data.AddFile("patch.bin", patch), data.AddFile(client.Info.Executable, program),
+                data.AddFile(client.Info.DataDirectory + "/Plugins/PCGameSDK.dll", plugin), data.AddFile("coupled.dll", coupled),
+                data.AddFile(client.Info.DataDirectory + "/StreamingAssets/a.blk", asset) };
             manifests[client.Info.Id] = new() { Version = "2.0.0", Entries = files };
             foreach (var file in files.Skip(1)) Write(Paths.Safe(client.Directory, file.Name), data[file.Md5]);
             Write(Path.Combine(client.Directory, "prefs.txt"), preferences);
@@ -86,7 +75,7 @@ internal static class StagingAndPublicationTests
         using (var engine = new Engine(settings, _ => { }, cancellation.Token, new MultiGameOfficial(game, manifests, data))
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
         {
-            tests.Check("Cancelling preparation preserves the original clients while reusing their own executable", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("Cancelling preparation preserves the original clients while reusing their own executable", await Rejected(engine.Update)
                 && settings.Clients.All(x => Paths.Version(x.Directory) == "1.0.0")
                 && Native.Stat(Path.Combine(layout.Stage("cn"), game.Client("cn").Executable)).Id == original["cn"]);
         }
@@ -100,14 +89,14 @@ internal static class StagingAndPublicationTests
         tests.Check("Pre-existing cross-client links on program files are detached during staging", () => Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
         using (var engine = new Engine(settings, _ => { }, source: new MultiGameOfficial(game, manifests, data))
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); } } })
-            tests.Check("A failed switch restores linked original files and their previous configurations", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("A failed switch restores linked original files and their previous configurations", await Rejected(engine.Update)
                 && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"
                     && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
                 && File.Exists(layout.TransactionFile));
         Write(Path.Combine(cn, "prefs.txt"), Encoding.UTF8.GetBytes("latest preferences"));
         var preparationMessages = new List<string>();
         using (var engine = new Engine(settings, preparationMessages.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
-            engine.Update().GetAwaiter().GetResult();
+            await engine.Update();
         tests.Check("Resuming verified staging advances each client's real preparation count to completion", () => new[] { "官服", "国际服" }
             .All(name => preparationMessages.Any(message => message.StartsWith("准备" + name + " 100.0% · 5/5 文件"))));
         tests.Check("Resuming commits reused own files and preserves read-only attributes", () => settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0"
@@ -122,11 +111,11 @@ internal static class StagingAndPublicationTests
         string configPath = Path.Combine(configSettings.ClientDirectory("cn"), "config.ini");
         byte[] oldConfig = Encoding.UTF8.GetBytes("[General]\ngame_version=1.0.0\nchannel=1\n");
         Write(configPath, oldConfig);
-        var configManifest = new Manifest { Version = "2.0.0", Entries = [Entry("config.ini", oldConfig), Entry(game.Client("cn").Executable, program)] };
+        var configManifest = new Manifest { Version = "2.0.0", Entries = [data.AddFile("config.ini", oldConfig), data.AddFile(game.Client("cn").Executable, program)] };
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(configSettings, _ => { }, cancellation.Token, new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
         { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            tests.Check("Rewriting a manifest-listed staged config cannot alter the original configuration", () => Rejected(() => engine.Update().GetAwaiter().GetResult())
+            tests.Check("Rewriting a manifest-listed staged config cannot alter the original configuration", await Rejected(engine.Update)
                 && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
                 && Native.Stat(configPath).Id != Native.Stat(Path.Combine(configSettings.Layout.Stage("cn"), "config.ini")).Id);
         return tests.Passed;

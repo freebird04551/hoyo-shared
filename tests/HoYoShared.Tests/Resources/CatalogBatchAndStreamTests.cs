@@ -43,18 +43,11 @@ internal static class CatalogBatchAndStreamTests
         var manifest = new Manifest { Entries = [BatchEntry("quoted' OR 1=1 --", 63), BatchEntry("b", 64), BatchEntry("c", 65), BatchEntry("d", 129)] };
         foreach (var entry in manifest.Entries)
             File.WriteAllBytes(Path.Combine(root, entry.Name), new byte[entry.Size]);
-        string Read(string sql)
-        {
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString());
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = sql;
-            return Convert.ToString(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture)!;
-        }
+        var db = new TestDatabase(database);
         using (var index = new ResourceIndex(data))
         {
             index.Add([], manifest, root, [], default);
-            tests.Check("Batched inserts retain every row across full and partial batches and quoted names", Read("SELECT count(*) FROM blocks") == "321" && Read("SELECT count(*) FROM catalog_files") == "4");
+            tests.Check("Batched inserts retain every row across full and partial batches and quoted names", db.Read("SELECT count(*) FROM blocks") == "321" && db.Read("SELECT count(*) FROM catalog_files") == "4");
             var found = new Dictionary<(string, int), List<LocalChunk>>();
             index.Add(found, manifest, root, [(65.ToString("x32"), 4)], default);
             tests.Check("Batched block rows retain their source names and offsets", found[(65.ToString("x32"), 4)].Count == 2 && found[(65.ToString("x32"), 4)].All(chunk => chunk.Offset == 256));
@@ -63,29 +56,14 @@ internal static class CatalogBatchAndStreamTests
             tests.Check("Streamed signatures keep identical catalog updates free of database writes", Native.Stat(database).Fingerprint == fingerprint);
             string oldSignature = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest.Entries.Select(entry =>
                 new { entry.Name, entry.Size, entry.Md5, Chunks = entry.Chunks.Select(chunk => new { chunk.Offset, chunk.Size, chunk.Md5 }) }))));
-            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
-            {
-                connection.Open();
-                using var command = connection.CreateCommand();
-                command.CommandText = "UPDATE catalogs SET signature=$signature; CREATE TABLE audit(name TEXT); CREATE TRIGGER audit_insert AFTER INSERT ON blocks BEGIN INSERT INTO audit VALUES(new.name); END; CREATE TRIGGER audit_delete AFTER DELETE ON blocks BEGIN INSERT INTO audit VALUES(old.name); END";
-                command.Parameters.AddWithValue("$signature", oldSignature);
-                command.ExecuteNonQuery();
-            }
+            db.Execute("UPDATE catalogs SET signature=$signature; CREATE TABLE audit(name TEXT); CREATE TRIGGER audit_insert AFTER INSERT ON blocks BEGIN INSERT INTO audit VALUES(new.name); END; CREATE TRIGGER audit_delete AFTER DELETE ON blocks BEGIN INSERT INTO audit VALUES(old.name); END", ("$signature", oldSignature));
             index.Add([], manifest, root, [], default);
-            tests.Check("Changing catalog composition reuses existing per-file signatures without rewriting block rows", Read("SELECT count(*) FROM audit") == "0" && Read("SELECT signature FROM catalogs") == CatalogSignatures.Create(manifest.Entries, default).Catalog);
-            string before = Read("SELECT signature FROM catalogs");
-            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
-            {
-                connection.Open();
-                using var command = connection.CreateCommand();
-                command.CommandText = "CREATE TRIGGER fail_later_batch BEFORE INSERT ON blocks WHEN new.name='failure' AND new.offset=256 BEGIN SELECT RAISE(ABORT,'fixture'); END";
-                command.ExecuteNonQuery();
-            }
-            bool failed = false;
-            try
-            { index.Add([], manifest with { Entries = manifest.Entries.Append(BatchEntry("failure", 130)).ToList() }, root, [], default); }
-            catch (SqliteException) { failed = true; }
-            tests.Check("A later SQL batch failure rolls back earlier batches and all catalog signatures", failed && Read("SELECT count(*) FROM blocks") == "321" && Read("SELECT count(*) FROM catalog_files") == "4" && Read("SELECT signature FROM catalogs") == before);
+            tests.Check("Changing catalog composition reuses existing per-file signatures without rewriting block rows", db.Read("SELECT count(*) FROM audit") == "0" && db.Read("SELECT signature FROM catalogs") == CatalogSignatures.Create(manifest.Entries, default).Catalog);
+            string before = db.Read("SELECT signature FROM catalogs");
+            db.Execute("CREATE TRIGGER fail_later_batch BEFORE INSERT ON blocks WHEN new.name='failure' AND new.offset=256 BEGIN SELECT RAISE(ABORT,'fixture'); END");
+            bool failed = TestRun.FailsWith<SqliteException>(() =>
+                index.Add([], manifest with { Entries = manifest.Entries.Append(BatchEntry("failure", 130)).ToList() }, root, [], default));
+            tests.Check("A later SQL batch failure rolls back earlier batches and all catalog signatures", failed && db.Read("SELECT count(*) FROM blocks") == "321" && db.Read("SELECT count(*) FROM catalog_files") == "4" && db.Read("SELECT signature FROM catalogs") == before);
         }
 
         byte[] bytes = new byte[4 * BlockPipeline.PageSize];

@@ -159,7 +159,7 @@ internal static class SharedPatchTests
                 && Hashes.Digest(Resource(settings, client.Id)) == Hashes.Digest(Source.Bytes(true))));
             tests.Check("A patch retires the old pool name and all active undo data", !File.Exists(Pool(settings, false)) && Native.Stat(Pool(settings, true)).Id == identity
                 && !File.Exists(Path.Combine(settings.DataDir, "patches", "journal.json")) && !Directory.GetFiles(Path.Combine(settings.DataDir, "patches"), "*.undo").Any());
-            var cached = PhysicalHashes.Read(Path.Combine(settings.DataDir, "verification.db"));
+            var cached = TestDatabase.PhysicalHashes(Path.Combine(settings.DataDir, "verification.db"));
             tests.Check("A completed shared patch retains the current fingerprint in the persistent verification cache", cached.ContainsKey(Native.Stat(Resource(settings, "cn")).Fingerprint));
         }
         var three = Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ThreeClients"), bili: true);
