@@ -105,7 +105,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         var scan = new StageProgress(report ?? (_ => { }));
         scan.StartCount(label, manifest.Entries.Count, "项");
         int processed = 0, registered = 0;
-        string key = Path.GetFullPath(root).ToUpperInvariant();
+        string key = RootKey(root);
         signatures ??= CatalogSignatures.Create(manifest.Entries, token);
         string signature = signatures.Catalog;
         var database = Open();
@@ -239,6 +239,21 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         foreach (var addition in additions)
         { if (!result.TryGetValue(addition.Key, out var locations)) result[addition.Key] = locations = []; locations.AddRange(addition.Value); }
     }
+    static string RootKey(string root) => Path.GetFullPath(root).ToUpperInvariant();
+
+    static string BindKeys(SqliteCommand command, string prefix, IEnumerable<string> keys)
+    {
+        var names = keys.Select((key, index) => command.Parameters.AddWithValue(prefix + index, key).ParameterName);
+        return "(" + string.Join(',', names) + ")";
+    }
+
+    static bool HasRows(SqliteCommand command, string table, string filter)
+    {
+        command.CommandText = $"SELECT EXISTS(SELECT 1 FROM {table} WHERE {filter})";
+        OperationMetrics.Active.Value?.Query();
+        return (long)command.ExecuteScalar()! != 0;
+    }
+
     public void ForgetSnapshots(IReadOnlyCollection<string> keys)
     {
         if (!File.Exists(files.FilePath))
@@ -247,11 +262,8 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         if (empty)
             return;
         using var command = database.CreateCommand();
-        var names = keys.Select((key, i) => { string name = "$k" + i; command.Parameters.AddWithValue(name, key.ToUpperInvariant()); return name; }).ToArray();
-        string filter = "root IN (" + string.Join(',', names) + ")";
-        command.CommandText = "SELECT count(*) FROM scans WHERE " + filter;
-        OperationMetrics.Active.Value?.Query();
-        if ((long)command.ExecuteScalar()! == 0)
+        string filter = "root IN " + BindKeys(command, "$k", keys.Select(key => key.ToUpperInvariant()));
+        if (!HasRows(command, "scans", filter))
             return;
         using var transaction = database.BeginTransaction();
         command.Transaction = transaction;
@@ -267,28 +279,22 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         if (empty)
             return;
         using var command = database.CreateCommand();
-        var names = roots.Select((root, i) => { string name = "$r" + i; command.Parameters.AddWithValue(name, Path.GetFullPath(root).ToUpperInvariant()); return name; }).ToArray();
-        string catalogFilter = "root NOT IN (" + string.Join(',', names) + ")";
-        command.CommandText = "SELECT count(*) FROM catalogs WHERE " + catalogFilter;
-        OperationMetrics.Active.Value?.Query();
-        long catalogs = (long)command.ExecuteScalar()!;
-        var scanNames = roots.SelectMany(root => new[] { Path.GetFullPath(root).ToUpperInvariant() + "|FILES", Path.GetFullPath(root).ToUpperInvariant() + "|CURSOR" })
-            .Concat(roots.Count > 0 ? [MaintenanceScan.Key] : [])
-            .Select((key, i) => { string name = "$s" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
-        string scanFilter = "root NOT IN (" + string.Join(',', scanNames) + ")";
-        command.CommandText = "SELECT count(*) FROM scans WHERE " + scanFilter;
-        OperationMetrics.Active.Value?.Query();
-        long scans = (long)command.ExecuteScalar()!;
-        if (catalogs == 0 && scans == 0)
+        var catalogKeys = roots.Select(RootKey).ToArray();
+        string catalogFilter = "root NOT IN " + BindKeys(command, "$r", catalogKeys);
+        bool catalogs = HasRows(command, "catalogs", catalogFilter);
+        var scanKeys = catalogKeys.SelectMany(root => new[] { root + "|FILES", root + "|CURSOR" })
+            .Concat(roots.Count > 0 ? [MaintenanceScan.Key] : []);
+        string scanFilter = "root NOT IN " + BindKeys(command, "$s", scanKeys);
+        bool scans = HasRows(command, "scans", scanFilter);
+        if (!catalogs && !scans)
             return;
         using var transaction = database.BeginTransaction();
         command.Transaction = transaction;
-        if (catalogs > 0)
+        if (catalogs)
         { command.CommandText = "DELETE FROM catalogs WHERE " + catalogFilter + "; DELETE FROM blocks WHERE root NOT IN (SELECT root FROM catalogs); DELETE FROM catalog_files WHERE root NOT IN (SELECT root FROM catalogs)"; command.ExecuteNonQuery(); }
-        if (scans > 0)
+        if (scans)
         { command.CommandText = "DELETE FROM scans WHERE " + scanFilter; command.ExecuteNonQuery(); }
         transaction.Commit();
     }
     public void Dispose() => connection?.Dispose();
 }
-

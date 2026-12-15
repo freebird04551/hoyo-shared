@@ -65,9 +65,9 @@ public sealed class Workspace
         if (root == null) return null;
         root = Paths.UserDirectory(root);
         for (string? directory = root; directory is { Length: > 3 }; directory = Path.GetDirectoryName(directory))
-            if (File.Exists(WorkspaceLayout.PreviousSettings(directory)))
+            if (WorkspaceLayout.HasPreviousSettings(directory))
                 throw new IOException("发现旧版资源目录，请保留原文件并在其外选择新的空目录。旧版未完成的更新须先用原版本恢复。");
-        if (!File.Exists(WorkspaceLayout.SettingsFile(root))) return null;
+        if (!WorkspaceLayout.HasSettings(root)) return null;
         return Read(root);
     }
 

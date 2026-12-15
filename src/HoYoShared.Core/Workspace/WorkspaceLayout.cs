@@ -41,7 +41,8 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
         token.ThrowIfCancellationRequested();
         return root;
     }
-    internal static string PreviousSettings(string root) => Path.Combine(root, "Data", "settings.json");
+    internal static bool HasPreviousSettings(string root) => File.Exists(Path.Combine(root, "Data", SettingsName));
+    internal static bool HasSettings(string root) => File.Exists(SettingsFile(root));
     internal const string SettingsName = "settings.json";
     public static string SettingsFile(string root) => Path.Combine(root, SettingsName);
     internal const string VerificationIndex = "verification.db";

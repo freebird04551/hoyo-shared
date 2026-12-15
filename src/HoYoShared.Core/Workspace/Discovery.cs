@@ -51,7 +51,7 @@ public static class Discovery
         void Root(string? path)
         {
             token.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(WorkspaceLayout.SettingsFile(path)) && !File.Exists(WorkspaceLayout.PreviousSettings(path)))
+            if (string.IsNullOrWhiteSpace(path) || !WorkspaceLayout.HasSettings(path) && !WorkspaceLayout.HasPreviousSettings(path))
                 return;
             try
             {
@@ -201,7 +201,6 @@ public static class Discovery
             return x with { Directory = path };
         }).ToList();
         Workspace settings;
-        string file = WorkspaceLayout.SettingsFile(work);
         var original = Workspace.OpenIfConfigured(work);
         if (original != null)
         {
@@ -236,7 +235,7 @@ public static class Discovery
             if (pending != null && !original.Clients.SequenceEqual(settings.Clients))
                 throw new IOException("请先完成已有更新，再修改客户端配置。");
         }
-        else if (File.Exists(file) || Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())
+        else if (WorkspaceLayout.HasSettings(work) || Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())
             throw new IOException("新工作区需要空资源目录，请保留原文件并选择其他位置。");
         Library.Save(settings);
         return Workspace.Load(work);

@@ -17,18 +17,11 @@ internal static class BlockPipeline
         { await BlockFlow.Run(source, compressed, chunk, write, io, token); }
         catch (ZstdException error) { throw new InvalidDataException("资源解压失败或超出官方声明大小。", error); }
     }
-    sealed class Scheduled(FileStream input, IoScheduler io) : Stream
+    sealed class Scheduled(FileStream input, IoScheduler io) : ReadOnlyStream
     {
-        public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
         public override long Length => input.Length; public override long Position { get => input.Position; set => throw new NotSupportedException(); }
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) => new(io.Read(input.Name, input.Position, async () => await input.ReadAsync(buffer, token), token, buffer.Length));
-        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
-
 }
 
 // The active request owns this handle until all consumers have finished copying.
@@ -63,10 +56,9 @@ internal sealed class StreamedBlock : IDisposable
         await BlockPipeline.Copy(range, chunk, write, io, token);
     }
     public void Dispose() => handle.Dispose();
-    sealed class Range(SafeFileHandle handle, string path, long start, int size, IoScheduler io) : Stream
+    sealed class Range(SafeFileHandle handle, string path, long start, int size, IoScheduler io) : ReadOnlyStream
     {
         long position;
-        public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
         public override long Length => size; public override long Position { get => position; set => throw new NotSupportedException(); }
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         {
@@ -77,10 +69,5 @@ internal sealed class StreamedBlock : IDisposable
             position += read;
             return read;
         }
-        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

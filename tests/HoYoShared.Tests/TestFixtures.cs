@@ -8,7 +8,7 @@ internal static class TestFixtures
     {
         try
         { await engine.Resources.Reconstruct(entry, target, index, providers, hashes, engine.Context.Token, 8); }
-        finally { engine.Resources.ClearLocalReaders(); }
+        finally { engine.Resources.Resolver.Clear(); }
     }
 
     // Preserve caller order. Some tests deliberately put the global client first.

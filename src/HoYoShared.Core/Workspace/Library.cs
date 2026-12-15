@@ -117,7 +117,7 @@ public static class Library
         }
         foreach (string root in roots)
         {
-            if (!File.Exists(WorkspaceLayout.PreviousSettings(root))) continue;
+            if (!WorkspaceLayout.HasPreviousSettings(root)) continue;
             var layout = new WorkspaceLayout(root, workspace.Game);
             if (File.Exists(layout.TransactionFile) || File.Exists(layout.PatchJournal))
                 throw new IOException("发现未完成的旧版更新，请先使用原版本恢复，再配置新版工作区。");
@@ -129,7 +129,7 @@ public static class Library
         var requested = settings.Clients.Select(x => x.Directory).Append(settings.Root).ToArray();
         foreach (var entry in workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)))
         {
-            if (!File.Exists(WorkspaceLayout.SettingsFile(entry.Root)))
+            if (!WorkspaceLayout.HasSettings(entry.Root))
                 continue;
             var other = Workspace.Load(entry.Root);
             var owned = other.Clients.Select(x => x.Directory).Append(other.Root).ToArray();

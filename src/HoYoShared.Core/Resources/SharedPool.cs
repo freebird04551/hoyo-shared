@@ -52,8 +52,7 @@ internal sealed class SharedPool(WorkspaceContext context)
                         ct.ThrowIfCancellationRequested();
                         context.BeforeWrite();
                         var first = batch[i].First().Entry;
-                        string obj = Paths.ReadPath(c.SharedDir, WorkspaceLayout.ObjectName(first.Md5));
-                        guards[i] = hashes.OpenForVerification(obj, first, ct, confirmPath: true);
+                        guards[i] = hashes.OpenForScan(c.SharedDir, WorkspaceLayout.ObjectName(first.Md5), first, ct).File;
                     }
                     hashes.PrepareKeys(guards.Select(g => g?.Key).OfType<string>());
                     for (int i = 0; i < batch.Length; i++)

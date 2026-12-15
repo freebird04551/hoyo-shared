@@ -5,14 +5,13 @@ namespace HoYoShared.Core;
 internal sealed class ClientPreparation(WorkspaceContext context, ResourcePreparation resources, SharedPool pool)
 {
     IoScheduler io => resources.Scheduler;
-    RebuildStore Rebuilds => resources.Rebuilds;
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    WorkspaceLayout layout => context.Layout;
     void WriteConfig(string source, string stage, string region, string version, string? sdkVersion)
     {
-        var text = File.Exists(Path.Combine(source, "config.ini")) ? File.ReadAllLines(Path.Combine(source, "config.ini")).ToList() : new List<string>();
+        string config = Path.Combine(source, "config.ini");
+        var text = File.Exists(config) ? File.ReadLines(config).ToList() : [];
         int begin = text.FindIndex(x => x.Trim().TrimStart('\uFEFF').Equals("[General]", StringComparison.OrdinalIgnoreCase));
         if (begin < 0)
         {
@@ -150,7 +149,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             try
             { await Task.WhenAll(pending); }
             catch { /* Preserve the original failure. */ }
-            resources.ClearLocalReaders();
+            resources.Resolver.Clear();
             progress.EndStage();
         }
         CopyRuntime(client, sources.Catalog, checkSpace);
@@ -164,13 +163,16 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         var current = RuntimeFiles(item.Root, catalog.Tracked(item.Region)).ToArray();
         long bytes = current.Sum(file => new FileInfo(file.Path).Length);
         if (bytes > client.RuntimeBytes) checkSpace(bytes);
-        var live = current.Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var old in client.Runtime)
+        if (!client.Runtime.IsEmpty)
         {
-            if (live.Contains(old.Name)) continue;
-            context.BeforeWrite();
-            string stale = Paths.Safe(item.Stage, old.Name);
-            if (File.Exists(stale)) Native.DeleteName(stale);
+            var live = current.Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var old in client.Runtime)
+            {
+                if (live.Contains(old.Name)) continue;
+                context.BeforeWrite();
+                string stale = Paths.Safe(item.Stage, old.Name);
+                if (File.Exists(stale)) Native.DeleteName(stale);
+            }
         }
         foreach (var file in current)
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
@@ -181,15 +183,14 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         progress.Report("空间估算：收集运行文件清单…", true);
         var planned = transaction.Items.Select(item =>
         {
-            var latest = sources.Catalog[item.Region];
-            var runtime = new List<(string Path, string Name)>();
+            var runtime = ImmutableArray.CreateBuilder<RuntimeFile>();
             foreach (var file in RuntimeFiles(item.Root, sources.Catalog.Tracked(item.Region),
                 path => progress.Report($"空间估算：已发现 {runtimeCount} 个运行文件 · {path}")))
             {
-                runtime.Add(file);
+                runtime.Add(new(file.Name, new FileInfo(file.Path).Length));
                 runtimeCount++;
             }
-            return (Item: item, Manifest: latest, Files: sources.Catalog.Files(item.Region), Runtime: runtime);
+            return (Item: item, Files: sources.Catalog.Files(item.Region), Runtime: runtime.DrainToImmutable());
         }).ToArray();
         var materialized = new HashSet<(string, long)>();
         PlannedFile Observe(SwitchItem item, Entry entry)
@@ -203,11 +204,11 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 || source.Shareable && !materialized.Add((entry.Md5, entry.Size)))
                 return new(entry, preparation, 0);
             long bytes = source.Path != null ? entry.Size
-                : Rebuilds.AdditionalBytes(sources.DownloadEntry(item, entry), source.Stage);
+                : resources.Rebuilds.AdditionalBytes(sources.DownloadEntry(item, entry), source.Stage);
             return new(entry, preparation, bytes);
         }
         var clients = ImmutableArray.CreateBuilder<PlannedClient>(planned.Length);
-        progress.StartCount("空间估算", planned.Sum(plan => plan.Files.Length + plan.Runtime.Count), "项");
+        progress.StartCount("空间估算", planned.Sum(plan => plan.Files.Length + plan.Runtime.Length), "项");
         try
         {
             foreach (var plan in planned)
@@ -220,14 +221,12 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                     files.Add(Observe(plan.Item, entry));
                     progress.Advance($"已核对：{entry.Name}");
                 }
-                var runtime = ImmutableArray.CreateBuilder<RuntimeFile>(plan.Runtime.Count);
                 foreach (var file in plan.Runtime)
                 {
                     context.BeforeWrite();
-                    runtime.Add(new(file.Name, new FileInfo(file.Path).Length));
                     progress.Advance($"已核对运行文件：{file.Name}");
                 }
-                clients.Add(new(plan.Item, plan.Manifest, files.MoveToImmutable(), runtime.MoveToImmutable()));
+                clients.Add(new(plan.Item, sources.Catalog[plan.Item.Region], files.MoveToImmutable(), plan.Runtime));
             }
         }
         finally { progress.EndStage(); }
