@@ -96,6 +96,7 @@ internal sealed class MultiGameOfficial(GameDefinition game, Dictionary<string, 
     public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifests[region]);
     public override Task<byte[]> Get(string url, int limit, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         lock (Requests) Requests.Add(url);
         return Task.FromResult(data[url.Split('/').Last()]);
     }

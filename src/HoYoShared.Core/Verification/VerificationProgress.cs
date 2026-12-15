@@ -38,11 +38,10 @@ internal sealed class VerificationProgress(Action<string> report)
             active[entry] = Math.Clamp(bytes, 0, entry.Size); current = entry; Emit();
         }
     }
-    public void Complete(Entry? entry = null)
+    public void Complete(Entry entry)
     {
         lock (timer)
         {
-            entry ??= current ?? throw new InvalidOperationException("没有正在校验的文件。");
             if (!active.Remove(entry)) throw new InvalidOperationException("文件校验已结束。");
             completed += entry.Size;
             current = active.Keys.FirstOrDefault(); Emit(index == count && active.Count == 0);

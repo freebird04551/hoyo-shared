@@ -69,10 +69,10 @@ internal static class VerificationTests
         var reporter = new VerificationProgress(progress.Add);
         reporter.Start("核对官服", [small, entry]);
         reporter.Begin(small);
-        reporter.Complete();
+        reporter.Complete(small);
         reporter.Begin(entry);
         reporter.Read(entry, entry.Size / 2);
-        reporter.Complete();
+        reporter.Complete(entry);
         reporter.End();
         tests.Check("A scan reports its file total immediately and complete capacity at the end", progress.First().Contains("0/2 文件") && progress.Last().Contains("2/2 文件") && progress.Last().Contains("100.0%"));
         File.WriteAllBytes(file, new byte[content.Length]);

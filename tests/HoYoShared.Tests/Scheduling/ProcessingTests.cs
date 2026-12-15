@@ -66,18 +66,19 @@ internal static class ProcessingTests
         byte[] small = [1, 2, 3, 4];
         Entry Entry(string name) => TestFixtures.FileEntry(name, small, chunkId: "chunk");
         Manifest Manifest(ClientInfo client) => new() { Version = "1.0.0", Entries = [Entry(client.Executable), Entry(client.DataDirectory + "/StreamingAssets/AssetBundles/resource.blk")] };
-        using var fixture = new Source(settings, small, Manifest);
+        var manifests = settings.ClientsInOrder.ToDictionary(x => x.Info.Id, x => Manifest(x.Info));
+        MultiGameOfficial Fixture() => new(settings.Game, manifests, new() { ["chunk"] = small });
         using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, fixture))
+        using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, Fixture()))
             tests.Check("Cancellation during final reconstruction validation keeps the destination unmodified",
                 await TestRun.FailsWithAsync(() => engine.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []), e => e is OperationCanceledException)
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, fixture) { Context = { IdleCheck = () => { } } })
+        using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, Fixture()) { Context = { IdleCheck = () => { } } })
             tests.Check("Completion state is not published before cancellable pool maintenance has finished",
                 await TestRun.FailsWithAsync(engine.Update, e => e is OperationCanceledException) && !messages.Any(x => x.Contains("已就绪")));
-        using (var engine = new Engine(settings, messages.Add, source: fixture) { Context = { IdleCheck = () => { } } })
+        using (var engine = new Engine(settings, messages.Add, source: Fixture()) { Context = { IdleCheck = () => { } } })
         {
             string oldState = Path.Combine(settings.DataDir, "state.json");
             File.WriteAllText(oldState, "untouched");
@@ -94,7 +95,7 @@ internal static class ProcessingTests
         using (var cancellation = new CancellationTokenSource())
         {
             var index = new Dictionary<(string, int), List<LocalChunk>>();
-            tests.Check("Resource indexing observes cancellation while walking manifest entries", TestRun.FailsWith<OperationCanceledException>(() => TestFixtures.IndexAll(index, Manifest(settings.Game.Client("cn")), settings.Clients[0].Directory, cancellation.Token, _ => cancellation.Cancel())));
+            tests.Check("Resource indexing observes cancellation while walking manifest entries", TestRun.FailsWith<OperationCanceledException>(() => TestFixtures.IndexAll(index, manifests["cn"], settings.Clients[0].Directory, cancellation.Token, _ => cancellation.Cancel())));
         }
         return tests.Passed;
     }
@@ -120,10 +121,5 @@ internal static class ProcessingTests
         }
         public override void Flush() => throw new NotSupportedException();
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
-    sealed class Source(Workspace settings, byte[] data, Func<ClientInfo, Manifest> manifest) : Official(settings.Game)
-    {
-        public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifest(settings.Game.Client(region)));
-        public override Task<byte[]> Get(string url, int limit, CancellationToken token) { token.ThrowIfCancellationRequested(); return Task.FromResult(data); }
     }
 }

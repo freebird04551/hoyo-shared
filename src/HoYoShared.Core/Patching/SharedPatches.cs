@@ -8,7 +8,7 @@ namespace HoYoShared.Core;
 // whether recovery restores old bytes or retires the undo after a successful switch.
 internal sealed class SharedPatches(Workspace settings) : IDisposable
 {
-    const string Marker = ".hoyo-patches.json";
+    const string PatchTool = "HoYoSharedPatches";
     readonly Dictionary<string, Hashes.VerifiedFile> verifiedFiles = new(StringComparer.Ordinal);
     readonly WorkspaceLayout layout = settings.Layout;
     string Root => settings.Layout.Patches;
@@ -46,22 +46,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         }
         Native.DeleteName(Finished);
     }
-    bool Owned(bool create)
-    {
-        string marker = Paths.Safe(Root, Marker);
-        if (File.Exists(marker))
-        {
-            if (Json.Read<PoolMarker>(marker) is not { Tool: "HoYoSharedPatches", Schema: 1 } owner || owner.GameId != settings.GameId)
-                throw new IOException("局部更新记录归属不匹配。");
-            return true;
-        }
-        if (Directory.Exists(Root) && Directory.EnumerateFileSystemEntries(Root).Any())
-            throw new IOException("局部更新目录包含无法识别的文件。");
-        if (!create)
-            return false;
-        Json.Write(marker, new PoolMarker("HoYoSharedPatches", 1, settings.GameId), durable: true);
-        return true;
-    }
+    bool Owned(bool create) => new PoolMarker(PatchTool, 1, settings.GameId).Ensure(Root, ".hoyo-patches.json", create,
+        "局部更新记录归属不匹配。", "局部更新目录包含无法识别的文件。");
     static void Independent(string path)
     {
         if (Native.TryStat(path) is { Links: not 1 })
@@ -102,7 +88,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         try { header = System.Text.Json.JsonSerializer.Deserialize<Header>(envelope.Payload, Json.Options); }
         catch (System.Text.Json.JsonException error)
         { throw new IOException("补丁日志格式不支持，请保留备份并使用原版本恢复。", error); }
-        if (header is not { Tool: "HoYoSharedPatches", Schema: 2 } || header.Game != settings.GameId
+        if (header is not { Tool: PatchTool, Schema: 2 } || header.Game != settings.GameId
             || header.Transaction != transaction || !Guid.TryParseExact(header.Transaction, "N", out _))
             throw new IOException("局部更新记录与当前事务不匹配，请保留恢复文件。");
         if (finished) return null;
@@ -165,7 +151,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (File.Exists(Journal) || File.Exists(Finished) || File.Exists(Records) || File.Exists(Pending(transaction)) ||
             Directory.EnumerateFiles(Root, "*.undo").Any())
             throw new IOException("请先恢复上次局部更新。");
-        var header = new Header("HoYoSharedPatches", 2, settings.GameId, transaction);
+        var header = new Header(PatchTool, 2, settings.GameId, transaction);
         var journal = new PatchJournal(Records, Save(header));
         using var tracker = new UsnTracker();
         await using var prefetch = new PatchPrefetch(plans, io, transfer, token);

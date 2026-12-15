@@ -16,6 +16,20 @@ internal static class MaintenanceTests
             await engine.Update();
         }
         using var source = new Source();
+        var guarded = SettingsAt("DirectoryMarkers");
+        var pool = new SharedPool(new(guarded, _ => { }, default, source));
+        string marker = Path.Combine(guarded.SharedDir, WorkspaceLayout.PoolMarker);
+        string personal = Path.Combine(guarded.SharedDir, "keep.txt");
+        Write(personal, "untouched");
+        tests.Check("An unmarked nonempty shared directory cannot be claimed",
+            Rejected(pool.Ensure) && !File.Exists(marker) && File.ReadAllText(personal) == "untouched");
+        var owner = new PoolMarker("HoYoSharedPool", 1, guarded.GameId);
+        foreach (var foreign in new[] { owner with { Tool = "HoYoSharedPatches" }, owner with { Schema = 2 }, owner with { GameId = "zzz" } })
+        {
+            Json.Write(marker, foreign);
+            tests.Check("Directory ownership requires the correct tool, schema and game",
+                Rejected(pool.Ensure) && Json.Read<PoolMarker>(marker) == foreign && File.ReadAllText(personal) == "untouched");
+        }
         var settings = SettingsAt("Guard");
         await Update(settings, source);
         string cnAsset = Paths.Safe(settings.ClientDirectory("cn"), source.Asset("cn").Name);
@@ -82,21 +96,21 @@ internal static class MaintenanceTests
         long executable = source.Manifest("global").Entries[0].Size;
         using (var engine = new Engine(reuse, _ => { }, source: source)
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => Preflight.Reserve + executable * 2 } })
-            await tests.RunAsync("A missing client needs space only for unique files when its resources can be linked", async () =>
-            {
-                await engine.Update();
-                TestRun.Assert(estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), source.Asset("cn").Name)).Id
-                    == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), source.Asset("global").Name)).Id);
-            });
+        {
+            await engine.Update();
+            tests.Check("A missing client needs space only for unique files when its resources can be linked",
+                estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), source.Asset("cn").Name)).Id
+                == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), source.Asset("global").Name)).Id);
+        }
         var empty = SettingsAt("SpaceEmpty");
         using (var engine = new Engine(empty, _ => { }, source: source)
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => long.MaxValue } })
-            await tests.RunAsync("Space estimation counts a missing common resource and downloaded chunks once", async () =>
-            {
-                await engine.Update();
-                long unique = source.Manifest("cn").Entries[0].Size + executable;
-                TestRun.Assert(estimated == source.Asset("cn").Size + unique);
-            });
+        {
+            await engine.Update();
+            long unique = source.Manifest("cn").Entries[0].Size + executable;
+            tests.Check("Space estimation counts a missing common resource and downloaded chunks once",
+                estimated == source.Asset("cn").Size + unique);
+        }
 
         var resume = SettingsAt("Resume");
         source.Install(resume, "cn");
@@ -127,11 +141,9 @@ internal static class MaintenanceTests
         string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), source.Manifest("cn").Entries[0].Name);
         File.WriteAllBytes(damagedExe, new byte[source.Manifest("cn").Entries[0].Size]);
         File.SetAttributes(damagedExe, FileAttributes.ReadOnly);
-        await tests.RunAsync("A corrupt read-only prepared file is rebuilt instead of blindly reused", async () =>
-        {
-            await Update(damaged, source);
-            TestRun.Assert(Hashes.Digest(Paths.Safe(damaged.ClientDirectory("cn"), source.Manifest("cn").Entries[0].Name)) == source.Manifest("cn").Entries[0].Md5);
-        });
+        await Update(damaged, source);
+        tests.Check("A corrupt read-only prepared file is rebuilt instead of blindly reused",
+            Hashes.Digest(Paths.Safe(damaged.ClientDirectory("cn"), source.Manifest("cn").Entries[0].Name)) == source.Manifest("cn").Entries[0].Md5);
 
         string hashData = Path.Combine(root, "Hashes"), hashPath = Path.Combine(hashData, "verification.db");
         string liveFile = Path.Combine(root, "live.bin"), deletedFile = Path.Combine(root, "deleted.bin");
@@ -174,11 +186,9 @@ internal static class MaintenanceTests
             string cache = Path.Combine(root, "SdkRepair", Guid.NewGuid().ToString("N"));
             string sdkRoot = Path.Combine(cache, "sdk", sdk.Md5);
             Json.Write(Path.Combine(sdkRoot, ".hoyo-sdk-cache.json"), new SdkCacheMarker("HoYoSharedSdk", damagedPackage!, "genshin"));
-            await tests.RunAsync("An owned SDK marker with a missing package or file list is safely rebuilt", async () =>
-            {
-                var resolved = await new SdkPackageCache(source, cache, GameCatalog.Get("genshin")).Resolve(new() { Sdk = sdk }, _ => { }, default);
-                TestRun.Assert(resolved.Sdk!.Files.Count == 2 && Hashes.Digest(Path.Combine(cache, "sdk", sdk.Md5 + ".zip")) == sdk.Md5);
-            });
+            var resolved = await new SdkPackageCache(source, cache, GameCatalog.Get("genshin")).Resolve(new() { Sdk = sdk }, _ => { }, default);
+            tests.Check("An owned SDK marker with a missing package or file list is safely rebuilt",
+                resolved.Sdk!.Files.Count == 2 && Hashes.Digest(Path.Combine(cache, "sdk", sdk.Md5 + ".zip")) == sdk.Md5);
         }
         string sdkCacheRoot = Path.Combine(root, "IncompleteSdk");
         var sdkCache = new SdkPackageCache(source, sdkCacheRoot, GameCatalog.Get("genshin"));

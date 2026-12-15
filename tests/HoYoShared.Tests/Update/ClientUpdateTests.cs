@@ -35,7 +35,7 @@ internal static class ClientUpdateTests
         var fake = new MultiGameOfficial(genshin, manifests, data);
         using (var updater = new Engine(setup, _ => { }, source: fake) { Context = { IdleCheck = () => { } } })
         {
-            await tests.RunAsync("Full two-client update commits verified staged directories", () => updater.Update());
+            tests.Check("Full two-client update commits verified staged directories", (await updater.Update()).Version == cnFiles.Version);
             tests.Check("Both config versions updated", Paths.Version(setup.ClientDirectory("cn")) == "2.0.0" && Paths.Version(setup.ClientDirectory("global")) == "2.0.0");
             tests.Check("Managed duplicate keys keep the effective subchannel and preserve unrelated sections",
                 Paths.ConfigValue(cnRoot, "sub_channel") == "7" && File.ReadLines(ini).Contains("; note")
@@ -49,31 +49,27 @@ internal static class ClientUpdateTests
             tests.Check("Shared bytes download through CN manifest provider", fake.Requests.Any(x => x.StartsWith("https://cn.mihoyo.com/")) && !fake.Requests.Any(x => x.StartsWith("https://global.hoyoverse.com/")));
             tests.Check("Successful transaction cleans only its backups", !File.Exists(Path.Combine(setup.DataDir, "transaction.json")) && !Directory.EnumerateFileSystemEntries(setup.BackupDir).Any());
             int requests = fake.Requests.Count;
-            await tests.RunAsync("Up-to-date resource maintenance requires no download", async () => { await updater.Update(); Assert(fake.Requests.Count == requests); });
-            await tests.RunAsync("Replacing an installed resource can restore sharing without a download or client rebuild", async () =>
+            await updater.Update();
+            tests.Check("Up-to-date resource maintenance requires no download", fake.Requests.Count == requests);
+            string resourcePath = Paths.Safe(cnRoot, cnFiles.Entries[0].Name);
+            string oldIdentity = Native.Stat(resourcePath).Id;
+            string executableIdentity = Native.Stat(Path.Combine(cnRoot, "YuanShen.exe")).Id;
+            Native.Copy(resourcePath, resourcePath);
+            Assert(Native.Stat(resourcePath).Id != oldIdentity);
+            await updater.Update();
+            tests.Check("Replacing an installed resource can restore sharing without a download or client rebuild",
+                Native.Stat(resourcePath).Id == oldIdentity && Native.Stat(resourcePath).Links == 3 && fake.Requests.Count == requests
+                && Native.Stat(Path.Combine(cnRoot, "YuanShen.exe")).Id == executableIdentity);
+            bool changed = false;
+            updater.Context.Journal = new TestJournal(directory =>
             {
-                string resourcePath = Paths.Safe(setup.ClientDirectory("cn"), cnFiles.Entries[0].Name);
-                string oldIdentity = Native.Stat(resourcePath).Id;
-                string executableIdentity = Native.Stat(Path.Combine(setup.ClientDirectory("cn"), "YuanShen.exe")).Id;
-                Native.Copy(resourcePath, resourcePath);
-                Assert(Native.Stat(resourcePath).Id != oldIdentity);
-                await updater.Update();
-                Assert(Native.Stat(resourcePath).Id == oldIdentity && Native.Stat(resourcePath).Links == 3 && fake.Requests.Count == requests
-                    && Native.Stat(Path.Combine(setup.ClientDirectory("cn"), "YuanShen.exe")).Id == executableIdentity);
-            });
-            await tests.RunAsync("Readiness rechecks the client version after scanning even when every file matches", async () =>
-            {
-                string client = setup.ClientDirectory("cn");
-                bool changed = false;
-                updater.Context.Journal = new TestJournal(directory =>
-                {
-                    if (changed || !Paths.Equal(directory, client)) return;
-                    File.WriteAllText(Path.Combine(client, "config.ini"), "[General]\ngame_version=0.9.0\nchannel=1\n");
-                    changed = true;
-                }) { Unavailable = true };
-                await updater.Update();
-                Assert(changed && Paths.Version(client) == cnFiles.Version && fake.Requests.Count == requests);
-            });
+                if (changed || !Paths.Equal(directory, cnRoot)) return;
+                File.WriteAllText(ini, "[General]\ngame_version=0.9.0\nchannel=1\n");
+                changed = true;
+            }) { Unavailable = true };
+            await updater.Update();
+            tests.Check("Readiness rechecks the client version after scanning even when every file matches",
+                changed && Paths.Version(cnRoot) == cnFiles.Version && fake.Requests.Count == requests);
         }
         foreach (var incomplete in new[] { cnFiles.Entries.Take(1), cnFiles.Entries.Skip(1) })
         {
@@ -116,11 +112,9 @@ internal static class ClientUpdateTests
             tests.Check("Replacing a recognizable client directory during preparation prevents switching",
                 await FailsWithAsync(updater.Update, e => e is IOException) && Paths.Version(swap.ClientDirectory("cn")) == "1.0.0"
                 && Transaction.Read(swap.Layout)?.Phase == "building");
-        await tests.RunAsync("Shared operation entry returns local check results", async () =>
-        {
-            var result = await ManagerActions.ExecuteAsync(setup, ManagerAction.Check, _ => { });
-            Assert(result is CheckResult { Clients.Count: 2 } check && check.Clients[0].FailedFiles.Count == 0);
-        });
+        var operationResult = await ManagerActions.ExecuteAsync(setup, ManagerAction.Check, _ => { });
+        tests.Check("Shared operation entry returns local check results",
+            operationResult is CheckResult { Clients.Count: 2 } check && check.Clients[0].FailedFiles.Count == 0);
         tests.Check("Shared operation entry rejects unknown actions", await FailsWithAsync(() => ManagerActions.ExecuteAsync(setup, (ManagerAction)999, _ => { })));
 
         var mixed = TestFixtures.Workspace(Path.Combine(root, "MixedSeparators"), genshin.Id, "cn");
@@ -147,11 +141,9 @@ internal static class ClientUpdateTests
         var progressMessages = new List<string>();
         using (var checker = new Engine(progressSettings, progressMessages.Add))
         {
-            await tests.RunAsync("Missing files do not flood verification progress", async () =>
-            {
-                var result = await checker.CheckAsync();
-                Assert(progressMessages.Count <= 3 && progressMessages[0].Contains("0/250") && progressMessages[^1].Contains("250/250") && result.Clients[0].FailedFiles.Count == 250);
-            });
+            var result = await checker.CheckAsync();
+            tests.Check("Missing files do not flood verification progress",
+                progressMessages.Count <= 3 && progressMessages[0].Contains("0/250") && progressMessages[^1].Contains("250/250") && result.Clients[0].FailedFiles.Count == 250);
             foreach (var invalid in new[] { new Manifest(), cnFiles with { Version = "" },
                 cnFiles with { Entries = [cnFiles.Entries[0]] }, cnFiles with { Entries = [cnFiles.Entries[1]] },
                 cnFiles with { Entries = [.. cnFiles.Entries, entry with { Md5 = "bad" }] },
@@ -187,11 +179,9 @@ internal static class ClientUpdateTests
         using (var retry = new Engine(setup, _ => { }, source: new MultiGameOfficial(genshin, next, new() { [retryId] = retryBytes }))
             { Context = { IdleCheck = () => { } } })
         {
-            await tests.RunAsync("Retry rebuilds staging without carrying obsolete files", async () =>
-            {
-                await retry.Update();
-                Assert(Paths.Version(setup.ClientDirectory("cn")) == "3.0.0" && Paths.Version(setup.ClientDirectory("global")) == "3.0.0" && !File.Exists(Path.Combine(setup.ClientDirectory("global"), "obsolete.tmp")) && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")));
-            });
+            await retry.Update();
+            tests.Check("Retry rebuilds staging without carrying obsolete files",
+                Paths.Version(setup.ClientDirectory("cn")) == "3.0.0" && Paths.Version(setup.ClientDirectory("global")) == "3.0.0" && !File.Exists(Path.Combine(setup.ClientDirectory("global"), "obsolete.tmp")) && File.Exists(Path.Combine(setup.ClientDirectory("global"), "screenshot.txt")));
         }
         string tripleRoot = Path.Combine(root, "ThreeClients");
         var triple = TestFixtures.Workspace(tripleRoot, "genshin", "global", "cn", "bili");
@@ -217,7 +207,7 @@ internal static class ClientUpdateTests
         using (var updateThree = new Engine(triple, _ => { }, source: new MultiGameOfficial(genshin, new(manifests) { ["bili"] = biliFiles }, tripleData))
             { Context = { IdleCheck = () => { } } })
         {
-            await tests.RunAsync("Three clients and verified Bili SDK commit together", () => updateThree.Update());
+            tests.Check("Three clients and verified Bili SDK commit together", (await updateThree.Update()).Version == cnFiles.Version);
             tests.Check("SDK download leaves an unrelated hardlinked part intact",
                 File.ReadAllText(existing) == "original" && Native.Stat(existing).Id == Native.Stat(part).Id);
             var biliConfig = Paths.ReadConfig(triple.ClientDirectory("bili"));
@@ -230,20 +220,18 @@ internal static class ClientUpdateTests
                 Assert(a.Links == 4 && a.Id == Native.Stat(Paths.Safe(triple.ClientDirectory("cn"), cnFiles.Entries[0].Name)).Id && a.Id == Native.Stat(Paths.Safe(triple.ClientDirectory("bili"), biliFiles.Entries[0].Name)).Id);
             });
             tests.Check("Bili executable and login components are not shared", File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll")) && Native.Stat(sdkPath).Links == 1 && Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id != Native.Stat(Path.Combine(triple.ClientDirectory("bili"), "YuanShen.exe")).Id);
-            await tests.RunAsync("Local check includes Bili SDK files", async () =>
-            {
-                var checkedAll = (await updateThree.CheckAsync()).Clients;
-                var biliCheck = checkedAll.Single(x => x.Region == "bili");
-                Assert(checkedAll.Count == 3 && biliCheck.VerifiedFiles == 4 && biliCheck.FailedFiles.Count == 0);
-            });
+            var checkedAll = (await updateThree.CheckAsync()).Clients;
+            var biliCheck = checkedAll.Single(x => x.Region == "bili");
+            tests.Check("Local check includes Bili SDK files",
+                checkedAll.Count == 3 && biliCheck.VerifiedFiles == 4 && biliCheck.FailedFiles.Count == 0);
             string officialExecutableId = Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id;
             File.WriteAllText(sdkPath, "corrupted login DLL fixture");
-            await tests.RunAsync("SDK corruption is detected independently", async () =>
-            {
-                var checkedAll = (await updateThree.CheckAsync()).Clients;
-                Assert(checkedAll.Single(x => x.Region == "bili").FailedFiles.Count == 1);
-            });
-            await tests.RunAsync("Next update repairs SDK without modifying official login", async () => { await updateThree.Update(); Assert(File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll"))); });
+            checkedAll = (await updateThree.CheckAsync()).Clients;
+            tests.Check("SDK corruption is detected independently",
+                checkedAll.Single(x => x.Region == "bili").FailedFiles.Count == 1);
+            await updateThree.Update();
+            tests.Check("Next update repairs SDK without modifying official login",
+                File.ReadAllBytes(sdkPath).SequenceEqual(login) && !File.Exists(Path.Combine(triple.ClientDirectory("cn"), "YuanShen_Data", "Plugins", "PCGameSDK.dll")));
             tests.Check("Repairing Bili does not rebuild the ready official client", Native.Stat(Path.Combine(triple.ClientDirectory("cn"), "YuanShen.exe")).Id == officialExecutableId);
 
             string tripleId = Guid.NewGuid().ToString("N");

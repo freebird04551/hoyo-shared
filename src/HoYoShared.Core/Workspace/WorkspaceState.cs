@@ -11,6 +11,10 @@ public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items
 {
     [JsonRequired] public int Schema { get; init; } = 2;
 
+    internal bool OwnsStage(string directory, string region, string gameId) =>
+        Json.Read<StageMarker>(Paths.Safe(directory, WorkspaceLayout.StageMarker)) is { Tool: WorkspaceLayout.MarkerTool } marker
+        && marker.Transaction == Id && marker.Region == region && marker.GameId == gameId;
+
     internal static Transaction? Read(WorkspaceLayout layout)
     {
         string file = layout.TransactionFile;
@@ -26,6 +30,22 @@ public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items
     }
 }
 
-public sealed record PoolMarker(string Tool, int Schema, string GameId);
+public sealed record PoolMarker(string Tool, int Schema, string GameId)
+{
+    internal bool Ensure(string directory, string name, bool create, string mismatch, string unknownFiles, bool durable = true)
+    {
+        string path = Paths.Safe(directory, name);
+        if (File.Exists(path))
+        {
+            if (Json.Read<PoolMarker>(path) != this) throw new IOException(mismatch);
+            return true;
+        }
+        if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
+            throw new IOException(unknownFiles);
+        if (!create) return false;
+        Json.Write(path, this, durable);
+        return true;
+    }
+}
 public sealed record StageMarker(string Tool, string Transaction, string Region, string GameId);
 public sealed record LocalChunk(string Path, long Offset);

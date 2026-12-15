@@ -5,21 +5,10 @@ internal sealed class SharedPool(WorkspaceContext context)
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    public void Ensure()
-    {
-        string marker = Paths.Safe(c.SharedDir, WorkspaceLayout.PoolMarker);
-        if (File.Exists(marker))
-        {
-            if (Json.Read<PoolMarker>(marker) is not { Tool: "HoYoSharedPool", Schema: 1 } owned || owned.GameId != c.GameId)
-                throw new IOException("共享资源目录与当前游戏不匹配，请确认资源目录是否正确。");
-        }
-        else
-        {
-            if (Directory.Exists(c.SharedDir) && Directory.EnumerateFileSystemEntries(c.SharedDir).Any())
-                throw new IOException("共享资源目录包含无法识别的文件，已停止操作以保护现有文件。");
-            Json.Write(marker, new PoolMarker("HoYoSharedPool", 1, c.GameId));
-        }
-    }
+    public void Ensure() => new PoolMarker("HoYoSharedPool", 1, c.GameId).Ensure(
+        c.SharedDir, WorkspaceLayout.PoolMarker, create: true,
+        "共享资源目录与当前游戏不匹配，请确认资源目录是否正确。",
+        "共享资源目录包含无法识别的文件，已停止操作以保护现有文件。", durable: false);
     public string Publish(string source, Entry e, Hashes hashes)
     {
         context.BeforeWrite();

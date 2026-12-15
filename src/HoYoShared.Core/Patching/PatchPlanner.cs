@@ -41,7 +41,7 @@ internal static class PatchPlanner
                 || before.Where((chunk, i) => chunk.Offset != after[i].Offset || chunk.Size != after[i].Size).Any())
                 continue;
             var ranges = new List<PatchRange>();
-            var changes = after.Where((chunk, i) => chunk.Size > 0 && chunk.Md5 != before[i].Md5).ToArray();
+            var changes = after.Where((chunk, i) => chunk.Md5 != before[i].Md5).ToArray();
             foreach (var chunk in changes)
             {
                 if (ranges.Count > 0 && ranges[^1].Offset + ranges[^1].Size == chunk.Offset)
@@ -54,10 +54,14 @@ internal static class PatchPlanner
                 continue;
             string path = layout.ObjectPath(old.Md5);
             var info = Native.TryStat(path);
-            int staged = files.Count(item => Json.Read<StageMarker>(Paths.Safe(layout.Stage(item.Client), WorkspaceLayout.StageMarker))
-                is { Tool: WorkspaceLayout.MarkerTool } marker && marker.GameId == settings.GameId && marker.Transaction == transaction.Id && marker.Region == item.Client
-                && Native.TryStat(Paths.Safe(layout.Stage(item.Client), item.Entry.Name))?.Id == info?.Id);
-            if (info == null || info.Length != old.Size || info.Links != files.Length + staged + 1
+            if (info == null || info.Length != old.Size) continue;
+            int staged = files.Count(item =>
+            {
+                string stage = layout.Stage(item.Client);
+                return transaction.OwnsStage(stage, item.Client, settings.GameId)
+                    && Native.TryStat(Paths.Safe(stage, item.Entry.Name))?.Id == info.Id;
+            });
+            if (info.Links != files.Length + staged + 1
                 || (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.Compressed | FileAttributes.Encrypted | FileAttributes.SparseFile)) != 0
                 || files.Any(item => Native.TryStat(Paths.Safe(settings.ClientDirectory(item.Client), item.Entry.Name))?.Id != info.Id)
                 || !seen.Add(info.Id))

@@ -7,6 +7,7 @@ namespace HoYoShared.Core;
 internal sealed class ResourceIndex(string directory) : IDisposable
 {
     const int SchemaVersion = 2;
+    const int MaxSnapshotBytes = 16 * 1024 * 1024;
     const int ApplicationId = 0x48595249;
     SqliteConnection? connection;
     bool empty;
@@ -64,13 +65,13 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             return null;
         present = true;
         byte[] json = rows.GetFieldValue<byte[]>(0);
-        if (json.Length > 16 * 1024 * 1024 || rows.GetString(1) != Convert.ToHexStringLower(SHA256.HashData(json)))
+        if (json.Length > MaxSnapshotBytes || rows.GetString(1) != Convert.ToHexStringLower(SHA256.HashData(json)))
             return null;
         try
         { return JsonSerializer.Deserialize<T>(json); }
         catch (JsonException) { return null; }
     }
-    public void Snapshot<T>(string root, T snapshot) => Snapshots([(root, (object)snapshot!)]);
+    public void Snapshot(string root, object snapshot) => Snapshots([(root, snapshot)]);
     public void Snapshots(IReadOnlyCollection<(string Key, object Value)> snapshots)
     {
         try
@@ -79,21 +80,26 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     }
     void WriteSnapshots(IReadOnlyCollection<(string Key, object Value)> snapshots)
     {
-        var payloads = snapshots.Select(item => (Key: item.Key.ToUpperInvariant(), Json: JsonSerializer.Serialize(item.Value))).ToArray();
-        if (payloads.Any(item => item.Json.Length > 16 * 1024 * 1024))
+        var payloads = snapshots.Select(item => (Key: item.Key.ToUpperInvariant(), Json: JsonSerializer.SerializeToUtf8Bytes(item.Value))).ToArray();
+        if (payloads.Any(item => item.Json.Length > MaxSnapshotBytes))
             return;
         var database = Open();
         using var transaction = database.BeginTransaction();
         using var command = database.CreateCommand();
         command.Transaction = transaction;
         Schema(command);
-        command.CommandText = "INSERT INTO scans VALUES($root,$payload,$digest) ON CONFLICT(root) DO UPDATE SET payload=excluded.payload,digest=excluded.digest WHERE payload<>excluded.payload OR digest<>excluded.digest";
+        command.CommandText = "INSERT INTO scans VALUES($root,CAST($payload AS TEXT),$digest) ON CONFLICT(root) DO UPDATE SET payload=excluded.payload,digest=excluded.digest WHERE payload<>excluded.payload OR digest<>excluded.digest";
         var root = command.Parameters.Add("$root", SqliteType.Text);
-        var payload = command.Parameters.Add("$payload", SqliteType.Text);
+        var payload = command.Parameters.Add("$payload", SqliteType.Blob);
         var digest = command.Parameters.Add("$digest", SqliteType.Text);
         command.Prepare();
         foreach (var item in payloads)
-        { root.Value = item.Key; payload.Value = item.Json; digest.Value = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(item.Json))); command.ExecuteNonQuery(); }
+        {
+            root.Value = item.Key;
+            payload.Value = item.Json;
+            digest.Value = Convert.ToHexStringLower(SHA256.HashData(item.Json));
+            command.ExecuteNonQuery();
+        }
         transaction.Commit();
         empty = false;
     }
@@ -108,7 +114,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     {
         var scan = new StageProgress(report ?? (_ => { }));
         scan.StartCount(label, manifest.Entries.Count, "项");
-        int processed = 0, registered = 0;
+        int registered = 0;
         string key = RootKey(root);
         signatures ??= CatalogSignatures.Create(manifest.Entries, token);
         string signature = signatures.Catalog;
@@ -150,13 +156,14 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             save.Prepare();
             using var blocks = new BlockBatch(database, transaction, key);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entry in manifest.Entries)
+            for (int i = 0; i < manifest.Entries.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
+                var entry = manifest.Entries[i];
                 Paths.RelativeParts(entry.Name);
                 if (!seen.Add(entry.Name))
                     throw new InvalidDataException("资源索引清单包含重复文件。");
-                string fileSignature = signatures.Files[processed];
+                string fileSignature = signatures.Files[i];
                 if (!previousFiles.Remove(entry.Name, out var known) || known != fileSignature)
                 {
                     deletedName.Value = entry.Name;
@@ -167,7 +174,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
                     savedSignature.Value = fileSignature;
                     save.ExecuteNonQuery();
                 }
-                scan.Count(++processed);
+                scan.Advance("");
             }
             blocks.Flush(token);
             foreach (string removed in previousFiles.Keys)
@@ -186,7 +193,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             empty = false;
         }
         if (wanted.Count == 0)
-        { scan.Count(manifest.Entries.Count, "候选块 0 个", true); scan.EndStage(); token.ThrowIfCancellationRequested(); return; }
+        { scan.FinishCount("候选块 0 个"); token.ThrowIfCancellationRequested(); return; }
         using var query = database.CreateCommand();
         query.CommandText = "CREATE TEMP TABLE IF NOT EXISTS wanted(digest TEXT,size INTEGER,PRIMARY KEY(digest,size)) WITHOUT ROWID; DELETE FROM wanted";
         query.ExecuteNonQuery();
@@ -233,8 +240,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             { locations.Add(location); registered++; }
             scan.Report($"候选块 {registered} 个");
         }
-        scan.Count(manifest.Entries.Count, $"候选块 {registered} 个", true);
-        scan.EndStage();
+        scan.FinishCount($"候选块 {registered} 个");
         token.ThrowIfCancellationRequested();
         foreach (var addition in additions)
         { if (!result.TryGetValue(addition.Key, out var locations)) result[addition.Key] = locations = []; locations.AddRange(addition.Value); }

@@ -17,14 +17,12 @@ public sealed partial class MainWindow : Window
     public bool IsPageLoading => (bool)GetValue(IsPageLoadingProperty);
     sealed record GameTab(GameDefinition Game, BitmapImage Icon);
     readonly Dictionary<string, PageLog> logs = GameCatalog.All.ToDictionary(item => item.Id, _ => new PageLog());
-    GameDefinition game;
-    PageLog History => logs[game.Id];
-    ClientField[] clients = [];
+    DirectoryPage current;
+    PageLog History => logs[current.Game.Id];
     bool Busy => cancellation != null;
     bool closeRequested, automaticSoftwareCheckStarted;
     bool heightFitQueued;
     readonly string? explicitRoot;
-    Workspace? config;
     CancellationTokenSource? cancellation;
     CancellationTokenSource? softwareCancellation;
     internal Func<Workspace, ManagerAction, Action<string>, CancellationToken, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
@@ -40,14 +38,14 @@ public sealed partial class MainWindow : Window
         string? configuredGame = Workspace.OpenIfConfigured(root)?.GameId;
         if (gameId != null && configuredGame != null && gameId != configuredGame)
             throw new IOException("资源目录与所选游戏不匹配。");
-        game = GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id);
+        current = DirectoryPage.Empty(GameCatalog.Get(gameId ?? configuredGame ?? GameCatalog.All[0].Id));
         InitializeComponent();
         WindowAppearance.Initialize(this);
-        ApplyPage(DirectoryPage.Empty(game));
+        ApplyPage(current);
         softwareUpdate.ToolTip = "当前版本 " + SoftwareUpdates.CurrentVersion;
         games.ItemsSource = GameCatalog.All.Select(item => new GameTab(item,
             new BitmapImage(new Uri($"pack://application:,,,/HoYoShared;component/GameIcons/{item.Id}.png")))).ToArray();
-        games.SelectedValue = game;
+        games.SelectedValue = current.Game;
         locations.Expanded += (_, _) => QueueHeightFit();
         locations.Collapsed += (_, _) => QueueHeightFit();
         void FitLogHeight() => logCard.Height = Math.Max(logCard.MinHeight,
@@ -56,7 +54,7 @@ public sealed partial class MainWindow : Window
         scroll.ScrollChanged += (_, e) => { if (e.ViewportHeightChange != 0) FitLogHeight(); };
         games.SelectionChanged += async (_, e) =>
         {
-            if (e.Source == games && games.SelectedValue is GameDefinition selected && selected.Id != game.Id)
+            if (e.Source == games && games.SelectedValue is GameDefinition selected && selected.Id != current.Game.Id)
                 await Handle(() => Detect(selectedGame: selected));
         };
         Loaded += async (_, _) =>
@@ -100,13 +98,13 @@ public sealed partial class MainWindow : Window
         string directory = dialog.FolderName;
         editor.SetCurrentValue(TextBox.TextProperty, directory);
         if (work.Text.Length == 0 && editor != work)
-            await RunTask("正在选择资源目录…", (_, token) => Task.Run(() => WorkspaceLayout.SuggestRoot(game.Id, directory, token), token),
+            await RunTask("正在选择资源目录…", (_, token) => Task.Run(() => WorkspaceLayout.SuggestRoot(current.Game.Id, directory, token), token),
                 suggested => work.Text = suggested);
     });
 
     async Task Detect(bool suggestNewClients = false, GameDefinition? selectedGame = null, bool useLibrary = false)
     {
-        var target = selectedGame ?? game;
+        var target = selectedGame ?? current.Game;
         try
         {
             await RunTask("正在查找游戏…", (_, token) => Task.Run(() => DirectoryPage.Load(
@@ -115,20 +113,20 @@ public sealed partial class MainWindow : Window
                 ApplyPage(page);
                 locations.IsExpanded = true;
                 if (page.Notes.Count > 0) Append(page.Notes);
-                if (config == null) Append("请选择游戏目录并保存。");
-                StatusText.Text = config != null ? "就绪" : "请设置目录";
-            }, pageSwitch: target.Id != game.Id);
+                if (page.Config == null) Append("请选择游戏目录并保存。");
+                StatusText.Text = page.Config != null ? "就绪" : "请设置目录";
+            }, pageSwitch: target.Id != current.Game.Id);
         }
         finally
         {
-            if (!closeRequested && target.Id != game.Id) games.SelectedValue = game;
+            if (!closeRequested && target.Id != current.Game.Id) games.SelectedValue = current.Game;
         }
     }
 
     Task Use()
     {
-        string gameId = game.Id, root = work.Text;
-        var paths = clients.Select(x => new ClientPath(x.Id, x.Directory)).ToArray();
+        string gameId = current.Game.Id, root = work.Text;
+        var paths = current.Fields.Select(x => new ClientPath(x.Id, x.Directory)).ToArray();
         return RunTask("正在保存…", (_, token) => Task.Run(() => DirectoryPage.Saved(SettingsSaver(gameId, root, paths, token)), token), page =>
         {
             ApplyPage(page);
@@ -139,15 +137,15 @@ public sealed partial class MainWindow : Window
 
     void ApplyPage(DirectoryPage page)
     {
-        if (page.Game.Id != game.Id)
+        var previous = current;
+        current = page;
+        if (page.Game.Id != previous.Game.Id)
         {
-            game = page.Game;
-            games.SelectedValue = game;
+            games.SelectedValue = page.Game;
             RenderLog();
             scroll.ScrollToTop();
         }
-        config = page.Config;
-        fields.ItemsSource = clients = page.Fields;
+        fields.ItemsSource = page.Fields;
         work.Text = page.Root;
         versions.Text = page.Versions;
         QueueHeightFit();
@@ -258,19 +256,15 @@ public sealed partial class MainWindow : Window
         string message = UserMessages.Error(e);
         StatusText.Text = "操作失败";
         Append(message);
-        ShowError(this, UserMessages.WithLog(message, e, config));
+        ShowError(this, UserMessages.WithLog(message, e, current.Config));
     }
     internal async Task Operate(ManagerAction action)
     {
         if (Busy)
             return;
-        if (config == null)
-        {
-            await Use();
-            if (config == null || closeRequested) return;
-        }
-        var selected = config;
-        if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || clients.Any(field => field.Changed(selected)))
+        if (current.Config == null) await Use();
+        if (current.Config is not { } selected || closeRequested) return;
+        if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || current.Fields.Any(field => field.Changed(selected)))
             throw new IOException("目录已更改，请先点击“保存目录”。");
         string task = ResultSummary.Title(action);
         Append(selected.Game.Name + " · " + task + "…");
@@ -286,7 +280,7 @@ public sealed partial class MainWindow : Window
         foreach (var button in actions.Children.OfType<Button>())
             button.IsEnabled = button == cancel ? Busy : !Busy;
         softwareUpdate.IsEnabled = !Busy && softwareCancellation == null;
-        update.Content = "检查并更新" + (config?.ScopeName ?? "已选区服");
+        update.Content = "检查并更新" + (current.Config?.ScopeName ?? "已选区服");
         foreach (var item in games.Items)
             if (games.ItemContainerGenerator.ContainerFromItem(item) is TabItem tab)
                 tab.IsEnabled = !Busy || tab.IsSelected;

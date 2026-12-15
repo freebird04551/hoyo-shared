@@ -42,6 +42,13 @@ public static class Program
         }
     }
     internal static Button Button(Window w, string text) => Descendants<Button>(w).Single(b => Equals(b.Content, text));
+    internal static void ShowOffscreen(Window window)
+    {
+        window.ShowActivated = window.ShowInTaskbar = false;
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Left = -20000;
+        window.Show();
+    }
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     internal static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     internal static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
@@ -148,7 +155,6 @@ public static class Program
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
-                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
                 ShowError = (_, message) => discoveryError = message,
                 DirectoryFinder = (path, game, token) =>
                 {
@@ -183,7 +189,7 @@ public static class Program
                     };
                 }
             };
-            window.Show();
+            ShowOffscreen(window);
             await Until(() => Footer(window).Text.Contains("就绪"));
             var contentScroll = Descendants<ScrollViewer>(window).Single(x => x.Content is Grid);
             Assert("Expanded setup, actions and the complete log fit when the screen permits", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
@@ -405,11 +411,10 @@ public static class Program
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
-                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
                 SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Workspace.Load(root); }
             };
             window.Closed += (_, _) => closed = true;
-            window.Show(); await Until(() => Footer(window).Text.Contains("就绪"));
+            ShowOffscreen(window); await Until(() => Footer(window).Text.Contains("就绪"));
             Locations(window).IsExpanded = true; window.UpdateLayout(); Click(Button(window, "保存目录"));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             input = false; await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
@@ -423,11 +428,10 @@ public static class Program
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
-                ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000,
                 OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); throw new InvalidOperationException(); }
             };
             window.Closed += (_, _) => closed = true;
-            window.Show(); await Until(() => Footer(window).Text.Contains("就绪"));
+            ShowOffscreen(window); await Until(() => Footer(window).Text.Contains("就绪"));
             var running = window.Operate(ManagerAction.Usage); await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             window.Close(); await running; await Until(() => closed);
             Assert("Closing running maintenance cancels and exits without a second click", closed);

@@ -6,27 +6,14 @@ namespace HoYoShared.Core;
 
 internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
 {
-    const string Marker = ".hoyo-rebuild-store.json";
+    readonly PoolMarker owner = new("HoYoSharedRebuilds", 1, settings.GameId);
     readonly object gate = new();
     string Root => settings.Layout.Rebuild;
     bool ValidateRoot(bool create)
     {
         lock (gate)
-        {
-            string root = Root, marker = Paths.Safe(root, Marker);
-            if (File.Exists(marker))
-            {
-                if (Json.Read<PoolMarker>(marker) is not { Tool: "HoYoSharedRebuilds", Schema: 1 } owned || owned.GameId != settings.GameId)
-                    throw new IOException("重建缓存归属不匹配，请检查资源目录。");
-                return true;
-            }
-            if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
-                throw new IOException("重建缓存包含无法识别的文件，已停止处理。");
-            if (!create)
-                return false;
-            Json.Write(marker, new PoolMarker("HoYoSharedRebuilds", 1, settings.GameId), durable: true);
-            return true;
-        }
+            return owner.Ensure(Root, ".hoyo-rebuild-store.json", create,
+                "重建缓存归属不匹配，请检查资源目录。", "重建缓存包含无法识别的文件，已停止处理。");
     }
     static string Identity(Entry entry, string target) => CatalogSignatures.Digest(new
     {

@@ -1,15 +1,14 @@
 using System.Diagnostics;
-using System.Text;
 using HoYoShared.Core;
 
 internal static class CrashRecoveryTests
 {
-    public static int Child(string root, string gameId, string boundary, Official? source = null)
+    public static async Task<int> Child(string root, string gameId, string boundary, Official? source = null)
     {
         TestDirectory.RequireTestRoot(root);
         var settings = Workspace.Load(root);
         if (settings.GameId != gameId) throw new IOException("Unexpected crash-test game.");
-        using var engine = new Engine(settings, _ => { }, source: source ?? new Source(settings.Game))
+        using var engine = new Engine(settings, _ => { }, source: source ?? Source(settings))
         {
             Context = {
                 IdleCheck = () => { },
@@ -21,23 +20,23 @@ internal static class CrashRecoveryTests
                 }
             }
         };
-        engine.Update().GetAwaiter().GetResult();
+        await engine.Update();
         throw new Exception("The requested transaction boundary was not reached.");
     }
 
-    public static int Run(string temporaryRoot)
+    public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
         foreach (string stop in new[] { "backed-up", "switched" })
         {
             var clients = Prepare(Path.Combine(temporaryRoot, "SwitchCancel", stop), "genshin");
             using var cancel = new CancellationTokenSource();
-            using var update = new Engine(clients, _ => { }, cancel.Token, new Source(clients.Game))
+            using var update = new Engine(clients, _ => { }, cancel.Token, Source(clients))
             {
                 Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == stop) cancel.Cancel(); } }
             };
             tests.Check("Cancellation at " + stop + " restores all original clients before returning",
-                TestRun.FailsWith<OperationCanceledException>(() => update.Update().GetAwaiter().GetResult())
+                await TestRun.FailsWithAsync(update.Update, e => e is OperationCanceledException)
                 && Transaction.Read(clients.Layout)?.Phase == "building"
                 && clients.Clients.All(x => Paths.Version(x.Directory) == "1.0.0" && File.Exists(Path.Combine(x.Directory, "keep.txt"))));
         }
@@ -53,7 +52,7 @@ internal static class CrashRecoveryTests
                     ? Paths.Version(x.Directory) == "2.0.0"
                     : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id])
                     && settings.Clients.All(x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Id]));
-                using (var engine = new Engine(settings, _ => { }, source: new Source(game)) { Context = { IdleCheck = () => { } } }) engine.Update().GetAwaiter().GetResult();
+                using (var engine = new Engine(settings, _ => { }, source: Source(settings)) { Context = { IdleCheck = () => { } } }) await engine.Update();
                 tests.Check(game.Id + " resumes to a complete shared installation after " + boundary, !File.Exists(settings.Layout.TransactionFile)
                     && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0" && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data"
                         && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Info.Id]
@@ -63,18 +62,17 @@ internal static class CrashRecoveryTests
         foreach (int code in new[] { 5, 112 })
         {
             var settings = Prepare(Path.Combine(temporaryRoot, "InjectedIoFailure", code.ToString()), "genshin");
-            bool failed = false;
-            using (var engine = new Engine(settings, _ => { }, source: new Source(settings.Game))
+            bool failed;
+            using (var engine = new Engine(settings, _ => { }, source: Source(settings))
             {
                 Context = {
                     IdleCheck = () => { },
                     TransactionBoundary = value => { if (value == "prepared") throw new System.ComponentModel.Win32Exception(code); }
                 }
             })
-                try { engine.Update().GetAwaiter().GetResult(); }
-                catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == code) { failed = true; }
+                failed = await TestRun.FailsWithAsync(engine.Update, e => e is System.ComponentModel.Win32Exception error && error.NativeErrorCode == code);
             tests.Check("Injected I/O failure " + code + " leaves all original clients intact", failed && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"));
-            using (var engine = new Engine(settings, _ => { }, source: new Source(settings.Game)) { Context = { IdleCheck = () => { } } }) engine.Update().GetAwaiter().GetResult();
+            using (var engine = new Engine(settings, _ => { }, source: Source(settings)) { Context = { IdleCheck = () => { } } }) await engine.Update();
             tests.Check("An update resumes after injected I/O failure " + code, settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && !File.Exists(settings.Layout.TransactionFile));
         }
         return tests.Passed;
@@ -125,21 +123,19 @@ internal static class CrashRecoveryTests
         Json.Write(settings.Layout.ConfigFile, settings.Config);
         return settings;
     }
-    sealed class Source(GameDefinition game) : Official(game)
+    static MultiGameOfficial Source(Workspace settings)
     {
-        readonly GameDefinition profile = game;
-        static readonly byte[] Executable = Encoding.UTF8.GetBytes("new executable fixture"), Resource = Encoding.UTF8.GetBytes("new immutable resource fixture"), Unchanged = Encoding.UTF8.GetBytes("unchanged binary fixture");
-        public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token)
+        var data = new Dictionary<string, byte[]>();
+        var manifests = settings.ClientsInOrder.ToDictionary(client => client.Info.Id, client => new Manifest
         {
-            var client = profile.Client(region);
-            return Task.FromResult(new Manifest { Version = "2.0.0", Entries =
+            Version = "2.0.0",
+            Entries =
             [
-                TestFixtures.FileEntry(client.Executable, Executable),
-                TestFixtures.FileEntry("unchanged.dll", Unchanged),
-                TestFixtures.FileEntry(client.DataDirectory + "/StreamingAssets/test.blk", Resource)
-            ] });
-        }
-        public override Task<byte[]> Get(string url, int limit, CancellationToken token) => Task.FromResult(url.EndsWith(Hashes.Digest(Resource), StringComparison.Ordinal) ? Resource
-            : url.EndsWith(Hashes.Digest(Unchanged), StringComparison.Ordinal) ? Unchanged : Executable);
+                data.AddFile(client.Info.Executable, "new executable fixture"u8.ToArray()),
+                data.AddFile("unchanged.dll", "unchanged binary fixture"u8.ToArray()),
+                data.AddFile(client.Info.DataDirectory + "/StreamingAssets/test.blk", "new immutable resource fixture"u8.ToArray())
+            ]
+        });
+        return new(settings.Game, manifests, data);
     }
 }

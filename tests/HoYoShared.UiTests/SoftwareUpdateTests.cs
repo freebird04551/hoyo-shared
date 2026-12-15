@@ -61,12 +61,11 @@ internal static class SoftwareUpdateTests
             Func<CancellationToken, Task<Version>> check = token => initial.Task.WaitAsync(token);
             window = new MainWindow(root)
             {
-                ShowActivated = false, ShowInTaskbar = false, Left = -20000, WindowStartupLocation = WindowStartupLocation.Manual,
                 SoftwareUpdateChecker = token => { calls++; return check(token); }, OpenReleasePage = () => opened++,
                 SettingsSaver = (_, _, _, _) => throw new Exception("Software checks must not save game settings"),
                 OperationExecutor = async (_, _, report, token) => { report("维护进行中…"); await maintenance.Task.WaitAsync(token); return new UsageResult(0, 0, 0, 0, 0); }
             };
-            window.Show();
+            ShowOffscreen(window);
             await Until(() => calls == 1, 10);
             Assert("Opening the window starts one software update check without blocking maintenance", Button(window, "检查并更新两服").IsEnabled && !Button(window, "检查软件更新").IsEnabled);
             await window.CheckSoftwareUpdates();
@@ -98,10 +97,9 @@ internal static class SoftwareUpdateTests
             calls = 0;
             window = new MainWindow(root)
             {
-                ShowActivated = false, ShowInTaskbar = false, Left = -20000, WindowStartupLocation = WindowStartupLocation.Manual,
                 SoftwareUpdateChecker = _ => { calls++; return Task.FromException<Version>(new HttpRequestException("offline")); }
             };
-            window.Show(); await Until(() => calls == 1 && Button(window, "检查软件更新").IsEnabled, 10);
+            ShowOffscreen(window); await Until(() => calls == 1 && Button(window, "检查软件更新").IsEnabled, 10);
             Assert("Startup update failures are quiet and leave the manager ready", Footer(window).Text == "就绪" && Button(window, "前往 GitHub").Visibility == Visibility.Collapsed);
             await window.CheckSoftwareUpdates(true); await Task.Delay(250);
             Assert("Automatic checks run once per window without periodic retries", calls == 1);
@@ -111,7 +109,6 @@ internal static class SoftwareUpdateTests
             bool closed = false;
             window = new MainWindow(root)
             {
-                ShowActivated = false, ShowInTaskbar = false, Left = -20000, WindowStartupLocation = WindowStartupLocation.Manual,
                 SoftwareUpdateChecker = async token =>
                 {
                     started.TrySetResult();
@@ -121,7 +118,7 @@ internal static class SoftwareUpdateTests
                 }
             };
             window.Closed += (_, _) => closed = true;
-            window.Show(); await started.Task;
+            ShowOffscreen(window); await started.Task;
             window.Close(); await Until(() => stopped.Task.IsCompleted && closed, 10);
             Assert("Closing cancels a pending startup update check and closes immediately", closed && stopped.Task.IsCompletedSuccessfully);
         }

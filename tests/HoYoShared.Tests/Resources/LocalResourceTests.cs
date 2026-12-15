@@ -39,10 +39,14 @@ internal static class LocalResourceTests
         tests.Check("Local verified chunk index", index[(md5, bytes.Length)].Single().Path == source);
         using (var engine = new Engine(settings, _ => { }))
         {
-            await tests.RunAsync("Reconstruct from local chunks without network", async () => { string dest = Path.Combine(root, "rebuilt.dat"); await engine.Reconstruct(entry, dest, index, []); Assert(File.ReadAllBytes(dest).SequenceEqual(bytes)); });
+            string dest = Path.Combine(root, "rebuilt.dat");
+            await engine.Reconstruct(entry, dest, index, []);
+            tests.Check("Reconstruct from local chunks without network", File.ReadAllBytes(dest).SequenceEqual(bytes));
             Directory.CreateDirectory(Path.Combine(settings.CacheDir, "chunks"));
             File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
-            await tests.RunAsync("Verified cached chunks without network", () => engine.Reconstruct(entry, Path.Combine(root, "cached.dat"), [], []));
+            string cached = Path.Combine(root, "cached.dat");
+            await engine.Reconstruct(entry, cached, [], []);
+            tests.Check("Verified cached chunks without network", File.ReadAllBytes(cached).SequenceEqual(bytes));
             tests.Check("Final file checksum rejects corrupt reconstruction", await FailsWithAsync(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, [])));
             tests.Check("Failed reconstruction removes temporary file", !File.Exists(Path.Combine(root, "bad.dat.hoyo-part")));
             tests.Run("Cache cleaner removes owned partial data and preserves unrelated files", () =>

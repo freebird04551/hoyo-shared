@@ -78,9 +78,6 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     throw new IOException("更新目录的实际位置发生变化，请重新选择游戏目录。");
         }
     }
-    bool IsNew(string path, Transaction t, string region) =>
-        Json.Read<StageMarker>(Paths.Safe(path, WorkspaceLayout.StageMarker)) is { } m
-        && m.Tool == WorkspaceLayout.MarkerTool && m.GameId == c.GameId && m.Transaction == t.Id && m.Region == region;
     public void Recover()
     {
         var t = Read();
@@ -102,7 +99,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 // Cancellation can initiate rollback. Only the game process guard may stop it.
                 context.IdleCheck();
                 progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
-                if (Directory.Exists(x.Root) && IsNew(x.Root, t, x.Region))
+                if (Directory.Exists(x.Root) && t.OwnsStage(x.Root, x.Region, c.GameId))
                 {
                     if (Directory.Exists(x.Stage))
                         throw new IOException("恢复更新时发现重复的游戏目录。请保留现有文件并提供错误日志。");
@@ -127,7 +124,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     bool Prepared(string root, Transaction transaction, string region)
     {
         var client = c.Game.Client(region);
-        if (!IsNew(root, transaction, region)
+        if (!transaction.OwnsStage(root, region, c.GameId)
             || Native.TryStamp(Paths.Safe(root, client.Executable)) is not { Length: > 0 }
             || !Directory.Exists(Paths.Safe(root, client.DataDirectory))
             || !File.Exists(Paths.Safe(root, "config.ini"))) return false;
@@ -156,7 +153,8 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     }
     void ValidateStage(SwitchItem item, Transaction transaction)
     {
-        if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any() && !IsNew(item.Stage, transaction, item.Region))
+        if (Directory.Exists(item.Stage) && Directory.EnumerateFileSystemEntries(item.Stage).Any()
+            && !transaction.OwnsStage(item.Stage, item.Region, c.GameId))
             throw new IOException("更新缓存中包含无法识别的文件，已停止操作以保护现有文件。");
     }
     public Transaction? Read()

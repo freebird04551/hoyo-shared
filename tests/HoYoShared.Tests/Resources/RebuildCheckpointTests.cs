@@ -59,11 +59,11 @@ internal static class RebuildCheckpointTests
             File.WriteAllText(target, "original target");
             if (corrupt)
             { using var file = File.OpenWrite(partial); file.WriteByte((byte)(blocks[0][0] ^ 1)); }
-            using var source = new Source(settings.Game);
+            using var source = Source(settings.Game);
             using (var engine = new Engine(settings, _ => { }, source: source))
                 await engine.Reconstruct(entry, target, [], []);
             tests.Check(corrupt ? "Resume rechecks completed ranges and repairs only the corrupt or missing blocks" : "Resume preserves completed ranges and downloads only missing blocks",
-                source.Requests.Count == (corrupt ? 3 : 2) && !source.Requests.Contains("b1") && Hashes.Digest(target) == entry.Md5 && !File.Exists(partial)
+                source.Requests.Count == (corrupt ? 3 : 2) && !source.Requests.Any(url => url.EndsWith("/b1", StringComparison.Ordinal)) && Hashes.Digest(target) == entry.Md5 && !File.Exists(partial)
                 && !File.GetAttributes(target).HasFlag(FileAttributes.SparseFile));
             using (var reuse = new BlockReuse())
                 new RebuildStore(settings, reuse).Clear(default, _ => { });
@@ -72,7 +72,7 @@ internal static class RebuildCheckpointTests
         }
         var cancelled = At(Path.Combine(root, "Cancel"));
         var merged = At(Path.Combine(root, "MergedValidation"));
-        using (var source = new Source(merged.Game))
+        using (var source = Source(merged.Game))
         using (var hashes = new Hashes(merged.DataDir))
         using (var engine = new Engine(merged, _ => { }, source: source))
         {
@@ -88,7 +88,7 @@ internal static class RebuildCheckpointTests
         Directory.CreateDirectory(cancelled.Root);
         File.WriteAllText(cancelledTarget, "live original");
         using (var cancel = new CancellationTokenSource())
-        using (var source = new Source(cancelled.Game))
+        using (var source = Source(cancelled.Game))
         using (var engine = new Engine(cancelled, text => { if (text.StartsWith("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
         {
             bool stopped = await TestRun.FailsWithAsync(
@@ -97,7 +97,7 @@ internal static class RebuildCheckpointTests
             tests.Check("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
                 && Directory.EnumerateFiles(Path.Combine(cancelled.CacheDir, "rebuild"), "*.data").Count() == 1);
         }
-        using (var source = new Source(cancelled.Game))
+        using (var source = Source(cancelled.Game))
         using (var engine = new Engine(cancelled, _ => { }, source: source))
         {
             await engine.Reconstruct(entry, cancelledTarget, [], []);
@@ -180,22 +180,18 @@ internal static class RebuildCheckpointTests
             Directory.CreateDirectory(crashRoot);
             CrashRecoveryTests.Interrupt("--rebuild-child", crashRoot, 15, removeRecord.ToString());
             var crashSettings = At(crashRoot);
-            using (var source = new Source(crashSettings.Game))
+            using (var source = Source(crashSettings.Game))
             using (var engine = new Engine(crashSettings, _ => { }, source: source))
             {
                 string target = Path.Combine(crashRoot, "target.bin");
                 await engine.Reconstruct(entry, target, [], []);
-                tests.Check("A real process kill preserves durable blocks " + (removeRecord ? "without a bitmap record" : "with a bitmap record"), source.Requests.Count == 3 && !source.Requests.Contains("b0") && Hashes.Digest(target) == entry.Md5);
+                tests.Check("A real process kill preserves durable blocks " + (removeRecord ? "without a bitmap record" : "with a bitmap record"), source.Requests.Count == 3 && !source.Requests.Any(url => url.EndsWith("/b0", StringComparison.Ordinal)) && Hashes.Digest(target) == entry.Md5);
             }
         }
         return tests.Passed;
     }
-    sealed class Source(GameDefinition game) : Official(game)
-    {
-        public readonly System.Collections.Concurrent.ConcurrentBag<string> Requests = [];
-        public override Task<byte[]> Get(string url, int limit, CancellationToken token)
-        { string id = url.Split('/').Last(); Requests.Add(id); return Task.FromResult(blocks[int.Parse(id[1..])]); }
-    }
+    static MultiGameOfficial Source(GameDefinition game) => new(game, [],
+        blocks.Select((bytes, i) => (Id: "b" + i, bytes)).ToDictionary(x => x.Id, x => x.bytes));
     sealed class Handler(byte[] bytes, bool knownLength) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

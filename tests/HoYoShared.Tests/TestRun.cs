@@ -16,12 +16,6 @@ internal sealed class TestRun
         Check(name, true);
     }
 
-    public async Task RunAsync(string name, Func<Task> test)
-    {
-        await test();
-        Check(name, true);
-    }
-
     public static void Assert(bool condition, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(condition))] string? expression = null)
     {
         if (!condition) throw new Exception("Assertion failed: " + expression);
