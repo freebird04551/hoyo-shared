@@ -45,7 +45,11 @@ public static partial class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CopyFileExW(string source, string target, CopyProgress progress, IntPtr data, ref int cancel, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumeInformationW(string path, System.Text.StringBuilder? name, uint count, out uint serial, out uint max, out uint flags, System.Text.StringBuilder format, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetVolumePathNameW(string path, System.Text.StringBuilder output, uint length);
-    static SafeFileHandle Open(string p, uint access = 0, uint flags = 0x02000000, uint share = 7)
+    static SafeFileHandle Open(string path, uint access = 0, uint flags = 0x02000000, uint share = 7) =>
+        TryOpen(path, out int error, access, flags, share) ?? throw new Win32Exception(error, path);
+
+    // Only a missing file or parent is optional. Preserve the native code for required opens.
+    static SafeFileHandle? TryOpen(string p, out int error, uint access = 0, uint flags = 0x02200000, uint share = 7)
     {
         OperationMetrics.Active.Value?.Opened();
         // CreateFileW does not inherit the runtime's long-path handling.
@@ -54,10 +58,13 @@ public static partial class Native
             string full = Path.GetFullPath(p);
             p = full.StartsWith(@"\\") ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
         }
-        var h = CreateFileW(p, access, share, IntPtr.Zero, 3, flags, IntPtr.Zero);
-        if (h.IsInvalid)
-            throw new Win32Exception(Marshal.GetLastWin32Error(), p);
-        return h;
+        error = 0;
+        var handle = CreateFileW(p, access, share, IntPtr.Zero, 3, flags, IntPtr.Zero);
+        if (!handle.IsInvalid) return handle;
+        error = Marshal.GetLastWin32Error();
+        handle.Dispose();
+        if (error is 2 or 3) return null;
+        throw new Win32Exception(error, p);
     }
     internal static void CheckRenameAccess(string path)
     {
@@ -121,13 +128,7 @@ public static partial class Native
         return (serial, f.ToString());
     }
     public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
-    internal static SafeFileHandle OpenReadFile(string path)
-    {
-        OperationMetrics.Active.Value?.Opened();
-        var handle = CreateFileW(path, 0x80000000, 5, IntPtr.Zero, 3, 0x08200000, IntPtr.Zero);
-        if (handle.IsInvalid) { int code = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(code, path); }
-        return handle;
-    }
+    internal static SafeFileHandle? TryOpenReadFile(string path) => TryOpen(path, out _, 0x80000000, 0x08200000, share: 5);
     [StructLayout(LayoutKind.Sequential)]
     struct BasicInfo { public long Creation, Access, Write, Change; public uint Attributes; }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, uint size);
@@ -175,15 +176,8 @@ public static partial class Native
     internal static FileStamp? TryStamp(string path, bool confirmPath = false) => Query(path, Stamp, confirmPath);
     static T? Query<T>(string p, Func<SafeFileHandle, Info, T> read, bool confirmPath = false) where T : class
     {
-        // Query existence and identity together; only missing files are optional.
-        OperationMetrics.Active.Value?.Opened();
-        using var h = CreateFileW(p, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-        if (h.IsInvalid)
-        {
-            int code = Marshal.GetLastWin32Error();
-            if (code is 2 or 3) return null;
-            throw new Win32Exception(code, p);
-        }
+        using var h = TryOpen(p, out _);
+        if (h == null) return null;
         var i = ReadInfo(h, p);
         if ((i.Attributes & 0x400) != 0)
             throw new IOException("资源路径含链接：" + p);
@@ -291,10 +285,8 @@ public static partial class Native
     }
     internal static string? DirectoryId(string path)
     {
-        SafeFileHandle handle;
-        try { handle = Open(path, flags: 0x02200000); }
-        catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { return null; }
-        using (handle) return DirectoryId(handle, path);
+        using var handle = TryOpen(path, out _);
+        return handle == null ? null : DirectoryId(handle, path);
     }
     static string DirectoryId(SafeFileHandle handle, string path)
     {

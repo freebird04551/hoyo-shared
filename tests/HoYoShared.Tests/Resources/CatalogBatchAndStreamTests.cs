@@ -99,11 +99,10 @@ internal static class CatalogBatchAndStreamTests
                 tests.Check("Bounded streaming decode retains " + (raw[0] == 0 ? "high compression" : "fragmented output") + " content and its partial final page", output.ToArray().SequenceEqual(raw));
                 foreach (byte[] invalid in new[] { encoded[..^1], encoded.Concat(new byte[] { 1, 2, 3 }).ToArray() })
                 {
-                    bool rejected = false;
                     using var broken = new MemoryStream(invalid, false);
-                    try
-                    { await BlockPipeline.Decode(broken, true, expected, (_, _, _) => Task.CompletedTask, io, default); }
-                    catch (Exception error) when (error is InvalidDataException or EndOfStreamException) { rejected = true; }
+                    bool rejected = await TestRun.FailsWithAsync(
+                        () => BlockPipeline.Decode(broken, true, expected, (_, _, _) => Task.CompletedTask, io, default),
+                        error => error is InvalidDataException or EndOfStreamException);
                     tests.Check("Compressed pipeline rejects " + (invalid.Length < encoded.Length ? "a truncated frame" : "an invalid trailing frame") + " at output size " + raw.Length, rejected);
                 }
             }

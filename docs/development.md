@@ -50,7 +50,7 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 单版可执行 `dotnet $tests --benchmark "$run/single" all`。第二个参数接受 `daily`、`other`、`all`（前两组合并）、`extended` 或用逗号分隔的场景名。第三个参数为正整数或 `auto`，自动模式下日常每版 30 次，`soak` 每版连续检查 100 次，其余 10 次。第四个参数为可选的对照测试 DLL。复测时可在其后加 `candidate-first`，交换进程启动、预热和第一对样本顺序，结果标签仍保持不变。每版独立进程各预热一次，随后每对样本反转执行顺序。两版串行运行，准备数据、清理、结果断言不计入操作耗时。每个场景生成同名 CSV 和 JSON，重复使用同一目录和场景会覆盖该场景的文件。
 
 `candidate=0` 表示基线，`1` 表示候选版。`ms` 是总耗时，`*Ms` 是阶段耗时。`readBytes` 和 `writeBytes` 为进程逻辑 I/O，`downloadBytes` 为模拟源提供的载荷。`workingSet` 和 `handles` 为开始、结束及间隔约 20 毫秒的采样峰值。`ioPeak` 包含嵌套的调度任务，`queuePeak` 记录单个许可队列的等待峰值，`payloadPeak` 只统计载荷许可。
-`nativeOpens` 统计 Native 中显式调用 CreateFileW 的次数，`metadataQueries` 统计已计量的属性、真实路径、身份和分配查询。`directoryScans` 统计 Paths.Files 实际枚举的目录数，`runtimeScans` 统计运行文件遍历轮数，`sqlReads` 统计已计量的 SQLite 读取命令。这些计数只覆盖应用埋点，不能代表系统调用总量。
+`nativeOpens` 统计文件和目录的原生打开尝试，包含非缓冲直接读取，不含卷设备探测。与旧报告对比时，需注意旧版未计入直接读取的打开次数。`metadataQueries` 统计已计量的属性、真实路径、身份和分配查询。`directoryScans` 统计 Paths.Files 实际枚举的目录数，`runtimeScans` 统计运行文件遍历轮数，`sqlReads` 统计已计量的 SQLite 读取命令。这些计数只覆盖应用埋点，不能代表系统调用总量。
 
 扩展场景需要较长时间及额外的 NTFS 空间。`large` 为双服共 50,000 个共享资源条目，`deltaLarge` 为每服 10,000 个文件变化 1%，`runtime` 在国服另加一万份用户文件，`mixed` 同时使用小块、4 MiB 流式块和本地复用。`broken` 随机拆开 1% 的共享关系，`independent` 拆开一个，均断言修复。`private` 以同内容文件替换独立客户端程序并断言不被链接或改写。`soak` 禁用基准程序在采样前的主动 GC。
 

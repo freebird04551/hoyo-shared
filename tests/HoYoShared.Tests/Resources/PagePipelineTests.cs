@@ -46,11 +46,9 @@ internal static class PagePipelineTests
         using (var input = new Fragmented(bytes, 65536))
         {
             var failure = new IOException("fixture destination failed");
-            bool failed = false;
-            try
-            { await BlockPipeline.Copy(input, chunk, (_, _, _) => throw failure, io, default); }
-            catch (BlockWriteFailure error) { failed = ReferenceEquals(error.InnerException, failure); }
-            tests.Check("Coalesced destination failures remain terminal", failed);
+            tests.Check("Coalesced destination failures remain terminal",
+                await TestRun.FailsWithAsync(() => BlockPipeline.Copy(input, chunk, (_, _, _) => throw failure, io, default),
+                    error => error is BlockWriteFailure && ReferenceEquals(error.InnerException, failure)));
         }
         using (var input = new Fragmented(bytes, 65536))
         {

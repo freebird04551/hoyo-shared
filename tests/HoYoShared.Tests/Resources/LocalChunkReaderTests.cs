@@ -40,13 +40,13 @@ internal static class LocalChunkReaderTests
         tests.Check("Reading many sources evicts idle handles without exceeding the fixed limit", peak <= LocalChunkReader.MaxHandles && handles.Count(x => !x.IsClosed) == LocalChunkReader.MaxHandles);
         reader.Clear();
         tests.Check("Clearing the bounded source cache releases every retained handle", handles.All(x => x.IsClosed));
-        bool shortRead = false;
-        try { await reader.Read(path, content.Length - 1, 2, default); } catch (EndOfStreamException) { shortRead = true; }
+        bool shortRead = await TestRun.FailsWithAsync(
+            () => reader.Read(path, content.Length - 1, 2, default), error => error is EndOfStreamException);
         reader.Clear();
         tests.Check("Truncated local blocks fail without leaking a reader lease", shortRead && handles.All(x => x.IsClosed));
         cancelOnOpen = true;
-        bool stopped = false;
-        try { await reader.Read(path, 0, 1024, cancel.Token); } catch (OperationCanceledException) { stopped = true; }
+        bool stopped = await TestRun.FailsWithAsync(() => reader.Read(path, 0, 1024, cancel.Token),
+            error => error is OperationCanceledException);
         reader.Clear(); cancelOnOpen = false;
         tests.Check("Cancellation after opening a source releases its lease and handle", stopped && handles.All(x => x.IsClosed));
         tests.Check("The source reader remains usable after cancelled or failed reads", (await reader.Read(path, 0, 3, default)).Span.SequenceEqual(content[..3]));
@@ -83,8 +83,9 @@ internal static class LocalChunkReaderTests
         string before = Native.Stat(path).Id;
         await engine.Reconstruct(standalone, path, index, []);
         tests.Check("A retained read-only source does not block atomic replacement of its own name", Native.Stat(path).Id != before && Hashes.Digest(path) == standalone.Md5);
-        bool rejected = false;
-        try { await engine.Reconstruct(standalone with { Md5 = new string('0', 32) }, Path.Combine(root, "invalid.bin"), index, []); } catch (InvalidDataException) { rejected = true; }
+        bool rejected = await TestRun.FailsWithAsync(
+            () => engine.Reconstruct(standalone with { Md5 = new string('0', 32) }, Path.Combine(root, "invalid.bin"), index, []),
+            error => error is InvalidDataException);
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             tests.Check("Failed whole-file verification also closes retained source handles", rejected && exclusive.Length == content.Length);
         return tests.Passed;

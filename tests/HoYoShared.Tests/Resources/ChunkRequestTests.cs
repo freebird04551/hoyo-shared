@@ -16,8 +16,7 @@ internal static class ChunkRequestTests
         var first = requests.Get(key, Read, cancelled.Token);
         var followers = Enumerable.Range(0, 7).Select(_ => requests.Get(key, Read, timeout.Token)).ToArray();
         cancelled.Cancel();
-        bool stopped = false;
-        try { await first; } catch (OperationCanceledException) { stopped = true; }
+        bool stopped = await TestRun.FailsWithAsync(() => first, error => error is OperationCanceledException);
         tests.Check("Cancelling one consumer leaves the shared read alive for its other consumers", stopped && reads == 1 && followers.All(x => !x.IsCompleted));
         release.SetResult();
         var results = await Task.WhenAll(followers);

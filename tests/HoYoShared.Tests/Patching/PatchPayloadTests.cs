@@ -56,23 +56,19 @@ internal static class PatchPayloadTests
         }
         foreach (bool gap in new[] { false, true })
         {
-            bool rejected = false;
-            try
+            bool rejected = await TestRun.FailsWithAsync(async () =>
             {
-                using var payloads = await PatchPayloads.Read(plan, io, async (_, chunk, write, token) =>
-                { await write(gap ? 1 : 0, target.AsMemory((int)chunk.Offset, 3), token); }, default);
-            }
-            catch (InvalidDataException) { rejected = true; }
+                using var payloads = await PatchPayloads.Read(plan, io, (_, chunk, write, token) =>
+                    write(gap ? 1 : 0, target.AsMemory((int)chunk.Offset, 3), token), default);
+            }, error => error is InvalidDataException);
             tests.Check("Replacement capture rejects " + (gap ? "a gap" : "truncation"), rejected);
         }
-        bool oversized = false;
-        try
+        const int tooLarge = PatchPayloads.MaximumBytes + 1;
+        var large = plan with { Changes = [changes[0] with { Size = tooLarge }], Ranges = [new(0, tooLarge)] };
+        tests.Check("Replacement memory has a hard size limit before allocating payloads", await TestRun.FailsWithAsync(async () =>
         {
-            var large = plan with { Changes = [changes[0] with { Size = PatchPayloads.MaximumBytes + 1 }], Ranges = [new(0, PatchPayloads.MaximumBytes + 1)] };
             using var payloads = await PatchPayloads.Read(large, io, Transfer, default);
-        }
-        catch (ArgumentOutOfRangeException) { oversized = true; }
-        tests.Check("Replacement memory has a hard size limit before allocating payloads", oversized);
+        }, error => error is ArgumentOutOfRangeException));
         var cancelledIo = new IoScheduler();
         using (var cancel = new CancellationTokenSource())
         {
@@ -84,10 +80,8 @@ internal static class PatchPayloadTests
             cancel.Cancel();
             tests.Check("Replacement cancellation waits for active providers to drain", !task.IsCompleted);
             release.TrySetResult();
-            bool stopped = false;
-            try
-            { using var payloads = await task; }
-            catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(async () => { using var payloads = await task; },
+                error => error is OperationCanceledException);
             using var budget = await cancelledIo.Reserve(cancelledIo.Policy.PayloadBytes, default).WaitAsync(TimeSpan.FromSeconds(2));
             tests.Check("Cancelled replacement capture returns its complete memory budget", stopped);
         }
@@ -136,10 +130,8 @@ internal static class PatchPayloadTests
             entry.Name == "next.blk" ? Task.FromException(new InvalidDataException("prefetch fixture")) : Transfer(entry, chunk, write, token), default))
         {
             using var current = await failed.Next();
-            bool rejected = false;
-            try
-            { using var next = await failed.Next(); }
-            catch (InvalidDataException error) when (error.Message == "prefetch fixture") { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(async () => { using var next = await failed.Next(); },
+                error => error is InvalidDataException { Message: "prefetch fixture" });
             tests.Check("A speculative failure is reported when its file is consumed", current != null && rejected);
         }
         var queuedBudget = new IoBudget(10);

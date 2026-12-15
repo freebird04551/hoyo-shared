@@ -27,7 +27,7 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
         bool owned = saved is { Tool: ToolName } && saved.GameId == game.Id
             && (saved.Package == null || saved.Package.Md5 == sdk.Md5);
         if (owned && saved!.Package is { Files: { Count: > 1 and <= 5000 } } package
-            && package.Md5 == sdk.Md5 && package.Version == sdk.Version && package.Size == sdk.Size
+            && package.Version == sdk.Version && package.Size == sdk.Size
             && ValidPackage(directory, sdk, package.Files, progress, token))
             return manifest with { Sdk = sdk with { Files = package.Files } };
         void ConfirmDestination()
@@ -41,7 +41,8 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
         Directory.CreateDirectory(Root);
         string archive = Paths.Safe(Root, sdk.Md5 + ".zip");
         var archiveStamp = Native.TryStamp(archive, confirmPath: true);
-        if (!File.Exists(archive) || new FileInfo(archive).Length != sdk.Size || Hashes.Digest(archive, token, read => progress.Bytes("校验登录组件压缩包", read, sdk.Size)) != sdk.Md5)
+        if (archiveStamp?.Length != sdk.Size ||
+            Hashes.Digest(archive, token, read => progress.Bytes("校验登录组件压缩包", read, sdk.Size)) != sdk.Md5)
         {
             byte[] data = await official.Get(sdk.Url, checked((int)sdk.Size + 1), token);
             if (data.LongLength != sdk.Size || Hashes.Digest(data) != sdk.Md5)
@@ -64,14 +65,16 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
         string stageId = Native.DirectoryId(stage) ?? throw new IOException("登录组件暂存目录已丢失。");
         try
         {
-            using var guard = Native.HoldDirectory(stage, stageId);
-            var files = new List<Entry>();
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            long expanded = 0;
-            using (var zip = ZipFile.OpenRead(archive))
+            ChannelSdk resolved;
+            using (Native.HoldDirectory(stage, stageId))
             {
+                var files = new List<Entry>();
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                long expanded = 0;
+                using var zip = ZipFile.OpenRead(archive);
                 if (zip.Entries.Count > 5000)
                     throw new InvalidDataException("登录组件压缩包的文件数量异常。");
+                byte[] buffer = new byte[64 * 1024];
                 foreach (var item in zip.Entries)
                 {
                     token.ThrowIfCancellationRequested();
@@ -90,7 +93,6 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                     await using (var input = item.Open())
                     await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
-                        byte[] buffer = new byte[64 * 1024];
                         long written = 0;
                         int count;
                         while ((count = await input.ReadAsync(buffer, token)) > 0)
@@ -105,18 +107,17 @@ public sealed class SdkPackageCache(Official official, string cacheDirectory, Ga
                         throw new InvalidDataException("登录组件解压不完整。");
                     files.Add(new() { Name = name, Size = item.Length, Md5 = Hashes.Digest(path, token, read => progress.Bytes($"校验解压组件 {name}", read, item.Length)), Category = "channel-sdk" });
                 }
+                if (!ValidPackage(stage, sdk, files, null, token))
+                    throw new InvalidDataException("登录组件文件不完整或校验失败。");
+                resolved = sdk with { Files = files };
+                Json.Write(Path.Combine(stage, MarkerFile), new SdkCacheMarker(ToolName, resolved, game.Id));
+                token.ThrowIfCancellationRequested();
+                progress.Report("正在保存已校验的登录组件，请稍候…", true);
+                token.ThrowIfCancellationRequested();
+                ConfirmDestination();
+                if (directoryId != null)
+                    Paths.DeleteTree(directory, Root, token, null, directoryId, ConfirmDestination);
             }
-            if (!ValidPackage(stage, sdk, files, null, token))
-                throw new InvalidDataException("登录组件文件不完整或校验失败。");
-            var resolved = sdk with { Files = files };
-            Json.Write(Path.Combine(stage, MarkerFile), new SdkCacheMarker(ToolName, resolved, game.Id));
-            token.ThrowIfCancellationRequested();
-            progress.Report("正在保存已校验的登录组件，请稍候…", true);
-            token.ThrowIfCancellationRequested();
-            ConfirmDestination();
-            if (directoryId != null)
-                Paths.DeleteTree(directory, Root, token, null, directoryId, ConfirmDestination);
-            guard.Dispose();
             Native.MoveDirectory(stage, directory, stageId);
             return manifest with { Sdk = resolved };
         }

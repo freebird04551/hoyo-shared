@@ -128,10 +128,8 @@ public sealed class Hashes : IDisposable
         var held = BorrowHeld(source, entry, cancellation, confirmPath);
         if (held != null)
             return held;
-        Microsoft.Win32.SafeHandles.SafeFileHandle handle;
-        try
-        { handle = Native.OpenReadFile(source); }
-        catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { return null; }
+        var handle = Native.TryOpenReadFile(source);
+        if (handle == null) return null;
         FileStream? file = null;
         try
         {

@@ -125,17 +125,14 @@ internal static class RebuildCheckpointTests
         using (var reuse = new BlockReuse())
         {
             var store = new RebuildStore(protectedSettings, reuse);
-            string partial;
-            using (var session = store.Open(entry, Path.Combine(protectedSettings.Root, "target")))
+            string partial, target = Path.Combine(protectedSettings.Root, "target");
+            using (var session = store.Open(entry, target))
             { partial = session.DataPath; }
             string alias = Path.Combine(protectedSettings.Root, "alias");
             Native.Link(partial, alias);
-            bool rejected = false;
-            try
-            { using var session = store.Open(entry, Path.Combine(protectedSettings.Root, "target")); }
-            catch (IOException) { rejected = true; }
+            bool rejected = TestRun.FailsWith<IOException>(() => store.Open(entry, target).Dispose());
             tests.Check("A linked partial cannot be overwritten through a shared physical file", rejected && File.Exists(alias) && Native.Stat(alias).Links == 2);
-            string unknown = Path.Combine(protectedSettings.CacheDir, "rebuild", "keep.txt");
+            string unknown = Path.Combine(protectedSettings.Layout.Rebuild, "keep.txt");
             File.WriteAllText(unknown, "keep");
             store.Clear(default, _ => { });
             tests.Check("Owned rebuild cleanup preserves unknown files and surviving hardlinks", File.ReadAllText(unknown) == "keep" && File.Exists(alias));
@@ -147,11 +144,8 @@ internal static class RebuildCheckpointTests
             var waiting = budget.Acquire(4, cancel.Token);
             tests.Check("Byte budgets prevent queued work from exceeding their memory limit", !waiting.IsCompleted);
             cancel.Cancel();
-            bool stopped = false;
-            try
-            { using var ignored = await waiting; }
-            catch (OperationCanceledException) { stopped = true; }
-            tests.Check("Queued byte-budget cancellation releases no unowned permits", stopped);
+            tests.Check("Queued byte-budget cancellation releases no unowned permits",
+                await TestRun.FailsWithAsync(async () => { using var ignored = await waiting; }, error => error is OperationCanceledException));
         }
         using (await budget.Acquire(8, default))
             tests.Check("A cancelled byte waiter leaves the complete budget available", true);

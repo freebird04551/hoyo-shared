@@ -27,7 +27,7 @@ internal static class DirectReader
             if (!Native.DirectAlignment(volume))
                 return choices[volume] = false;
             using var direct = Native.OpenDirectFile(path);
-            if (Native.Stat(direct).Id != Native.Stat(buffered).Id)
+            if (Native.Stamp(direct).Id != Native.Stamp(buffered).Id)
                 return false;
             byte[] bytes = ArrayPool<byte>.Shared.Rent(Page);
             IntPtr allocated = Marshal.AllocHGlobal(Page + 65536);
@@ -51,7 +51,7 @@ internal static class DirectReader
     internal static string Digest(string path, long length, CancellationToken token, Action<long>? progress, string? identity = null)
     {
         using var file = Native.OpenDirectFile(path);
-        if (identity != null && Native.Stat(file).Id != identity)
+        if (identity != null && Native.Stamp(file).Id != identity)
             throw new IOException("非缓冲读取来源身份发生变化。");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
         byte[] bytes = ArrayPool<byte>.Shared.Rent(Page);
@@ -81,13 +81,7 @@ internal static class DirectReader
 public static partial class Native
 {
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(SafeFileHandle file, IntPtr buffer, int length, out int read, IntPtr overlapped);
-    internal static SafeFileHandle OpenDirectFile(string path)
-    {
-        var handle = CreateFileW(path, 0x80000000, 5, IntPtr.Zero, 3, 0x28200000, IntPtr.Zero);
-        if (handle.IsInvalid)
-        { int code = Marshal.GetLastWin32Error(); handle.Dispose(); throw new Win32Exception(code, path); }
-        return handle;
-    }
+    internal static SafeFileHandle OpenDirectFile(string path) => Open(path, 0x80000000, 0x28200000, share: 5);
     internal static int DirectRead(SafeFileHandle handle, IntPtr buffer, int length)
     {
         if (!ReadFile(handle, buffer, length, out int read, IntPtr.Zero))

@@ -38,8 +38,8 @@ internal static class BatchedVerificationTests
         using (var hashes = new Hashes(Path.Combine(root, "Cancel"), progress: (_, read) => { if (read > 0) cancel.Cancel(); }))
         {
             var scanner = new VerificationScan(hashes, new(_ => ("fixture", false)), new(_ => { }));
-            bool stopped = false;
-            try { await scanner.Run(root, entries, "核对", true, false, cancel.Token); } catch (OperationCanceledException) { stopped = true; }
+            bool stopped = await TestRun.FailsWithAsync(() => scanner.Run(root, entries, "核对", true, false, cancel.Token),
+                error => error is OperationCanceledException);
             bool closed = entries.All(entry => Exclusive(Path.Combine(root, entry.Name)));
             tests.Check("Cancelling a parallel scan drains readers and releases every prefetched guard", stopped && closed);
         }
@@ -52,8 +52,8 @@ internal static class BatchedVerificationTests
         }))
         {
             var scanner = new VerificationScan(hashes, new(_ => ("fixture", true)), new(_ => { }));
-            bool rejected = false;
-            try { await scanner.Run(root, entries, "核对", true, false, default); } catch (IOException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(() => scanner.Run(root, entries, "核对", true, false, default),
+                error => error is IOException);
             tests.Check("A source name replaced after batch prefetch cannot reuse its old guarded identity", rejected && injected && entries.All(entry => Exclusive(Path.Combine(root, entry.Name))));
         }
         using (var hashes = new Hashes(Path.Combine(root, "Mixed")))

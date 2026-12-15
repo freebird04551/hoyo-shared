@@ -46,10 +46,8 @@ internal static class CatalogDeltaAndTransferTests
             db.Execute("DROP TRIGGER fail_delta");
             using (var cancel = new CancellationTokenSource())
             {
-                bool stopped = false;
-                try
-                { index.Add([], first, root, [], cancel.Token, message => { if (message.Contains("100.0%", StringComparison.Ordinal)) cancel.Cancel(); }); }
-                catch (OperationCanceledException) { stopped = true; }
+                bool stopped = TestRun.FailsWith<OperationCanceledException>(() => index.Add([], first, root, [], cancel.Token,
+                    message => { if (message.Contains("100.0%", StringComparison.Ordinal)) cancel.Cancel(); }));
                 tests.Check("Cancellation at the end of a catalog delta preserves the prior complete transaction", stopped && Contents() == baseline);
             }
             bool duplicate = TestRun.FailsWith<InvalidDataException>(
@@ -139,10 +137,7 @@ internal static class CatalogDeltaAndTransferTests
             bool timedOut = await TestRun.FailsWithAsync(
                 () => stream.ReadAsync(caller).AsTask().WaitAsync(TimeSpan.FromSeconds(5)),
                 error => error is TimeoutException);
-            bool rejected = false;
-            try
-            { _ = await stream.ReadAsync(caller); }
-            catch (TimeoutException) { rejected = true; }
+            bool rejected = await TestRun.FailsWithAsync(() => stream.ReadAsync(caller).AsTask(), error => error is TimeoutException);
             source.Release.SetResult();
             await source.Finished.Task;
             tests.Check("A timed-out transport cannot reuse scratch while a late read still owns it", timedOut && rejected && source.Calls == 1 && caller.All(value => value == 0xa5));
