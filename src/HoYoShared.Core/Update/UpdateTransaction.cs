@@ -112,44 +112,43 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     public void Recover()
     {
         var t = Read();
-        if (t is null)
-        { patches.Finish(null, false, context.IdleCheck); return; }
-        if (t.Phase == "committed")
+        if (t?.Phase == "committed")
         {
             Complete(t);
             return;
         }
-        if (t.Phase == "switching")
+        if (t?.Phase == "switching") RollbackDirectories(t);
+        patches.Finish(t?.Id, false, context.IdleCheck, context.TransactionBoundary);
+    }
+    void RollbackDirectories(Transaction t)
+    {
+        patches.ValidateJournal(t.Id);
+        var states = t.Items.ToDictionary(x => x.Region, x => RollbackState(t, x));
+        progress.Report("正在恢复上次未完成的更新，请稍候…", true);
+        // Roll back participating clients. Inspect per-directory transaction markers to
+        // handle a crash between rename and journal write, without guessing.
+        foreach (var x in t.Items.AsEnumerable().Reverse())
         {
-            patches.ValidateJournal(t.Id);
-            var states = t.Items.ToDictionary(x => x.Region, x => RollbackState(t, x));
-            progress.Report("正在恢复上次未完成的更新，请稍候…", true);
-            // Roll back participating clients. Inspect per-directory transaction markers to
-            // handle a crash between rename and journal write, without guessing.
-            foreach (var x in t.Items.AsEnumerable().Reverse())
-            {
-                // Cancellation can initiate rollback. Only the game process guard may stop it.
-                context.IdleCheck();
-                progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
-                ConfirmTransaction(t);
-                var state = RollbackState(t, x);
-                if (state != states[x.Region]) throw new IOException("恢复期间目录发生变化，已停止切换。");
-                if (state.Switched)
-                {
-                    Native.MoveDirectory(x.Root, x.Stage, x.StageId);
-                    context.TransactionBoundary("restaged");
-                }
-                if (state.BackupId != null)
-                {
-                    Native.MoveDirectory(x.Backup, x.Root, state.BackupId);
-                    context.TransactionBoundary("restored");
-                }
-            }
+            // Cancellation can initiate rollback. Only the game process guard may stop it.
+            context.IdleCheck();
+            progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
             ConfirmTransaction(t);
-            ValidateBuilding(t);
-            Json.Write(layout.TransactionFile, t with { Phase = "building" }, durable: true);
+            var state = RollbackState(t, x);
+            if (state != states[x.Region]) throw new IOException("恢复期间目录发生变化，已停止切换。");
+            if (state.Switched)
+            {
+                Native.MoveDirectory(x.Root, x.Stage, x.StageId);
+                context.TransactionBoundary("restaged");
+            }
+            if (state.BackupId != null)
+            {
+                Native.MoveDirectory(x.Backup, x.Root, state.BackupId);
+                context.TransactionBoundary("restored");
+            }
         }
-        patches.Finish(t.Id, false, context.IdleCheck, context.TransactionBoundary);
+        ConfirmTransaction(t);
+        ValidateBuilding(t);
+        Json.Write(layout.TransactionFile, t with { Phase = "building" }, durable: true);
     }
     bool Prepared(string root, Transaction transaction, SwitchItem item)
     {
@@ -306,7 +305,13 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     throw new IOException("提交前目录身份发生变化，已停止操作。");
             Json.Write(layout.TransactionFile, committed, durable: true);
         }
-        catch { ConfirmTransaction(switching); Recover(); throw; }
+        catch
+        {
+            // Run handles patch rollback once the directory journal is back in building.
+            ConfirmTransaction(switching);
+            RollbackDirectories(switching);
+            throw;
+        }
         context.TransactionBoundary("committed");
         return committed;
     }

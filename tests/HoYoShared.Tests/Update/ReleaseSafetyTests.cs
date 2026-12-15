@@ -1,5 +1,4 @@
 using System.Security.AccessControl;
-using System.Security.Principal;
 using HoYoShared.Core;
 
 internal static class ReleaseSafetyTests
@@ -55,22 +54,15 @@ internal static class ReleaseSafetyTests
         Preflight.Check(settings, default, _ => { });
         tests.Check("Permission probes leave no files in game or management folders", !Directory.EnumerateDirectories(root, ".hoyo-preflight-*", SearchOption.AllDirectories).Any());
         var clientDirectory = new DirectoryInfo(settings.Clients[0].Directory);
-        var originalAcl = clientDirectory.GetAccessControl();
-        var blockedAcl = clientDirectory.GetAccessControl();
-        blockedAcl.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.CreateDirectories | FileSystemRights.CreateFiles, AccessControlType.Deny));
+        var restore = TestDirectory.DenyAccess(clientDirectory.GetAccessControl(), clientDirectory.SetAccessControl,
+            FileSystemRights.CreateDirectories | FileSystemRights.CreateFiles);
         try
         {
-            clientDirectory.SetAccessControl(blockedAcl);
             using var source = new CountingSource(settings.Game);
             using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
             tests.Check("A real directory access denial stops an update before any network request", TestRun.FailsWith<IOException>(() => engine.Update().GetAwaiter().GetResult()) && source.Calls == 0);
         }
-        finally
-        {
-            var restored = clientDirectory.GetAccessControl();
-            restored.SetSecurityDescriptorSddlForm(originalAcl.GetSecurityDescriptorSddlForm(AccessControlSections.Access), AccessControlSections.Access);
-            clientDirectory.SetAccessControl(restored);
-        }
+        finally { restore(); }
 
         string old = Path.Combine(root, "readonly-old"), alias = Path.Combine(root, "readonly-alias"), replacement = Path.Combine(root, "replacement");
         File.WriteAllText(old, "old"); File.WriteAllText(replacement, "new"); Native.Link(old, alias);

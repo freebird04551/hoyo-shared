@@ -1,28 +1,27 @@
 using System.Diagnostics;
 using System.ComponentModel;
 using System.Security.AccessControl;
-using System.Security.Principal;
 using HoYoShared.Core;
 
 internal static class CrashRecoveryTests
 {
+    static Engine AtBoundary(Workspace settings, Action<string> onBoundary, CancellationToken token = default, Official? source = null) =>
+        new(settings, _ => { }, token, source ?? Source(settings))
+        {
+            Context = { IdleCheck = () => { }, TransactionBoundary = onBoundary }
+        };
+
     public static async Task<int> Child(string root, string gameId, string boundary, Official? source = null)
     {
         TestDirectory.RequireTestRoot(root);
         var settings = Workspace.Load(root);
         if (settings.GameId != gameId) throw new IOException("Unexpected crash-test game.");
-        using var engine = new Engine(settings, _ => { }, source: source ?? Source(settings))
+        using var engine = AtBoundary(settings, value =>
         {
-            Context = {
-                IdleCheck = () => { },
-                TransactionBoundary = value =>
-                {
-                    if (value != boundary) return;
-                    Json.Write(Path.Combine(root, "ready.json"), new { boundary }, durable: true);
-                    Thread.Sleep(Timeout.Infinite);
-                }
-            }
-        };
+            if (value != boundary) return;
+            Json.Write(Path.Combine(root, "ready.json"), new { boundary }, durable: true);
+            Thread.Sleep(Timeout.Infinite);
+        }, source: source);
         await engine.Update();
         throw new Exception("The requested transaction boundary was not reached.");
     }
@@ -31,13 +30,10 @@ internal static class CrashRecoveryTests
     {
         var tests = new TestRun();
         var edited = Prepare(Path.Combine(temporaryRoot, "ChangedSettings"), "genshin");
-        using (var engine = new Engine(edited, _ => { }, source: Source(edited))
+        using (var engine = AtBoundary(edited, phase =>
         {
-            Context = { IdleCheck = () => { }, TransactionBoundary = phase =>
-            {
-                if (phase == "prepared") Json.Write(edited.Layout.ConfigFile, edited.Config with { Languages = ["ja-jp"] });
-            } }
-        })
+            if (phase == "prepared") Json.Write(edited.Layout.ConfigFile, edited.Config with { Languages = ["ja-jp"] });
+        }))
             tests.Check("A settings change during preparation stops the switch and preserves the edit",
                 await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
                 && Transaction.Read(edited.Layout)?.Phase == "building" && Workspace.Load(edited.Root).Config.Languages.Single() == "ja-jp"
@@ -61,10 +57,7 @@ internal static class CrashRecoveryTests
         {
             var clients = Prepare(Path.Combine(temporaryRoot, "SwitchCancel", stop), "genshin");
             using var cancel = new CancellationTokenSource();
-            using var update = new Engine(clients, _ => { }, cancel.Token, Source(clients))
-            {
-                Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == stop) cancel.Cancel(); } }
-            };
+            using var update = AtBoundary(clients, phase => { if (phase == stop) cancel.Cancel(); }, cancel.Token);
             tests.Check("Cancellation at " + stop + " restores all original clients before returning",
                 await TestRun.FailsWithAsync(update.Update, e => e is OperationCanceledException)
                 && Transaction.Read(clients.Layout)?.Phase == "building"
@@ -82,29 +75,10 @@ internal static class CrashRecoveryTests
                     ? Paths.Version(x.Directory) == "2.0.0"
                     : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id])
                     && settings.Clients.All(x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Id]));
-                using (var engine = new Engine(settings, _ => { }, source: Source(settings)) { Context = { IdleCheck = () => { } } }) await engine.Update();
-                tests.Check(game.Id + " resumes to a complete shared installation after " + boundary, !File.Exists(settings.Layout.TransactionFile)
-                    && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0" && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data"
-                        && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id == reused[x.Info.Id]
-                        && Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Links == 1)
-                    && Native.Stat(Resource(settings, "cn")).Id == Native.Stat(Resource(settings, "global")).Id);
+                tests.Check(game.Id + " resumes to a complete shared installation after " + boundary,
+                    await Resume(settings) && settings.Clients.All(x =>
+                        Native.Stat(Path.Combine(x.Directory, "unchanged.dll")) is { Links: 1 } file && file.Id == reused[x.Id]));
             }
-        foreach (int code in new[] { 5, 112 })
-        {
-            var settings = Prepare(Path.Combine(temporaryRoot, "InjectedIoFailure", code.ToString()), "genshin");
-            bool failed;
-            using (var engine = new Engine(settings, _ => { }, source: Source(settings))
-            {
-                Context = {
-                    IdleCheck = () => { },
-                    TransactionBoundary = value => { if (value == "prepared") throw new System.ComponentModel.Win32Exception(code); }
-                }
-            })
-                failed = await TestRun.FailsWithAsync(engine.Update, e => e is System.ComponentModel.Win32Exception error && error.NativeErrorCode == code);
-            tests.Check("Injected I/O failure " + code + " leaves all original clients intact", failed && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"));
-            using (var engine = new Engine(settings, _ => { }, source: Source(settings)) { Context = { IdleCheck = () => { } } }) await engine.Update();
-            tests.Check("An update resumes after injected I/O failure " + code, settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "2.0.0") && !File.Exists(settings.Layout.TransactionFile));
-        }
         await CheckRestartIdentity(temporaryRoot, tests);
         await CheckInterruptedRecovery(temporaryRoot, tests);
         await CheckWriteFailures(temporaryRoot, tests);
@@ -145,7 +119,7 @@ internal static class CrashRecoveryTests
                     && Native.Stat(saved).Id == originalId && paths.Select(Native.DirectoryId).SequenceEqual(before));
             Directory.Move(path, path + ".foreign");
             Directory.Move(saved, path);
-            await Resume(settings, tests, $"restoring the original {location} after {phase}", path + ".foreign");
+            tests.Check($"Update completes after restoring the original {location} after {phase}", await Resume(settings, path + ".foreign"));
         }
     }
 
@@ -170,28 +144,25 @@ internal static class CrashRecoveryTests
             Transaction.Read(settings.Layout) is { Phase: "committed" } pending && pending.Id == initial.Id
             && pending.Items.Count(x => Directory.Exists(x.Backup)) == 1
             && pending.Items.All(x => Native.Stat(x.Root).Id == x.StageId));
-        await Resume(settings, tests, "five consecutive terminations");
+        tests.Check("Update completes after five consecutive terminations", await Resume(settings));
     }
 
     static async Task CheckWriteFailures(string root, TestRun tests)
     {
-        foreach (string phase in new[] { "backed-up", "switched", "committed", "backup-removed" })
+        foreach (var (phase, code) in new[] { ("prepared", 5), ("prepared", 112), ("backed-up", 112),
+                     ("switched", 112), ("committed", 112), ("backup-removed", 112) })
         {
-            var settings = Prepare(Path.Combine(root, "DiskFull", phase), "genshin");
-            using var engine = new Engine(settings, _ => { }, source: Source(settings))
-            {
-                Context = { IdleCheck = () => { }, TransactionBoundary = value =>
-                {
-                    if (value == phase) throw new Win32Exception(112);
-                } }
-            };
+            var settings = Prepare(Path.Combine(root, "WriteFailure", phase, code.ToString()), "genshin");
             bool committed = phase is "committed" or "backup-removed";
-            tests.Check("Injected disk full at " + phase + " respects the commit boundary",
-                await TestRun.FailsWithAsync(engine.Update, error => error is Win32Exception { NativeErrorCode: 112 })
-                && Transaction.Read(settings.Layout)?.Phase == (committed ? "committed" : "building")
-                && settings.Clients.All(x => Paths.Version(x.Directory) == (committed ? "2.0.0" : "1.0.0")
-                    && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data"));
-            await Resume(settings, tests, "disk full at " + phase);
+            using (var engine = AtBoundary(settings, value => { if (value == phase) throw new Win32Exception(code); }))
+                tests.Check(phase == "prepared" ? $"Injected I/O failure {code} leaves all original clients intact"
+                        : $"Injected disk full at {phase} respects the commit boundary",
+                    await TestRun.FailsWithAsync(engine.Update, e => e is Win32Exception error && error.NativeErrorCode == code)
+                    && Transaction.Read(settings.Layout)?.Phase == (committed ? "committed" : "building")
+                    && settings.Clients.All(x => Paths.Version(x.Directory) == (committed ? "2.0.0" : "1.0.0")
+                        && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data"));
+            tests.Check(phase == "prepared" ? $"An update resumes after injected I/O failure {code}"
+                : $"Update completes after disk full at {phase}", await Resume(settings));
         }
 
         var blocked = Prepare(Path.Combine(root, "LockedCommit"), "genshin");
@@ -200,14 +171,11 @@ internal static class CrashRecoveryTests
         try
         {
             int switched = 0;
-            using var engine = new Engine(blocked, _ => { }, source: Source(blocked))
+            using var engine = AtBoundary(blocked, phase =>
             {
-                Context = { IdleCheck = () => { }, TransactionBoundary = phase =>
-                {
-                    if (phase == "switched" && ++switched == blocked.Clients.Count)
-                        held = File.Open(blocked.Layout.TransactionFile, FileMode.Open, FileAccess.Read, FileShare.Read);
-                } }
-            };
+                if (phase == "switched" && ++switched == blocked.Clients.Count)
+                    held = File.Open(blocked.Layout.TransactionFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+            });
             tests.Check("A blocked commit and rollback journal replacement restores the clients and retains switching state",
                 await TestRun.FailsWithAsync(engine.Update, e => e is UnauthorizedAccessException
                     or IOException { HResult: unchecked((int)0x80070020) })
@@ -217,7 +185,7 @@ internal static class CrashRecoveryTests
                 && !Directory.EnumerateFiles(blocked.DataDir, "transaction.json.*.tmp").Any());
         }
         finally { held?.Dispose(); }
-        await Resume(blocked, tests, "unlocking the transaction file");
+        tests.Check("Update completes after unlocking the transaction file", await Resume(blocked));
 
         var locked = Prepare(Path.Combine(root, "LockedBackup"), "genshin");
         Interrupt(locked, "committed");
@@ -228,47 +196,36 @@ internal static class CrashRecoveryTests
             tests.Check("A real sharing violation during cleanup preserves the locked file and committed journal",
                 TestRun.FailsWith(engine.Transactions.Recover, e => e is Win32Exception { NativeErrorCode: 32 })
                 && File.ReadAllText(file) == "personal data" && Transaction.Read(locked.Layout)?.Phase == "committed");
-        await Resume(locked, tests, "releasing the backup file lock");
+        tests.Check("Update completes after releasing the backup file lock", await Resume(locked));
 
         var denied = Prepare(Path.Combine(root, "DeniedSwitch"), "genshin");
         var folder = Directory.CreateDirectory(denied.BackupDir);
-        var originalAcl = folder.GetAccessControl();
-        bool changed = false;
+        Action? restore = null;
         try
         {
             using var engine = new Engine(denied, message =>
             {
-                if (changed || !message.StartsWith("切换目录：")) return;
-                var acl = folder.GetAccessControl();
-                using var identity = WindowsIdentity.GetCurrent();
-                acl.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateDirectories, AccessControlType.Deny));
-                folder.SetAccessControl(acl);
-                changed = true;
+                if (restore == null && message.StartsWith("切换目录："))
+                    restore = TestDirectory.DenyAccess(folder.GetAccessControl(), folder.SetAccessControl, FileSystemRights.CreateDirectories);
             }, source: Source(denied)) { Context = { IdleCheck = () => { } } };
             tests.Check("Revoking permission after preflight prevents the backup rename without losing clients",
                 await TestRun.FailsWithAsync(engine.Update, e => e is Win32Exception { NativeErrorCode: 5 } or UnauthorizedAccessException)
-                && changed && !folder.EnumerateFileSystemInfos().Any()
+                && restore != null && !folder.EnumerateFileSystemInfos().Any()
                 && denied.Clients.All(x => Paths.Version(x.Directory) == "1.0.0"));
         }
-        finally
-        {
-            var acl = folder.GetAccessControl();
-            acl.SetSecurityDescriptorSddlForm(originalAcl.GetSecurityDescriptorSddlForm(AccessControlSections.Access), AccessControlSections.Access);
-            folder.SetAccessControl(acl);
-        }
-        await Resume(denied, tests, "restoring directory permissions");
+        finally { restore?.Invoke(); }
+        tests.Check("Update completes after restoring directory permissions", await Resume(denied));
     }
 
-    static async Task Resume(Workspace settings, TestRun tests, string scenario, string? foreign = null)
+    static async Task<bool> Resume(Workspace settings, string? foreign = null)
     {
         using var engine = new Engine(Workspace.Load(settings.Root), _ => { }, source: Source(settings)) { Context = { IdleCheck = () => { } } };
         await engine.Update();
-        tests.Check("Update completes after " + scenario,
-            !File.Exists(settings.Layout.TransactionFile) && Directory.EnumerateFileSystemEntries(settings.BackupDir).All(x => x == foreign)
+        return !File.Exists(settings.Layout.TransactionFile) && Directory.EnumerateFileSystemEntries(settings.BackupDir).All(x => x == foreign)
             && (foreign == null || File.ReadAllText(Path.Combine(foreign, "foreign.txt")) == "keep")
             && settings.Clients.All(x => Paths.Version(x.Directory) == "2.0.0"
                 && File.ReadAllText(Path.Combine(x.Directory, "keep.txt")) == "personal data")
-            && Native.Stat(Resource(settings, "cn")).Id == Native.Stat(Resource(settings, "global")).Id);
+            && Native.Stat(Resource(settings, "cn")).Id == Native.Stat(Resource(settings, "global")).Id;
     }
     internal static void Interrupt(Workspace settings, string boundary) =>
         Interrupt("--crash-child", settings.Root, 20, settings.GameId, boundary);

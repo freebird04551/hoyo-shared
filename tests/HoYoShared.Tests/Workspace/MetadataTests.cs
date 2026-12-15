@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Security.AccessControl;
-using System.Security.Principal;
 using HoYoShared.Core;
 
 internal static class MetadataTests
@@ -44,27 +43,20 @@ internal static class MetadataTests
         tests.Check("Wrong-sized files are rejected before hashing", !hashes.Matches(file, sample with { Size = 4 }));
         tests.Check("Valid hardlinks share cached verification and forced checks still verify bytes",
             hashes.Matches(file, sample) && hashes.Matches(alias, sample) && hashes.Matches(alias, sample, force: true));
-        bool failed = false;
-        try { Native.TryStat(Path.Combine(root, "invalid|name")); }
-        catch (Win32Exception error) { failed = error.NativeErrorCode == 123; }
-        tests.Check("Invalid native paths remain errors rather than missing resources", failed);
+        tests.Check("Invalid native paths remain errors rather than missing resources",
+            TestRun.FailsWith(() => Native.TryStat(Path.Combine(root, "invalid|name")), e => e is Win32Exception { NativeErrorCode: 123 }));
 
         string denied = Path.Combine(root, "denied.bin");
         File.WriteAllBytes(denied, [1, 2, 3]);
         var info = new FileInfo(denied);
-        var originalAcl = info.GetAccessControl();
-        var blockedAcl = info.GetAccessControl();
-        blockedAcl.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ReadData | FileSystemRights.ReadAttributes, AccessControlType.Deny));
-        failed = false;
+        var restore = TestDirectory.DenyAccess(info.GetAccessControl(), info.SetAccessControl,
+            FileSystemRights.ReadData | FileSystemRights.ReadAttributes);
         try
         {
-            info.SetAccessControl(blockedAcl);
-            try { hashes.Matches(denied, sample); }
-            catch (Win32Exception error) when (error.NativeErrorCode == 5) { failed = true; }
-            catch (UnauthorizedAccessException) { failed = true; }
+            tests.Check("Real read permission failures remain explicit errors",
+                TestRun.FailsWith(() => hashes.Matches(denied, sample), e => e is Win32Exception { NativeErrorCode: 5 } or UnauthorizedAccessException));
         }
-        finally { info.SetAccessControl(originalAcl); }
-        tests.Check("Real read permission failures remain explicit errors", failed);
+        finally { restore(); }
         hashes.Keep([file, Path.Combine(root, "absent")]);
         tests.Check("Cache pruning tolerates missing files while preserving live identities", hashes.Matches(alias, sample));
         return tests.Passed;

@@ -61,9 +61,13 @@ public static partial class Native
     }
     internal static void CheckRenameAccess(string path)
     {
-        OperationMetrics.Active.Value?.Opened();
-        using var handle = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
-        if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法切换游戏目录，请检查权限和文件占用：" + path);
+        try
+        {
+            using var handle = Open(path, 0x10000, 0x02200000);
+            DirectoryId(handle, path);
+        }
+        catch (Win32Exception error)
+        { throw new Win32Exception(error.NativeErrorCode, "无法切换游戏目录，请检查权限和文件占用：" + path); }
     }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern uint GetFileAttributesW(string path);

@@ -7,12 +7,7 @@ internal static class Preflight
     internal static (string? Id, bool Empty) ClientIdentity(ClientInstall client)
     {
         string path = client.Directory;
-        if (!Directory.Exists(path))
-        {
-            if (File.Exists(path)) throw new IOException("游戏目录已被文件占用：" + path);
-            return default;
-        }
-        string id = Native.Stat(path).Id;
+        if (Native.DirectoryId(path) is not { } id) return default;
         if (!Directory.EnumerateFileSystemEntries(path).Any()) return (id, true);
         if (!Discovery.IsChannel(path, client.Info, partial: true))
             throw new IOException("现有游戏目录与所选游戏或渠道不匹配，请重新识别：" + path);
@@ -41,12 +36,12 @@ internal static class Preflight
             {
                 if (Path.Exists(probe) || Path.Exists(renamed)) throw new IOException("检测目录已被占用。");
                 Directory.CreateDirectory(probe);
-                owned = Native.CleanupId(probe);
+                owned = Native.DirectoryId(probe) ?? throw new IOException("检测目录已丢失。");
                 string file = Path.Combine(probe, "source");
                 File.WriteAllBytes(file, [1, 2, 3, 4]);
                 Native.Link(file, Path.Combine(probe, "linked"));
-                Directory.Move(probe, renamed);
-                Directory.Move(renamed, probe);
+                Native.MoveDirectory(probe, renamed, owned);
+                Native.MoveDirectory(renamed, probe, owned);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             { throw new IOException("无法准备更新目录，请检查文件夹权限和文件占用：" + parent, error); }
@@ -54,7 +49,7 @@ internal static class Preflight
             {
                 if (owned != null)
                     foreach (var path in new[] { probe, renamed })
-                        if (Directory.Exists(path) && Native.CleanupId(path) == owned) Paths.DeleteTree(path, parent);
+                        if (Native.DirectoryId(path) == owned) Paths.DeleteTree(path, parent, default, null, owned);
             }
         }
         foreach (var client in settings.Clients)
