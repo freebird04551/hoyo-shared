@@ -17,12 +17,6 @@ internal sealed class UpdatePlan(ImmutableArray<PlannedClient> clients)
 {
     public ImmutableArray<PlannedClient> Clients { get; } = clients;
     public long RequiredBytes { get; } = clients.Sum(client => client.RequiredBytes);
-    public UpdatePlan WithVerifiedPatches(IReadOnlySet<(string Client, string Name)> verified)
-        => verified.Count == 0 ? this : new(Clients.Select(client => client with
-        {
-            Files = client.Files.Select(file => file.Preparation == FilePreparation.Patch && verified.Contains((client.Item.Region, file.Entry.Name))
-                ? file with { Preparation = FilePreparation.Reuse } : file).ToImmutableArray()
-        }).ToImmutableArray());
 }
 
 // Consume this separately from the immutable space estimate. Walking backwards
@@ -34,7 +28,8 @@ internal sealed class ChunkDemand
     public IReadOnlySet<(string, int)> Wanted => wanted;
     public Dictionary<(string, int), int> Frequency { get; } = [];
 
-    public ChunkDemand(ImmutableArray<PlannedClient> clients, CancellationToken token)
+    public ChunkDemand(ImmutableArray<PlannedClient> clients,
+        IReadOnlySet<(string Client, string Name)> verifiedPatches, CancellationToken token)
     {
         for (int i = clients.Length - 1; i >= 0; i--)
         {
@@ -45,6 +40,8 @@ internal sealed class ChunkDemand
             {
                 token.ThrowIfCancellationRequested();
                 if (file.Preparation == FilePreparation.Reuse) continue;
+                if (file.Preparation == FilePreparation.Patch && verifiedPatches.Contains((client.Item.Region, file.Entry.Name)))
+                    continue;
                 foreach (var chunk in file.Entry.Chunks)
                 {
                     var key = (chunk.Md5, chunk.Size);

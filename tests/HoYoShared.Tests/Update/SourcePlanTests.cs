@@ -38,7 +38,8 @@ internal static class SourcePlanTests
             && sources.Catalog.Sdk("bili", login.Name) == sdk);
         var plan = clients.CreatePlan(transaction, sources, new HashSet<string>());
         tests.Check("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
-        var demand = new ChunkDemand(plan.Clients, default);
+        var verified = new HashSet<(string Client, string Name)>();
+        var demand = new ChunkDemand(plan.Clients, verified, default);
         demand.Finish("cn");
         tests.Check("A shared block stays wanted until its last planned client", demand.Wanted.Contains((global.Md5, global.Chunks[0].Size)));
         demand.Finish("global");
@@ -65,12 +66,19 @@ internal static class SourcePlanTests
             && fallback.RequiredBytes == cn.Size + login.Size && reused.RequiredBytes == login.Size);
         var pendingPatch = clients.CreatePlan(transaction, sources, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         { national, Paths.Safe(item.Root, global.Name) });
-        var patched = pendingPatch.WithVerifiedPatches(new HashSet<(string, string)> { (item.Region, global.Name) });
+        var key = (global.Md5, global.Chunks[0].Size);
+        var unverified = new ChunkDemand(pendingPatch.Clients, verified, default);
         tests.Check("Unverified patches remain conservative rebuild targets and do not charge reconstruction bytes",
-            pendingPatch.RebuildTargets().SequenceEqual([cn, global]) && pendingPatch.RequiredBytes == login.Size);
-        tests.Check("Verified patch resolution produces a new snapshot and affects only the matching client file",
-            patched.RebuildTargets().SequenceEqual([cn]) && pendingPatch.RebuildTargets().SequenceEqual([cn, global])
-            && patched.RequiredBytes == pendingPatch.RequiredBytes);
+            unverified.Frequency[key] == 2 && pendingPatch.RequiredBytes == login.Size);
+        verified.Add((item.Region, global.Name));
+        var patched = new ChunkDemand(pendingPatch.Clients, verified, default);
+        tests.Check("Verified patches reduce only matching demand without changing the space plan",
+            patched.Frequency[key] == 1 && patched.Wanted.Contains(key)
+            && pendingPatch.RebuildTargets().SequenceEqual([cn, global]) && pendingPatch.RequiredBytes == login.Size);
+        patched.Finish("cn");
+        tests.Check("A verified global patch leaves no demand after the last unpatched client", patched.Wanted.Count == 0);
+        tests.Check("Patch verification never excludes an ordinary rebuild of the same file",
+            new ChunkDemand(fallback.Clients, verified, default).Frequency[key] == 2);
         string own = Paths.Safe(item.Root, global.Name), staged = Paths.Safe(item.Stage, global.Name);
         Write(own, bytes); Write(staged, bytes);
         tests.Check("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));

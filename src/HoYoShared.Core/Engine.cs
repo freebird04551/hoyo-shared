@@ -124,10 +124,9 @@ public sealed class Engine : IDisposable
                     verified.Add((reference.Client, entry.Name));
                 }
             }
-        plan = plan.WithVerifiedPatches(verified);
         OperationMetrics.Active.Value?.Next("sources");
         var index = new Dictionary<(string, int), List<LocalChunk>>();
-        var demand = new ChunkDemand(plan.Clients, ct);
+        var demand = new ChunkDemand(plan.Clients, verified, ct);
         var wanted = demand.Wanted;
         foreach (var client in c.ClientsCnFirst)
         {
