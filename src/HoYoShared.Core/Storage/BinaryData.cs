@@ -2,9 +2,9 @@ namespace HoYoShared.Core;
 
 internal static class BinaryData
 {
-    public static ReadOnlySpan<byte> Blob(ReadOnlySpan<byte> bytes, ref int position, string invalidLength)
+    public static ReadOnlyMemory<byte> Blob(ReadOnlyMemory<byte> bytes, ref int position, string invalidLength)
     {
-        int length = checked((int)Varint(bytes, ref position));
+        int length = checked((int)Varint(bytes.Span, ref position));
         if (length > bytes.Length - position)
             throw new InvalidDataException(invalidLength);
         var value = bytes.Slice(position, length);

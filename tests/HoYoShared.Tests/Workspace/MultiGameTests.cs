@@ -21,8 +21,11 @@ internal static class MultiGameTests
               {"matching_field":"preview","type":"CATEGORY_TYPE_RESOURCE","scenarios":["CATEGORY_SCENARIO_BASE"]}
             ]}
             """);
-        tests.Check("Multi-category selection includes BH3 assets and ZZZ chapter audio", SophonCategories.Select(categories.RootElement, ["zh-cn"], true).SetEquals(["game", "asb", "10100", "zh-cn-10100"]));
-        tests.Check("Games without separate audio select every full resource category", SophonCategories.Select(categories.RootElement, ["zh-cn"], false).SetEquals(["game", "asb", "10100"]));
+        var (selected, fullOnly) = SophonCategories.Select(categories.RootElement, ["zh-cn"], true);
+        tests.Check("Multi-category selection includes BH3 assets and ZZZ chapter audio", selected.SetEquals(["game", "asb", "10100", "zh-cn-10100"]));
+        tests.Check("Base package exclusions also retain unselected audio categories",
+            fullOnly.SequenceEqual(["game", "asb", "10100", "zh-cn-10100", "en-us"]));
+        tests.Check("Games without separate audio select every full resource category", SophonCategories.Select(categories.RootElement, ["zh-cn"], false).Wanted.SetEquals(["game", "asb", "10100"]));
         tests.Check("Missing audio cannot silently produce an incomplete client", Reject(() => SophonCategories.Select(categories.RootElement, ["ko-kr"], true)));
         using var audioOnly = JsonDocument.Parse("""{"categories":[{"matching_field":"zh-cn","type":"CATEGORY_TYPE_AUDIO","scenarios":["CATEGORY_SCENARIO_FULL"]}]}""");
         tests.Check("Audio alone cannot replace the game resource category", Reject(() => SophonCategories.Select(audioOnly.RootElement, ["zh-cn"], true)));
@@ -58,13 +61,14 @@ internal static class MultiGameTests
         tests.Check("Explicit chapter deletions are preserved in the installed manifest", ResourceSelection.Apply(zzz, zzzCn, selectionRoot, selection).ExcludedCategories.SequenceEqual(["10100"]));
         File.WriteAllText(categoryPath, """{"category":"game","is_delete":true}""");
         tests.Check("Deletion records cannot omit the game's executable", Reject(() => ResourceSelection.Apply(zzz, zzzCn, selectionRoot, selection)));
+        var rail = GameCatalog.Get("starrail");
         string railBlacklist = Paths.Safe(selectionRoot, "StarRail_Data/Persistent/DownloadBlacklist.json");
         Directory.CreateDirectory(Path.GetDirectoryName(railBlacklist)!);
         File.WriteAllText(railBlacklist, """{"fileName":"StarRail_Data/StreamingAssets/story.usm"}""");
         var railSelection = new Manifest { Entries = [new() { Name = "StarRail.exe" }, new() { Name = "StarRail_Data/StreamingAssets/story.usm" }] };
-        tests.Check("Star Rail respects deleted story-resource records", ResourceSelection.Apply(GameCatalog.Get("starrail"), GameCatalog.Get("starrail").Client("cn"), selectionRoot, railSelection).Files.Single().Name == "StarRail.exe");
+        tests.Check("Star Rail respects deleted story-resource records", ResourceSelection.Apply(rail, rail.Client("cn"), selectionRoot, railSelection).Files.Single().Name == "StarRail.exe");
         File.WriteAllText(railBlacklist, """{"fileName":"../outside"}""");
-        tests.Check("Local resource records cannot escape the client root", Reject(() => ResourceSelection.Apply(GameCatalog.Get("starrail"), GameCatalog.Get("starrail").Client("cn"), selectionRoot, railSelection)));
+        tests.Check("Local resource records cannot escape the client root", Reject(() => ResourceSelection.Apply(rail, rail.Client("cn"), selectionRoot, railSelection)));
 
         byte[] resource = Encoding.UTF8.GetBytes("identical immutable fixture content across channels and games");
         byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
@@ -83,7 +87,7 @@ internal static class MultiGameTests
             var glManifest = TestFixtures.ClientManifest(global, game.Id is "genshin" or "honkai3" ? "1.0.0" : "2.0.0",
                 bundleName, resource, executable, overseas);
             using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
-            using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
+            using var engine = TestFixtures.CreateIdleEngine(settings, source);
             var result = await engine.Update();
             tests.Check(game.Id + " returns the committed version and sharing statistics",
                 result.Version == (cnManifest.Version == glManifest.Version ? cnManifest.Version : "mixed") &&
@@ -116,14 +120,13 @@ internal static class MultiGameTests
         }
         tests.Check("Identical bytes from different games remain separate objects", resourceIds.Count == GameCatalog.All.Count);
 
-        var rail = GameCatalog.Get("starrail");
         string singleRoot = Path.Combine(temporaryRoot, "SingleClient");
         var single = TestFixtures.Workspace(singleRoot, rail.Id, "global");
         Directory.CreateDirectory(single.Clients[0].Directory);
         var railFile = TestFixtures.FileEntry("StarRail_Data/StreamingAssets/single.unity3d", resource, domestic);
         var singleCn = new Manifest { Version = "2.0.0", Entries = [railFile, TestFixtures.FileEntry("StarRail.exe", executable, domestic)] };
         using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable }))
-        using (var engine = new Engine(single, _ => { }, source: source) { Context = { IdleCheck = () => { } } })
+        using (var engine = TestFixtures.CreateIdleEngine(single, source))
         {
             await engine.Update();
             tests.Check("A single overseas client can use CN downloads without installing CN", single.ClientsInOrder.Count == 1 && !File.Exists(single.Layout.Manifest("cn")) && source.Requests.All(x => x.Contains("mihoyo.com")));

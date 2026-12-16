@@ -112,7 +112,7 @@ internal static class StagingAndPublicationTests
             && File.ReadAllText(Path.Combine(cn, "prefs.txt")) == "latest preferences"
             && !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
 
-        // A manifest-listed config still needs a copy, because WriteConfig changes it.
+        // A packaged config must never replace the launcher's local settings.
         var configSettings = Workspace.Create(Path.Combine(root, "Config"), game.Id, [new("cn", Path.Combine(root, "ConfigClient"))]);
         string configPath = Path.Combine(configSettings.ClientDirectory("cn"), "config.ini");
         byte[] oldConfig = Encoding.UTF8.GetBytes("[General]\ngame_version=1.0.0\nchannel=1\n");
@@ -120,21 +120,41 @@ internal static class StagingAndPublicationTests
         Directory.CreateDirectory(Path.Combine(configSettings.ClientDirectory("cn"), game.Client("cn").DataDirectory));
         var configManifest = new Manifest { Version = "2.0.0", Entries = [data.AddFile("config.ini", oldConfig),
             data.AddFile(game.Client("cn").Executable, program), data.AddFile(game.Client("cn").DataDirectory + "/test.bin", asset)] };
-        using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(configSettings, _ => { }, cancellation.Token, new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
-        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            tests.Check("Rewriting a manifest-listed staged config cannot alter the original configuration", await Rejected(engine.Update)
-                && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
-                && Native.Stat(configPath).Id != Native.Stat(Path.Combine(configSettings.Layout.Stage("cn"), "config.ini")).Id);
         string stagedConfig = Path.Combine(configSettings.Layout.Stage("cn"), "config.ini");
+        Task<bool> CancelConfigUpdate() => TestFixtures.CancelAfterPreparation(configSettings,
+            new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data));
+        tests.Check("Rewriting a manifest-listed staged config cannot alter the original configuration",
+            await CancelConfigUpdate() && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
+            && Native.Stat(configPath).Id != Native.Stat(stagedConfig).Id);
         Native.Link(configPath, stagedConfig);
         configManifest.Entries.RemoveAt(0);
-        using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(configSettings, _ => { }, cancellation.Token, new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
-        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            tests.Check("Resuming replaces a linked staged config without changing the live client",
-                await TestRun.FailsWithAsync(engine.Update, e => e is OperationCanceledException)
-                && File.ReadAllBytes(configPath).SequenceEqual(oldConfig) && Paths.Version(configSettings.Layout.Stage("cn")) == "2.0.0");
+        tests.Check("Resuming replaces a linked staged config without changing the live client",
+            await CancelConfigUpdate() && File.ReadAllBytes(configPath).SequenceEqual(oldConfig)
+            && Paths.Version(configSettings.Layout.Stage("cn")) == "2.0.0");
+        var packaged = data.AddFile("CONFIG.INI", "packaged"u8.ToArray());
+        var nested = data.AddFile(game.Client("cn").DataDirectory + "/config.ini", "resource"u8.ToArray());
+        configManifest.Entries.AddRange([packaged, nested]);
+        var overlay = configManifest with { Sdk = new() { Files = [packaged] } };
+        tests.Check("SDK overlay selection also excludes the root launcher config",
+            !overlay.Files.Contains(packaged) && overlay.Files.Contains(nested));
+        using (var source = new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
+        using (var engine = TestFixtures.CreateIdleEngine(configSettings, source))
+        {
+            await engine.Update();
+            File.AppendAllText(configPath, "user_option=keep\n");
+            tests.Check("Only the root launcher config is excluded from local and full verification",
+                (await engine.CheckAsync()).Clients.Single() is { VerifiedFiles: 3, FailedFiles.Count: 0 }
+                && (await engine.CheckAsync(true)).Clients.Single() is { VerifiedFiles: 3, FailedFiles.Count: 0 });
+            engine.Context.TransactionBoundary = _ => throw new Exception("Unexpected second switch");
+            int requests = source.Requests.Count;
+            await engine.Update();
+            tests.Check("A packaged launcher config causes neither downloads nor a second directory switch",
+                source.Requests.Count == requests && !source.Requests.Any(url => url.EndsWith(packaged.Md5))
+                && Paths.ConfigValue(configSettings.ClientDirectory("cn"), "user_option") == "keep");
+            File.WriteAllText(Paths.Safe(configSettings.ClientDirectory("cn"), nested.Name), "changed");
+            tests.Check("Nested config resources remain protected by full verification",
+                (await engine.CheckAsync(true)).Clients.Single().FailedFiles.SequenceEqual([nested.Name]));
+        }
         string audio = Paths.Safe(cn, game.Client("cn").DataDirectory + "/" + game.AudioScanPath);
         string aliasAudio = Path.Combine(root, "original-audio");
         Native.Link(audio, aliasAudio);

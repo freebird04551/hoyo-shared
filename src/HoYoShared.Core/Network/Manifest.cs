@@ -9,9 +9,11 @@ public sealed record Download
     public string UrlSuffix { get; init; } = "";
     public int Compression { get; init; }
     public int Encryption { get; init; }
+    internal bool Supported => Encryption == 0 && Compression is 0 or 1;
 }
 public sealed record Chunk
 {
+    internal const int MaxSize = 64 * 1024 * 1024, MaxCompressedSize = 80 * 1024 * 1024;
     [JsonPropertyName("1")] public string Id { get; init; } = "";
     [JsonPropertyName("2")] public string Md5 { get; init; } = "";
     [JsonPropertyName("3")]
@@ -48,11 +50,15 @@ public sealed record Manifest
     {
         get
         {
+            // The launcher config is rewritten at commit. Its packaged digest is never a maintenance target.
+            static bool IsConfig(Entry entry) => entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase);
+            if (Sdk == null && ExcludedFiles.Count == 0 && ExcludedCategories.Count == 0)
+                return Entries.Exists(IsConfig) ? Entries.Where(e => !IsConfig(e)) : Entries;
             var excluded = ExcludedFiles.Select(path => path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var categories = ExcludedCategories.ToHashSet(StringComparer.Ordinal);
             if (Sdk != null) excluded.UnionWith(Sdk.Files.Select(e => e.Name));
             var entries = Entries.Where(e => !excluded.Contains(e.Name) && !categories.Contains(e.Category));
-            return Sdk == null ? entries : entries.Concat(Sdk.Files);
+            return (Sdk == null ? entries : entries.Concat(Sdk.Files)).Where(e => !IsConfig(e));
         }
     }
     [JsonIgnore] public IEnumerable<Entry> TrackedFiles => Entries.Concat(Sdk?.Files ?? []);
@@ -60,9 +66,10 @@ public sealed record Manifest
     internal void ValidateClient(ClientInfo client)
     {
         var files = Files;
+        string dataPrefix = client.DataDirectory + "/";
         if (string.IsNullOrWhiteSpace(Version) ||
             !files.Any(e => e.Size > 0 && e.Name.Equals(client.Executable, StringComparison.OrdinalIgnoreCase)) ||
-            !files.Any(e => e.Size > 0 && e.Name.StartsWith(client.DataDirectory + "/", StringComparison.OrdinalIgnoreCase)))
+            !files.Any(e => e.Size > 0 && e.Name.StartsWith(dataPrefix, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException(client.Name + "清单缺少程序或游戏资源，已停止操作。");
     }
 

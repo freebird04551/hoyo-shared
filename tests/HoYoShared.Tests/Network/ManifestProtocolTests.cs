@@ -24,7 +24,11 @@ internal static class ManifestProtocolTests
         byte[] cm = Concat(StringField(1, "chunk-id"), StringField(2, md5), NumberField(4, (ulong)bytes.Length), NumberField(5, (ulong)bytes.Length));
         byte[] em = Concat(StringField(1, entry.Name), BytesField(2, cm), NumberField(4, (ulong)bytes.Length), StringField(5, md5));
         byte[] wire = BytesField(1, em);
-        var parsed = ManifestParser.Parse(wire).Single();
+        var rules = new Download { Compression = 1, UrlSuffix = "?lang=voice" };
+        var parsed = ManifestParser.Parse(wire, "voice", rules, default).Single();
+        tests.Check("Parsed entries keep the selected category and download rules", parsed.Category == "voice" && parsed.Download == rules);
+        tests.Check("Manifest parsing observes cancellation", FailsWith<OperationCanceledException>(() =>
+            ManifestParser.Parse(wire, "game", entry.Download, new CancellationToken(true))));
         tests.Check("Parse real protobuf field layout", parsed.Name == entry.Name && parsed.Chunks[0].Id == "chunk-id"
             && parsed.Chunks[0].Md5 == md5 && parsed.Size == bytes.Length);
         string cache = Path.Combine(root, "ProtocolCache");
@@ -38,21 +42,21 @@ internal static class ManifestProtocolTests
             Json.Write(path, new byte[wire.Length]);
             tests.Check("A same-length invalid cached category is redownloaded", (await Read()).Entries.Count == 1 && source.Downloads == 3);
         }
-        tests.Check("Reject incomplete protobuf", FailsWith(() => ManifestParser.Fields([10, 255])));
+        tests.Check("Reject incomplete protobuf", FailsWith(() => ManifestParser.Parse([10, 255], "game", entry.Download, default)));
         tests.Check("Reject uncovered file", FailsWith(() => ManifestParser.Validate(entry with { Size = bytes.Length + 1 })));
         tests.Check("Reject overlapping chunks", FailsWith(() => ManifestParser.Validate(entry with { Chunks = [chunk, chunk] })));
         tests.Check("Reject oversized chunks", FailsWith(() => ManifestParser.Validate(entry with { Chunks = [chunk with { Size = 70 * 1024 * 1024 }] })));
         tests.Check("Static assets only", genshin.CanShare(entry) && !genshin.CanShare(entry with { Name = "GenshinImpact.exe" }) && !genshin.CanShare(entry with { Name = "GenshinImpact_Data/Persistent/a.blk" }));
-        var national = entry with
-        {
-            Name = entry.Name.Replace("GenshinImpact_Data", "YuanShen_Data"),
-            Chunks = [chunk with { Id = "cn-id" }]
-        };
+        var national = TestFixtures.FileEntry(entry.Name.Replace("GenshinImpact_Data", "YuanShen_Data"), bytes, "", "cn-id");
+        var other = TestFixtures.FileEntry("other.bin", [9, 8, 7]);
+        var manifest = new Manifest { Entries = [national, entry, other] };
         var wanted = new HashSet<(string, int)> { (md5, bytes.Length) };
-        var unrelated = TestFixtures.FileEntry("other.bin", [9, 8, 7], "https://fixture.mihoyo.com");
-        var providers = ResourcePreparation.Providers(new() { Entries = [national, entry, unrelated] }, wanted);
+        var providers = ResourcePreparation.Providers(manifest, wanted);
         tests.Check("CN chunk provider identity", providers[(md5, bytes.Length)].Item2.Id == "cn-id");
         tests.Check("Chunk providers exclude unrequested blocks", wanted.SetEquals(providers.Keys));
+        wanted.UnionWith([(md5, bytes.Length + 1), (other.Md5, (int)other.Size)]);
+        providers = ResourcePreparation.Providers(manifest, wanted);
+        tests.Check("Partial matches keep the first source and find later blocks", providers.Count == 2 && providers[(md5, bytes.Length)].Item2.Id == "cn-id");
         using (var compressor = new Compressor())
         {
             byte[] compressed = compressor.Wrap(bytes).ToArray();

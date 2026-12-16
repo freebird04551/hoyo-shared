@@ -7,6 +7,8 @@ public sealed record TransferProgress(long Bytes, long? Total, int Attempt, bool
 
 public class Official : IDisposable
 {
+    const int MaxApiBytes = 8 * 1024 * 1024;
+    const int MaxManifestBytes = 128 * 1024 * 1024;
     static readonly string[] DownloadDomains = ["mihoyo.com", "hoyoverse.com", "yuanshen.com", "bhsr.com", "starrails.com", "juequling.com", "zenlesszonezero.com", "bh3.com", "honkaiimpact3.com", "hygxbgd.com"];
     readonly HttpClient http;
     readonly GameDefinition game;
@@ -99,19 +101,16 @@ public class Official : IDisposable
             }
         }
     }
-    async Task<JsonDocument> Api(string url, CancellationToken ct)
+    static JsonElement ApiData(JsonDocument response)
     {
-        var d = JsonDocument.Parse(await Get(url, 8 * 1024 * 1024, ct));
-        if (d.RootElement.GetProperty("retcode").GetInt32() != 0)
-        {
-            d.Dispose();
+        var root = response.RootElement;
+        if (root.GetProperty("retcode").GetInt32() != 0)
             throw new IOException("官方接口返回错误。");
-        }
-        return d;
+        return root.GetProperty("data");
     }
     public static byte[] Decode(byte[] compressed, Download d, int expected)
     {
-        if (d.Encryption != 0 || d.Compression is not 0 and not 1 || expected < 0 || expected > 128 * 1024 * 1024)
+        if (!d.Supported || expected is < 0 or > MaxManifestBytes)
             throw new InvalidDataException("官方资源格式变化，已停止。");
         if (d.Compression == 1)
             return DecodeCompressed(compressed, expected);
@@ -121,7 +120,7 @@ public class Official : IDisposable
     }
     internal static byte[] DecodeCompressed(ReadOnlySpan<byte> compressed, int expected)
     {
-        if (expected < 0 || expected > 128 * 1024 * 1024)
+        if (expected is < 0 or > MaxManifestBytes)
             throw new InvalidDataException("官方资源格式变化，已停止。");
         using var z = new Decompressor();
         byte[] data = new byte[expected];
@@ -137,32 +136,36 @@ public class Official : IDisposable
     {
         var client = game.Client(region);
         string host = client.ApiHost, launcher = client.LauncherId, dl = client.DownloaderHost;
-        using var branches = await Api($"https://{host}/hyp/hyp-connect/api/getGameBranches?launcher_id={launcher}", ct);
-        var branch = branches.RootElement.GetProperty("data").GetProperty("game_branches").EnumerateArray().Single(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).GetProperty("main");
+        using var branches = JsonDocument.Parse(await Get($"https://{host}/hyp/hyp-connect/api/getGameBranches?launcher_id={launcher}", MaxApiBytes, ct));
+        var branch = ApiData(branches).GetProperty("game_branches").EnumerateArray().Single(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).GetProperty("main");
         string query = string.Join("&", new[] { "branch", "package_id", "password" }.Select(k => k + "=" + Uri.EscapeDataString(branch.GetProperty(k).GetString()!)));
-        using var buildDoc = await Api($"https://{dl}/downloader/sophon_chunk/api/getBuild?{query}", ct);
-        var build = buildDoc.RootElement.GetProperty("data");
+        using var buildDoc = JsonDocument.Parse(await Get($"https://{dl}/downloader/sophon_chunk/api/getBuild?{query}", MaxApiBytes, ct));
+        var build = ApiData(buildDoc);
         string version = build.GetProperty("tag").GetString()!;
         if (string.IsNullOrWhiteSpace(version) || version != branch.GetProperty("tag").GetString())
             throw new IOException("官方版本正在切换，请稍后重试。");
         List<Entry> entries = [];
-        var wanted = SophonCategories.Select(branch, languages, game.HasAudioPackages);
-        var manifests = build.GetProperty("manifests").EnumerateArray().Where(item => wanted.Contains(item.GetProperty("matching_field").GetString()!)).ToArray();
-        if (manifests.Select(x => x.GetProperty("matching_field").GetString()).Distinct().Count() != manifests.Length)
-            throw new InvalidDataException("官方资源分类重复。");
-        if (manifests.Length != wanted.Count)
-            throw new InvalidDataException("官方清单分类缺失或路径重复。");
-        var cachedManifests = new List<string>(manifests.Length);
-        async Task<(string CacheName, List<Entry> Entries)> ReadCategory(JsonElement item)
+        var (wanted, fullOnly) = SophonCategories.Select(branch, languages, game.HasAudioPackages);
+        var manifests = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var item in build.GetProperty("manifests").EnumerateArray())
         {
-            string category = item.GetProperty("matching_field").GetString()!;
+            string? field = item.GetProperty("matching_field").GetString();
+            if (field != null && wanted.Contains(field) && !manifests.TryAdd(field, item))
+                throw new InvalidDataException("官方资源分类重复。");
+        }
+        if (manifests.Count != wanted.Count)
+            throw new InvalidDataException("官方清单分类缺失或路径重复。");
+        var cachedManifests = new List<string>(manifests.Count);
+        async Task<(string CacheName, List<Entry> Entries)> ReadCategory(KeyValuePair<string, JsonElement> manifest)
+        {
+            var (category, item) = manifest;
             var m = item.GetProperty("manifest");
             string checksum = m.GetProperty("checksum").GetString()!.ToLowerInvariant();
             if (!Hashes.IsDigest(checksum))
                 throw new InvalidDataException("清单校验字段无效。");
             string file = Paths.Safe(cache, $"manifest-{region}-{category}-{checksum}.json");
             int size = int.Parse(m.GetProperty("uncompressed_size").ToString());
-            if (size <= 0 || size > 128 * 1024 * 1024)
+            if (size is <= 0 or > MaxManifestBytes)
                 throw new InvalidDataException("官方清单大小无效。");
             // Keep the original protobuf bytes so a cache hit can prove the official checksum.
             long encodedSize = 2L + (size + 2L) / 3 * 4; // Quoted Base64
@@ -174,21 +177,17 @@ public class Official : IDisposable
                 string id = m.GetProperty("id").GetString()!;
                 if (id.Contains('/') || id.Contains('\\'))
                     throw new InvalidDataException();
-                byte[] compressed = await Get(down.UrlPrefix.TrimEnd('/') + "/" + id + down.UrlSuffix, 128 * 1024 * 1024, ct);
+                byte[] compressed = await Get(down.UrlPrefix.TrimEnd('/') + "/" + id + down.UrlSuffix, MaxManifestBytes, ct);
                 raw = Decode(compressed, down, size);
                 if (Hashes.Digest(raw) != checksum)
                     throw new InvalidDataException("官方清单校验失败。");
             }
-            var parsed = ManifestParser.Parse(raw!);
-            if (refresh) Json.Write(file, raw);
-            var chunkDownload = item.GetProperty("chunk_download").Deserialize<Download>(Json.Options)!;
-            if (chunkDownload.Encryption != 0 || chunkDownload.Compression is not 0 and not 1)
+            var download = item.GetProperty("chunk_download").Deserialize<Download>(Json.Options);
+            if (download?.Supported != true)
                 throw new InvalidDataException("官方资源格式变化。");
-            return (Path.GetFileName(file), parsed.ConvertAll(entry =>
-            {
-                ct.ThrowIfCancellationRequested();
-                return entry with { Category = category, Download = chunkDownload };
-            }));
+            var parsed = ManifestParser.Parse(raw!, category, download, ct);
+            if (refresh) Json.Write(file, raw);
+            return (Path.GetFileName(file), parsed);
         }
         foreach (var batch in manifests.Chunk(6))
             foreach (var (cacheName, files) in await Task.WhenAll(batch.Select(ReadCategory)))
@@ -201,11 +200,10 @@ public class Official : IDisposable
         ChannelSdk? sdk = null;
         if (client.NeedsChannelSdk)
         {
-            using var sdkDoc = await Api($"https://{host}/hyp/hyp-connect/api/getGameChannelSDKs?launcher_id={launcher}&game_ids%5B%5D={client.GameId}&channel=14&sub_channel=0", ct);
-            var candidates = sdkDoc.RootElement.GetProperty("data").GetProperty("game_channel_sdks").EnumerateArray().Where(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).ToList();
-            if (candidates.Count != 1)
+            using var sdkDoc = JsonDocument.Parse(await Get($"https://{host}/hyp/hyp-connect/api/getGameChannelSDKs?launcher_id={launcher}&game_ids%5B%5D={client.GameId}&channel=14&sub_channel=0", MaxApiBytes, ct));
+            var candidates = ApiData(sdkDoc).GetProperty("game_channel_sdks").EnumerateArray().Where(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).ToList();
+            if (candidates is not [var info])
                 throw new IOException("B服官方渠道 SDK 信息缺失，已停止更新。");
-            var info = candidates[0];
             var pkg = info.GetProperty("channel_sdk_pkg");
             sdk = new() { Version = info.GetProperty("version").GetString()!, Url = pkg.GetProperty("url").GetString()!, Md5 = pkg.GetProperty("md5").GetString()!.ToLowerInvariant(), Size = long.Parse(pkg.GetProperty("size").ToString()), PkgVersionFileName = info.GetProperty("pkg_version_file_name").GetString()! };
             ValidateUrl(new Uri(sdk.Url));
@@ -217,7 +215,7 @@ public class Official : IDisposable
             Version = version,
             Entries = entries,
             CachedManifests = cachedManifests,
-            FullOnlyCategories = branch.GetProperty("categories").EnumerateArray().Where(x => !x.GetProperty("scenarios").EnumerateArray().Any(s => s.GetString() == "CATEGORY_SCENARIO_BASE")).Select(x => x.GetProperty("matching_field").GetString()!).ToList(),
+            FullOnlyCategories = fullOnly,
             Sdk = sdk
         };
     }

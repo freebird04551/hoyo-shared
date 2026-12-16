@@ -4,64 +4,66 @@ namespace HoYoShared.Core;
 
 internal static class ManifestParser
 {
-    public sealed record Field(int Number, ulong Integer, byte[]? Bytes);
-    public static List<Field> Fields(byte[] data)
+    readonly record struct Field(int Number, ulong Integer, ReadOnlyMemory<byte>? Bytes);
+    static IEnumerable<Field> Fields(ReadOnlyMemory<byte> data)
     {
-        List<Field> fields = [];
         int pos = 0;
         while (pos < data.Length)
         {
-            ulong tag = BinaryData.Varint(data, ref pos);
+            ulong tag = BinaryData.Varint(data.Span, ref pos);
             int n = checked((int)(tag >> 3));
             if (n == 0)
                 throw new InvalidDataException("无效 protobuf 字段。");
-            switch (tag & 7)
+            int wire = (int)(tag & 7);
+            if (wire == 0)
+                yield return new(n, BinaryData.Varint(data.Span, ref pos), null);
+            else if (wire == 2)
+                yield return new(n, 0, BinaryData.Blob(data, ref pos, "清单字段截断。"));
+            else if (wire is 1 or 5)
             {
-                case 0:
-                    fields.Add(new(n, BinaryData.Varint(data, ref pos), null));
-                    break;
-                case 2:
-                    fields.Add(new(n, 0, BinaryData.Blob(data, ref pos, "清单字段截断。").ToArray()));
-                    break;
-                case 1:
-                case 5:
-                    int size = (tag & 7) == 1 ? 8 : 4;
-                    if (size > data.Length - pos)
-                        throw new InvalidDataException("清单字段截断。");
-                    pos += size;
-                    break;
-                default:
-                    throw new InvalidDataException("不支持的清单格式。");
+                int size = wire == 1 ? 8 : 4;
+                if (size > data.Length - pos)
+                    throw new InvalidDataException("清单字段截断。");
+                pos += size;
             }
+            else
+                throw new InvalidDataException("不支持的清单格式。");
         }
-        return fields;
     }
-    public static List<Entry> Parse(byte[] bytes)
+    static Field Find(List<Field> fields, int n)
+    {
+        foreach (var field in fields)
+            if (field.Number == n) return field;
+        return default;
+    }
+    static string Text(List<Field> fields, int n) => Encoding.UTF8.GetString(Find(fields, n).Bytes.GetValueOrDefault().Span);
+    static long Number(List<Field> fields, int n) => checked((long)Find(fields, n).Integer);
+
+    public static List<Entry> Parse(byte[] bytes, string category, Download download, CancellationToken token)
     {
         List<Entry> entries = [];
-        foreach (var item in Fields(bytes).Where(x => x.Number == 1))
+        foreach (var item in Fields(bytes))
         {
-            var fs = Fields(item.Bytes ?? throw new InvalidDataException());
-            if (fs.Any(x => x.Number == 3 && x.Integer != 0))
-                continue;
-            string Text(int n) => Encoding.UTF8.GetString(fs.FirstOrDefault(x => x.Number == n)?.Bytes ?? []);
-            var chunks = new List<Chunk>();
-            foreach (var cf in fs.Where(x => x.Number == 2))
+            token.ThrowIfCancellationRequested();
+            if (item.Number != 1) continue;
+            var file = Fields(item.Bytes ?? throw new InvalidDataException()).ToList();
+            if (file.Any(x => x.Number == 3 && x.Integer != 0)) continue;
+            var e = new Entry
             {
-                var cs = Fields(cf.Bytes ?? throw new InvalidDataException());
-                string S(int n) => Encoding.UTF8.GetString(cs.FirstOrDefault(x => x.Number == n)?.Bytes ?? []);
-                long N(int n) => checked((long)(cs.FirstOrDefault(x => x.Number == n)?.Integer ?? 0));
-                chunks.Add(new()
+                Name = Text(file, 1), Size = Number(file, 4), Md5 = Text(file, 5).ToLowerInvariant(),
+                Category = category, Download = download
+            };
+            foreach (var field in file)
+            {
+                if (field.Number != 2) continue;
+                var chunk = Fields(field.Bytes ?? throw new InvalidDataException()).ToList();
+                e.Chunks.Add(new()
                 {
-                    Id = S(1),
-                    Md5 = S(2).ToLowerInvariant(),
-                    Offset = N(3),
-                    CompressedSize = N(4),
-                    Size = checked((int)N(5)),
-                    CompressedMd5 = S(7).ToLowerInvariant()
+                    Id = Text(chunk, 1), Md5 = Text(chunk, 2).ToLowerInvariant(),
+                    Offset = Number(chunk, 3), CompressedSize = Number(chunk, 4),
+                    Size = checked((int)Number(chunk, 5)), CompressedMd5 = Text(chunk, 7).ToLowerInvariant()
                 });
             }
-            var e = new Entry { Name = Text(1), Md5 = Text(5).ToLowerInvariant(), Size = checked((long)(fs.FirstOrDefault(x => x.Number == 4)?.Integer ?? 0)), Chunks = chunks };
             Validate(e);
             entries.Add(e);
         }
@@ -77,7 +79,9 @@ internal static class ManifestParser
         long next = 0;
         foreach (var c in e.Chunks.OrderBy(x => x.Offset))
         {
-            if (c.Offset != next || c.Size < 0 || c.Size > 64 * 1024 * 1024 || c.CompressedSize < 0 || c.CompressedSize > 80 * 1024 * 1024 || !Hashes.IsDigest(c.Md5) || (c.CompressedMd5.Length > 0 && !Hashes.IsDigest(c.CompressedMd5)) || c.Id.Length == 0 || c.Id.Any(x => !char.IsAsciiLetterOrDigit(x) && x is not '-' and not '_' and not '.'))
+            if (c.Offset != next || c.Size is < 0 or > Chunk.MaxSize || c.CompressedSize is < 0 or > Chunk.MaxCompressedSize
+                || !Hashes.IsDigest(c.Md5) || c.CompressedMd5.Length > 0 && !Hashes.IsDigest(c.CompressedMd5)
+                || c.Id.Length == 0 || c.Id.Any(x => !char.IsAsciiLetterOrDigit(x) && x is not '-' and not '_' and not '.'))
                 throw new InvalidDataException("无效资源块范围或校验字段。");
             next = checked(next + c.Size);
         }

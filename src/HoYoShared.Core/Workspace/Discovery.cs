@@ -11,14 +11,14 @@ public sealed record DiscoveryResult(string GameId, string WorkRoot, [property: 
 
 public static class Discovery
 {
-    public static bool IsChannel(string path, ClientInfo client, bool partial = false)
+    public static bool IsChannel(string path, ClientInfo client, bool partial = false) =>
+        Directory.Exists(path) && HasClientFiles(path, client, partial) && MatchesChannel(Paths.ReadConfig(path), client, partial);
+
+    static bool HasClientFiles(string path, ClientInfo client, bool partial)
     {
-        if (!Directory.Exists(path)) return false;
         bool executable = File.Exists(Path.Combine(path, client.Executable));
         bool data = Directory.Exists(Path.Combine(path, client.DataDirectory));
-        if (partial ? !executable && !data : !executable || !data) return false;
-
-        return MatchesChannel(Paths.ReadConfig(path), client, partial);
+        return partial ? executable || data : executable && data;
     }
     internal static bool MatchesChannel(Dictionary<string, string> config, ClientInfo client, bool partial = false)
     {
@@ -32,11 +32,8 @@ public static class Discovery
             return channel == "14";
         if (cps.Equals("bilibili", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (client.Overseas && cps.Length > 0 && !cps.Equals("hoyoverse", StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (!client.Overseas && cps.Equals("hoyoverse", StringComparison.OrdinalIgnoreCase))
-            return false;
-        return true;
+        bool hoyoverse = cps.Equals("hoyoverse", StringComparison.OrdinalIgnoreCase);
+        return cps.Length == 0 || client.Overseas == hoyoverse;
     }
 
     public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default)
@@ -54,7 +51,6 @@ public static class Discovery
         var game = GameCatalog.Get(gameId ?? specified?.GameId ?? library.SelectedGame);
         if (specified?.GameId == game.Id) profiles.Add(specified);
         var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        bool regional = game.Clients.Any(x => x.LocalBiz != null);
         void Root(string? path)
         {
             token.ThrowIfCancellationRequested();
@@ -70,63 +66,53 @@ public static class Discovery
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or System.ComponentModel.Win32Exception)
             { notes.Add("资源目录不可用：" + e.Message); }
         }
-        void Add(ClientInfo client, string? path, string source)
+        void Add(string? path, string source, ClientInfo? hint = null, bool launcher = false)
         {
             token.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(path))
-                return;
+            if (!Directory.Exists(path)) return;
             try
             {
-                path = Paths.Canonical(path);
-                if (!candidates.Any(x => x.Id == client.Id && Paths.Equal(x.Directory, path)) && IsChannel(path, client, true))
-                    candidates.Add(new(client.Id, path));
+                string directory = Paths.Canonical(path);
+                bool requireBiz = hint == null || launcher && !hint.InstallationDirectory.Equals(
+                    Path.GetFileName(path.TrimEnd('\\', '/')), StringComparison.OrdinalIgnoreCase);
+                Dictionary<string, string>? config = null;
+                foreach (var client in game.Clients)
+                {
+                    if (hint != null && client.Id != hint.Id) continue;
+                    if (candidates.Any(x => x.Id == client.Id && Paths.Equal(x.Directory, directory))) continue;
+                    if (!HasClientFiles(directory, client, true)) continue;
+                    config ??= Paths.ReadConfig(directory);
+                    // Regional BH3 clients need a local biz unless the channel or launcher folder identifies them.
+                    if (requireBiz && client.LocalBiz is { } biz && config.GetValueOrDefault("game_biz") != biz) continue;
+                    if (MatchesChannel(config, client, true)) candidates.Add(new(client.Id, directory));
+                }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
             { notes.Add(source + "：无法检查目录。"); }
-        }
-        void AddAll(string path, string source)
-        {
-            string localBiz = regional ? Paths.ConfigValue(path, "game_biz") : "";
-            foreach (var client in game.Clients)
-            {
-                // Regional BH3 editions share executable names. A directory hint
-                // cannot identify them without the corresponding local biz.
-                if (client.LocalBiz != null && localBiz != client.RecordBiz)
-                    continue;
-                if (game.Id == "honkai3" && client.Id == "global" && localBiz.Length > 0 && localBiz != client.RecordBiz)
-                    continue;
-                Add(client, path, source);
-            }
         }
         foreach (var entry in library.Workspaces.Where(x => x.GameId == game.Id))
             Root(entry.Root);
         string executableDirectory = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory)!;
         Root(executableDirectory);
         Root(Path.GetDirectoryName(executableDirectory));
-        foreach (var client in game.Clients)
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        foreach (var group in game.Clients.GroupBy(client => client.LauncherRecord))
         {
-            string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), client.LauncherRecord);
-            if (!File.Exists(file))
-                continue;
-            try
+            string file = Path.Combine(appData, group.Key);
+            if (!File.Exists(file)) continue;
+            var records = new LauncherRecords(file);
+            foreach (var client in group)
             {
-                using var record = LauncherRecords.ReadFile(file, client.RecordBiz, token);
-                if (record is null)
-                    continue;
-                foreach (string key in new[] { "installPath", "persistentInstallPath" })
-                    if (record.RootElement.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
-                    {
-                        string? path = value.GetString();
-                        // The global launcher stores several BH3 editions under
-                        // one API biz; do not classify a different edition by path alone.
-                        if (client.LocalBiz != null && path != null && Paths.ConfigValue(path, "game_biz") != client.RecordBiz
-                            && !Path.GetFileName(path.TrimEnd('\\', '/')).Equals(client.InstallationDirectory, StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        Add(client, path, "官方启动器安装记录");
-                    }
+                try
+                {
+                    if (records.Read(client.RecordBiz, token) is not { } record) continue;
+                    foreach (string key in new[] { "installPath", "persistentInstallPath" })
+                        if (record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
+                            Add(value.GetString(), "官方启动器安装记录", client, launcher: true);
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OverflowException or UnauthorizedAccessException)
+                { notes.Add(client.Name + "的安装记录无法读取，请手动选择游戏目录。"); }
             }
-            catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OverflowException or UnauthorizedAccessException)
-            { notes.Add(client.Name + "的安装记录无法读取，请手动选择游戏目录。"); }
         }
         string[] registryNames = ["HoYoPlay", "米哈游", "bilibili", game.Name, game.DirectoryName];
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
@@ -147,9 +133,9 @@ public static class Discovery
                             continue;
                         if (item?.GetValue("InstallLocation") is not string location || !Directory.Exists(location))
                             continue;
-                        AddAll(location, "启动器注册表");
+                        Add(location, "启动器注册表");
                         foreach (string folder in installationFolders)
-                            AddAll(Path.Combine(location, "games", folder), "启动器注册表");
+                            Add(Path.Combine(location, "games", folder), "启动器注册表");
                     }
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException)
@@ -169,13 +155,13 @@ public static class Discovery
             foreach (string location in locations)
             {
                 Root(location);
-                AddAll(location, "常用安装目录");
+                Add(location, "常用安装目录");
                 var scannedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var client in game.Clients)
                 {
-                    Add(client, Path.Combine(location, client.Id switch { "cn" => "CN", "global" => "Global", "bili" => "Bili", _ => client.Id }), "常用安装目录");
+                    Add(Path.Combine(location, client.Id switch { "cn" => "CN", "global" => "Global", "bili" => "Bili", _ => client.Id }), "常用安装目录", client);
                     if (scannedFolders.Add(client.InstallationDirectory))
-                        AddAll(Path.Combine(location, "games", client.InstallationDirectory), "常用安装目录");
+                        Add(Path.Combine(location, "games", client.InstallationDirectory), "常用安装目录");
                 }
             }
         }
@@ -183,7 +169,7 @@ public static class Discovery
             Root(Path.GetDirectoryName(candidate.Directory));
         foreach (var profile in profiles)
             foreach (var client in profile.ClientsInOrder)
-                Add(client.Info, client.Directory, "现有资源目录");
+                Add(client.Directory, "现有资源目录", client.Info);
         var config = profiles.FirstOrDefault();
         string work = config?.Root ?? (candidates.Count == 0 ? "" : WorkspaceLayout.SuggestRoot(game.Id, candidates[0].Directory, token));
         var paths = game.Clients.ToDictionary(x => x.Id, x => config?.Clients.FirstOrDefault(c => c.Id == x.Id)?.Directory
