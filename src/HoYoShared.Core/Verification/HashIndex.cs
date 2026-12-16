@@ -53,8 +53,7 @@ internal sealed class HashIndex(string directory) : IDisposable
             foreach (var batch in wanted.Chunk(128))
             {
                 using var command = database.CreateCommand();
-                var parameters = batch.Select((key, i) => { string name = "$k" + i; command.Parameters.AddWithValue(name, key); return name; }).ToArray();
-                command.CommandText = "SELECT digest,size,key FROM hashes WHERE key IN (" + string.Join(',', parameters) + ")";
+                command.CommandText = "SELECT digest,size,key FROM hashes WHERE key IN " + SqliteIndex.BindKeys(command, "$k", batch);
                 OperationMetrics.Active.Value?.Query();
                 using var rows = command.ExecuteReader();
                 foreach (string key in batch) CacheLookup(key, null);

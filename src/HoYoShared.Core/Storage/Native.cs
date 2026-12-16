@@ -11,6 +11,8 @@ public static partial class Native
     struct Info
     {
         public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        public readonly long Length => ((long)SizeHigh << 32) | SizeLow;
+        public readonly long LastWrite => ((long)(uint)Write.dwHighDateTime << 32) | (uint)Write.dwLowDateTime;
     }
     [StructLayout(LayoutKind.Sequential)]
     struct Standard
@@ -39,7 +41,7 @@ public static partial class Native
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int type, out Compression info, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, ref uint info, uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, IntPtr info, uint size);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, System.Text.StringBuilder s, uint count, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, [Out] char[] s, uint count, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateHardLinkW(string target, string source, IntPtr security);
     delegate uint CopyProgress(long size, long transferred, long streamSize, long streamTransferred, uint stream, uint reason, IntPtr source, IntPtr target, IntPtr data);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CopyFileExW(string source, string target, CopyProgress progress, IntPtr data, ref int cancel, uint flags);
@@ -78,38 +80,44 @@ public static partial class Native
     }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern uint GetFileAttributesW(string path);
-    internal static bool IsReparsePoint(string path)
+    internal static bool IsReparsePoint(string path) => IsReparsePoint(path, out _);
+    internal static bool IsReparsePoint(string path, out bool exists)
     {
+        exists = true;
         OperationMetrics.Active.Value?.Metadata();
         uint attributes = GetFileAttributesW(path);
         if (attributes != uint.MaxValue) return (attributes & (uint)FileAttributes.ReparsePoint) != 0;
-        if (Marshal.GetLastWin32Error() is 2 or 3) return false;
+        if (Marshal.GetLastWin32Error() is 2 or 3) { exists = false; return false; }
         // Let the runtime handle extended paths or surface an access error.
         return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
     }
     public static string FinalPath(string p)
     {
         using var h = Open(p);
-        return FinalPath(h);
+        return FinalPath(h).ToString();
     }
     internal static void ConfirmPath(SafeFileHandle handle, string expected)
     {
-        if (!Paths.Equal(FinalPath(handle), expected))
+        var actual = FinalPath(handle);
+        if (!actual.SequenceEqual(expected) && !Paths.Equal(actual.ToString(), expected))
             throw new IOException("文件实际路径发生变化：" + expected);
     }
-    static string FinalPath(SafeFileHandle h)
+    [ThreadStatic] static char[]? pathBuffer;
+    // Consume the span before the next path lookup on this thread.
+    static ReadOnlySpan<char> FinalPath(SafeFileHandle h)
     {
-        var b = new System.Text.StringBuilder(256);
+        var buffer = pathBuffer ??= new char[512];
         while (true)
         {
             OperationMetrics.Active.Value?.Metadata();
-            uint length = GetFinalPathNameByHandleW(h, b, (uint)b.Capacity, 0);
+            uint length = GetFinalPathNameByHandleW(h, buffer, (uint)buffer.Length, 0);
             if (length == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-            if (length < b.Capacity) break;
-            b.EnsureCapacity(checked((int)length + 1));
+            if (length >= buffer.Length) { buffer = new char[checked((int)length + 1)]; continue; }
+            ReadOnlySpan<char> path = buffer.AsSpan(0, (int)length);
+            if (path.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return string.Concat(@"\\", path[8..]);
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path[4..];
+            return path;
         }
-        string s = b.ToString();
-        return s.StartsWith("\\\\?\\UNC\\") ? "\\\\" + s[8..] : s.StartsWith("\\\\?\\") ? s[4..] : s;
     }
     public static string VolumeRoot(string p)
     {
@@ -128,7 +136,12 @@ public static partial class Native
         return (serial, f.ToString());
     }
     public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
-    internal static SafeFileHandle? TryOpenReadFile(string path) => TryOpen(path, out _, 0x80000000, 0x08200000, share: 5);
+    internal static SafeFileHandle? TryOpenReadFile(string path, bool optional = false)
+    {
+        try { return TryOpen(path, out _, 0x80000000, 0x08200000, share: 5); }
+        // A backup's old relative path may now be a directory or an active runtime file.
+        catch (Win32Exception e) when (optional && e.NativeErrorCode is 5 or 32 or 267) { return null; }
+    }
     [StructLayout(LayoutKind.Sequential)]
     struct BasicInfo { public long Creation, Access, Write, Change; public uint Attributes; }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, uint size);
@@ -138,10 +151,18 @@ public static partial class Native
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return info.Change;
     }
-    internal sealed record FileStamp(string Id, string ContentStamp, long Length, long Change)
+    internal sealed record FileStamp(string Id, long Length, long LastWrite, long Change)
     {
-        // The persistent cache must also notice writes that restored LastWriteTime.
-        public string Fingerprint => $"{ContentStamp}:{Change}";
+        public (string, long, long) ContentStamp => (Id, Length, LastWrite);
+        public string Fingerprint => Key(Change);
+        string Key(long change) => $"{Id}:{Length}:{LastWrite}:{change}";
+
+        // Only for the same continuously held, writer-excluding handle that supplied this stamp.
+        internal string? FingerprintAfterUnlink(SafeFileHandle held)
+        {
+            var after = RegularFile(held);
+            return after.Length == Length && after.LastWrite == LastWrite ? Key(ChangeTime(held)) : null;
+        }
     }
     internal static FileStamp Stamp(SafeFileHandle handle) => Stamp(handle, RegularFile(handle));
     internal static FileInfo Stat(SafeFileHandle handle) => Stat(handle, RegularFile(handle));
@@ -151,7 +172,7 @@ public static partial class Native
         var info = RegularFile(handle);
         string id = PhysicalId(handle);
         if (info.Links != 1 || expectedId != null && id != expectedId)
-            throw new IOException("重建缓存已被替换或存在硬链接：" + path);
+            throw new IOException("缓存文件已被替换或存在硬链接：" + path);
         return id;
     }
     static Info ReadInfo(SafeFileHandle handle, string? path = null)
@@ -172,9 +193,9 @@ public static partial class Native
         using var h = Open(p);
         return Stat(h, ReadInfo(h, p));
     }
-    internal static FileInfo? TryStat(string p) => Query(p, Stat);
+    internal static FileInfo? TryStat(string p, bool confirmPath = false) => Query(p, Stat, confirmPath);
     internal static FileStamp? TryStamp(string path, bool confirmPath = false) => Query(path, Stamp, confirmPath);
-    static T? Query<T>(string p, Func<SafeFileHandle, Info, T> read, bool confirmPath = false) where T : class
+    static T? Query<T>(string p, Func<SafeFileHandle, Info, T> read, bool confirmPath) where T : class
     {
         using var h = TryOpen(p, out _);
         if (h == null) return null;
@@ -193,13 +214,7 @@ public static partial class Native
         UInt128 index = ((UInt128)identity.High << 64) | identity.Low;
         return $"{identity.Volume}:{index}";
     }
-    static FileStamp Stamp(SafeFileHandle h, Info i)
-    {
-        long length = ((long)i.SizeHigh << 32) | i.SizeLow;
-        long time = ((long)(uint)i.Write.dwHighDateTime << 32) | (uint)i.Write.dwLowDateTime;
-        string id = PhysicalId(h);
-        return new(id, $"{id}:{length}:{time}", length, ChangeTime(h));
-    }
+    static FileStamp Stamp(SafeFileHandle h, Info i) => new(PhysicalId(h), i.Length, i.LastWrite, ChangeTime(h));
     static FileInfo Stat(SafeFileHandle h, Info i)
     {
         var stamp = Stamp(h, i);
@@ -211,30 +226,33 @@ public static partial class Native
             s.Allocation = compression.Size;
         return new(stamp.Id, stamp.Fingerprint, s.Length, s.Allocation, s.Links);
     }
-    public static void Link(string source, string target)
+    public static void Link(string source, string target) => LinkVerified(source, target, Stat(source).Id);
+    internal static void LinkVerified(string source, string target, string expectedId, bool replace = true)
     {
-        if (File.Exists(target) && Stat(source).Id == Stat(target).Id)
-            return;
-        LinkName(source, target);
-    }
-    internal static void LinkVerified(string source, string target, string identity)
-    {
-        if (TryStamp(target, confirmPath: true)?.Id == identity) return;
-        LinkName(source, target, identity);
-    }
-    static void LinkName(string source, string target, string? expectedId = null)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        if (TryStamp(target, confirmPath: true)?.Id == expectedId) return;
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".link";
         if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+        {
+            int error = Marshal.GetLastWin32Error();
+            if (error != 3) throw new Win32Exception(error);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
         try
         {
-            if (expectedId != null && TryStamp(tmp, confirmPath: true)?.Id != expectedId)
+            // Rename the exact link we inspected, including when replacing a read-only target.
+            using var handle = Open(tmp, 0x10000, 0x00200000);
+            ConfirmPath(handle, tmp);
+            if (Stamp(handle).Id != expectedId)
                 throw new IOException("共享来源在创建硬链接时发生变化。");
-            Replace(tmp, target);
+            Rename(handle, target, replace ? 0x41 : 0);
         }
-        finally { if (File.Exists(tmp)) DeleteName(tmp); }
+        catch
+        {
+            if (File.Exists(tmp)) DeleteName(tmp, expectedId);
+            throw;
+        }
     }
     public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null)
     {
@@ -276,11 +294,13 @@ public static partial class Native
         }
         finally { if (File.Exists(tmp)) DeleteName(tmp); }
     }
-    internal static string CleanupId(string path)
+    internal static string CleanupId(string path, out FileAttributes attributes, out bool shared)
     {
         using var handle = Open(path, flags: 0x02200000);
         ConfirmPath(handle, path);
-        if ((ReadInfo(handle).Attributes & 0x400) != 0) throw new IOException("清理目录中存在链接：" + path);
+        var info = ReadInfo(handle);
+        attributes = (FileAttributes)info.Attributes;
+        shared = info.Links > 1;
         return PhysicalId(handle);
     }
     internal static string? DirectoryId(string path)
@@ -320,10 +340,13 @@ public static partial class Native
             throw new IOException("切换前目录已被替换：" + source);
         Rename(handle, target, 0); // Never replace an occupied destination.
     }
-    internal static void DeleteName(string path, string? expectedId = null)
+    // Keep the validated file pinned against writes and renames until deletion.
+    internal static SafeFileHandle OpenForDeletion(string path) =>
+        Open(path, 0x80010000, 0x00200000, share: 1); // GENERIC_READ | DELETE, FILE_SHARE_READ
+    internal static void DeleteName(string path, string? expectedId = null, SafeFileHandle? held = null)
     {
-        // Check the resolved path and identity on the same handle used for deletion.
-        using var handle = Open(path, 0x10000, 0x02200000);
+        using var owned = held == null ? Open(path, 0x10000, 0x02200000) : null;
+        var handle = held ?? owned!;
         ConfirmPath(handle, path);
         var attributes = (FileAttributes)ReadInfo(handle).Attributes;
         if (attributes.HasFlag(FileAttributes.ReparsePoint)

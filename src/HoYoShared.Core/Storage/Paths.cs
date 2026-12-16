@@ -42,22 +42,31 @@ public static class Paths
             throw new IOException("资源路径无效：" + relative);
         return bits;
     }
-    public static string Safe(string root, string relative)
+    public static string Safe(string root, string relative) => Safe(root, relative, out _);
+    internal static string Safe(string root, string relative, out bool exists)
     {
         string dest = ReadPath(root, relative);
+        if (Native.IsReparsePoint(dest, out exists))
+            throw new IOException("资源目录含目录链接：" + relative);
+        if (!exists)
+        {
+            // An exact resolved parent also confirms the root prefix for a missing leaf.
+            string parent = Path.GetDirectoryName(dest)!;
+            if (Equal(Canonical(parent), parent)) return dest;
+        }
         if (!Equal(Canonical(root), root) || !Inside(Canonical(dest), root))
             throw new IOException("资源路径越界：" + relative);
         return dest;
     }
-    // For read guards only. Confirm the resolved name on the opened handle before reading.
+    // Read guards open the leaf with OPEN_REPARSE_POINT and check it on the handle.
     internal static string ReadPath(string root, string relative)
     {
         var bits = RelativeParts(relative);
         string current = root;
-        foreach (string bit in bits)
+        for (int i = 0; i < bits.Length; i++)
         {
-            current = Path.Combine(current, bit);
-            if (Native.IsReparsePoint(current))
+            current = Path.Combine(current, bits[i]);
+            if (i < bits.Length - 1 && Native.IsReparsePoint(current))
                 throw new IOException("资源目录含目录链接：" + relative);
         }
         return current;
@@ -69,13 +78,13 @@ public static class Paths
     }
     public static IEnumerable<string> Files(string root, CancellationToken token = default, Action<string>? visited = null)
     {
-        foreach (var (path, directory) in Walk(root, token))
+        foreach (var (path, directory, _, _) in Walk(root, token, identify: false))
         {
             visited?.Invoke(path);
             if (!directory) yield return path;
         }
     }
-    static IEnumerable<(string Path, bool Directory)> Walk(string root, CancellationToken token)
+    static IEnumerable<(string Path, bool Directory, string? Id, bool Shared)> Walk(string root, CancellationToken token, bool identify)
     {
         token.ThrowIfCancellationRequested();
         if (!Directory.Exists(root))
@@ -86,32 +95,46 @@ public static class Paths
         foreach (var p in Directory.EnumerateFileSystemEntries(root))
         {
             token.ThrowIfCancellationRequested();
-            var a = File.GetAttributes(p);
-            if ((a & FileAttributes.ReparsePoint) != 0)
+            FileAttributes attributes;
+            string? id = null;
+            bool shared = false;
+            if (identify) id = Native.CleanupId(p, out attributes, out shared);
+            else attributes = File.GetAttributes(p);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("目录中存在链接，已停止：" + p);
-            bool directory = (a & FileAttributes.Directory) != 0;
-            yield return (p, directory);
+            bool directory = (attributes & FileAttributes.Directory) != 0;
+            yield return (p, directory, id, shared);
             if (directory)
-                foreach (var q in Walk(p, token)) yield return q;
+                foreach (var q in Walk(p, token, identify)) yield return q;
         }
     }
     public static void DeleteTree(string path, string expectedParent, CancellationToken token = default, Action<string>? progress = null)
         => DeleteTree(path, expectedParent, token, progress, null);
     internal static void DeleteTree(string path, string expectedParent, CancellationToken token, Action<string>? progress,
-        string? expectedId, Action? beforeDelete = null)
+        string? expectedId, Action? beforeDelete = null, Action<string, string>? retireLink = null,
+        Func<string, string?, bool>? retireRuntime = null)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent) || !Equal(path, Canonical(path)))
+        if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent))
             throw new IOException("清理目录超出预期范围。");
         token.ThrowIfCancellationRequested();
         string? rootId = Native.DirectoryId(path);
         if (expectedId != null && rootId != expectedId) throw new IOException("清理目录已被替换：" + path);
-        if (rootId == null) return;
-        var directories = new List<(string Path, string Id)> { (path, rootId) };
-        var files = new List<(string Path, string Id)>();
-        foreach (var (entry, directory) in Walk(path, token))
+        if (rootId == null)
         {
-            (directory ? directories : files).Add((entry, Native.CleanupId(entry)));
+            if (!Equal(path, Canonical(path))) throw new IOException("清理目录超出预期范围。");
+            return;
+        }
+        var directories = new List<(string Path, string Id)> { (path, rootId) };
+        var files = new List<(string Path, string Id, bool Shared)>();
+        foreach (var (entry, directory, id, shared) in Walk(path, token, identify: true))
+        {
+            if (directory) directories.Add((entry, id!));
+            else
+            {
+                retireRuntime?.Invoke(entry, null); // Check the entire backup before deleting anything.
+                files.Add((entry, id!, shared));
+            }
             progress?.Invoke("检查清理目录：" + entry);
         }
         beforeDelete?.Invoke();
@@ -119,12 +142,17 @@ public static class Paths
         foreach (var (directory, id) in directories)
         {
             token.ThrowIfCancellationRequested();
-            if (Native.CleanupId(directory) != id) throw new IOException("清理目录已被替换：" + directory);
+            if (Native.DirectoryId(directory) != id) throw new IOException("清理目录已被替换：" + directory);
         }
-        foreach (var (file, id) in files)
+        foreach (var (file, id, shared) in files)
         {
             token.ThrowIfCancellationRequested();
-            Native.DeleteName(file, id);
+            // Link count only selects cache maintenance. Both paths recheck identity at deletion.
+            if (retireRuntime?.Invoke(file, id) != true)
+            {
+                if (shared && retireLink != null) retireLink(file, id);
+                else Native.DeleteName(file, id);
+            }
             progress?.Invoke("清理文件：" + file);
         }
         directories.Reverse();

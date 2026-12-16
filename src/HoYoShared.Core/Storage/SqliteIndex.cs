@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 
 namespace HoYoShared.Core;
 
@@ -18,20 +19,29 @@ internal sealed class SqliteIndex(string directory, string name, string label, i
 
     public void DeleteFiles()
     {
-        ValidateFiles();
-        // Even a broken b-tree must have an identifiable SQLite header before removal.
-        Span<byte> header = stackalloc byte[72];
-        using (var file = File.OpenRead(FilePath))
+        var files = new List<(string Path, string Id, SafeFileHandle Handle)>(Suffixes.Length);
+        try
         {
-            if (file.ReadAtLeast(header, header.Length, false) != header.Length ||
+            foreach (string suffix in Suffixes)
+            {
+                string path = Paths.Safe(directory, name + suffix, out bool exists);
+                if (!exists && suffix.Length != 0) continue;
+                var handle = Native.OpenForDeletion(path);
+                try { files.Add((path, Native.ConfirmPrivateFile(handle, path, null), handle)); }
+                catch { handle.Dispose(); throw; }
+            }
+            // Read the owner and version from the same handle used for removal.
+            Span<byte> header = stackalloc byte[72];
+            if (RandomAccess.Read(files[0].Handle, header, 0) != header.Length ||
                 !header[..16].SequenceEqual("SQLite format 3\0"u8) ||
                 BinaryPrimitives.ReadInt32BigEndian(header[68..]) != applicationId ||
                 BinaryPrimitives.ReadInt32BigEndian(header[60..]) is not > 0 ||
                 BinaryPrimitives.ReadInt32BigEndian(header[60..]) > currentVersion)
                 throw new IOException(label + "无法确认归属或版本，已保留原文件。");
+            foreach (var file in files)
+                Native.DeleteName(file.Path, file.Id, file.Handle);
         }
-        foreach (string suffix in Suffixes)
-            File.Delete(FilePath + suffix);
+        finally { foreach (var file in files) file.Handle.Dispose(); }
     }
 
     public SqliteConnection Open(out bool empty, int cacheKiB)
@@ -82,6 +92,12 @@ internal sealed class SqliteIndex(string directory, string name, string label, i
             return connection;
         }
         catch { connection.Dispose(); throw; }
+    }
+
+    public static string BindKeys(SqliteCommand command, string prefix, IEnumerable<string> keys)
+    {
+        var names = keys.Select((key, index) => command.Parameters.AddWithValue(prefix + index, key).ParameterName);
+        return "(" + string.Join(',', names) + ")";
     }
 
     static void Configure(SqliteConnection connection, int cacheKiB)

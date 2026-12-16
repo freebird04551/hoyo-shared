@@ -64,13 +64,34 @@ internal static class HashIndexTests
             rejected = TestRun.FailsWith<IOException>(() => index.Snapshot<string>("missing"));
         tests.Check("Resource indexing preserves unowned views too", rejected && Hashes.Digest(resources) == original);
 
-        foreach (string suffix in new[] { "-journal", "-wal", "-shm" })
+        var cleanup = new SqliteIndex(data, "verification.db", "校验索引", 0x48595348, 1);
+        string[] sidecars = [path + "-journal", path + "-wal", path + "-shm"];
+        foreach (string sidecar in sidecars)
         {
-            string sidecar = path + suffix;
             Native.Link(foreign, sidecar);
-            tests.Check("SQLite refuses hardlinked auxiliary files " + suffix, RefusesLookup(data, "second") && Hashes.Digest(foreign) == original);
+            tests.Check("SQLite refuses hardlinked auxiliary files " + sidecar[path.Length..], RefusesLookup(data, "second")
+                && TestRun.FailsWith<IOException>(cleanup.DeleteFiles) && File.Exists(sidecar) && Hashes.Digest(foreign) == original);
             File.Delete(sidecar);
         }
+        var owned = new TestDatabase(path);
+        owned.Execute("PRAGMA user_version=2");
+        tests.Check("SQLite cleanup preserves an owned database from a future version",
+            TestRun.FailsWith<IOException>(cleanup.DeleteFiles) && owned.Read("PRAGMA user_version") == "2");
+        owned.Execute("PRAGMA user_version=1");
+        foreach (string sidecar in sidecars) File.WriteAllText(sidecar, "keep");
+        using (File.OpenRead(sidecars[^1]))
+            tests.Check("A locked SQLite sidecar prevents partial cleanup",
+                TestRun.FailsWith<System.ComponentModel.Win32Exception>(cleanup.DeleteFiles) && File.Exists(path)
+                && sidecars.All(file => File.ReadAllText(file) == "keep"));
+        foreach (string candidate in sidecars.Prepend(path))
+        {
+            using var held = Native.OpenForDeletion(candidate);
+            tests.Check("SQLite cleanup pins " + Path.GetFileName(candidate) + " against replacement",
+                TestRun.FailsWith<IOException>(() => File.Move(candidate, candidate + ".old")) && TestFixtures.WriterBlocked(candidate));
+        }
+        cleanup.DeleteFiles();
+        tests.Check("SQLite cleanup releases and removes only the owned file set", !File.Exists(path)
+            && !sidecars.Any(File.Exists) && Hashes.Digest(foreign) == original);
         byte[] record = new byte[76]; BitConverter.TryWriteBytes(record.AsSpan(), record.Length); BitConverter.TryWriteBytes(record.AsSpan(4), (ushort)3);
         BitConverter.TryWriteBytes(record.AsSpan(8), 7UL); BitConverter.TryWriteBytes(record.AsSpan(16), 9UL); BitConverter.TryWriteBytes(record.AsSpan(40), 123L);
         tests.Check("USN version three preserves the complete 128-bit physical identity", Native.ParseFileUsn(record) == (((UInt128)9 << 64) | 7, 123));

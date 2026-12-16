@@ -247,12 +247,6 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     }
     static string RootKey(string root) => Path.GetFullPath(root).ToUpperInvariant();
 
-    static string BindKeys(SqliteCommand command, string prefix, IEnumerable<string> keys)
-    {
-        var names = keys.Select((key, index) => command.Parameters.AddWithValue(prefix + index, key).ParameterName);
-        return "(" + string.Join(',', names) + ")";
-    }
-
     static bool HasRows(SqliteCommand command, string table, string filter)
     {
         command.CommandText = $"SELECT EXISTS(SELECT 1 FROM {table} WHERE {filter})";
@@ -264,7 +258,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     {
         if (OpenExisting() is not { } database) return;
         using var command = database.CreateCommand();
-        string filter = "root IN " + BindKeys(command, "$k", keys.Select(key => key.ToUpperInvariant()));
+        string filter = "root IN " + SqliteIndex.BindKeys(command, "$k", keys.Select(key => key.ToUpperInvariant()));
         if (!HasRows(command, "scans", filter))
             return;
         using var transaction = database.BeginTransaction();
@@ -278,11 +272,11 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         if (OpenExisting() is not { } database) return;
         using var command = database.CreateCommand();
         var catalogKeys = roots.Select(RootKey).ToArray();
-        string catalogFilter = "root NOT IN " + BindKeys(command, "$r", catalogKeys);
+        string catalogFilter = "root NOT IN " + SqliteIndex.BindKeys(command, "$r", catalogKeys);
         bool catalogs = HasRows(command, "catalogs", catalogFilter);
         var scanKeys = catalogKeys.SelectMany(root => new[] { root + "|FILES", root + "|CURSOR" })
             .Concat(roots.Count > 0 ? [MaintenanceScan.Key] : []);
-        string scanFilter = "root NOT IN " + BindKeys(command, "$s", scanKeys);
+        string scanFilter = "root NOT IN " + SqliteIndex.BindKeys(command, "$s", scanKeys);
         bool scans = HasRows(command, "scans", scanFilter);
         if (!catalogs && !scans)
             return;

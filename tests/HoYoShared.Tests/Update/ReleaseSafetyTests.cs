@@ -26,6 +26,15 @@ internal static class ReleaseSafetyTests
                 failed && linked && File.ReadAllText(sentinel) == "keep");
         }
         finally { if (linked) Directory.Delete(child); }
+        string replaced = Directory.CreateDirectory(Path.Combine(tree, "replaced")).FullName;
+        string original = Path.Combine(tree, "untouched.txt");
+        File.WriteAllText(original, "untouched");
+        tests.Check("Cleanup validates all directory identities again before removing the first file",
+            TestRun.FailsWith<IOException>(() => Paths.DeleteTree(tree, root, default, null, Native.DirectoryId(tree), () =>
+            {
+                Directory.Move(replaced, Path.Combine(outside, "prior"));
+                Directory.CreateDirectory(replaced);
+            })) && File.ReadAllText(original) == "untouched");
         string victim = Path.Combine(tree, "victim.txt");
         File.WriteAllText(victim, "owned");
         tests.Check("Cleanup rejects a new file at a previously checked name",
@@ -38,6 +47,26 @@ internal static class ReleaseSafetyTests
         tests.Check("Cleanup normalizes parent traversal before checking the allowed directory",
             TestRun.FailsWith<IOException>(() => Paths.DeleteTree(Path.Combine(tree, ".."), tree))
             && File.ReadAllText(sentinel) == "keep");
+        string backup = Directory.CreateDirectory(Path.Combine(root, "links")).FullName;
+        string single = Path.Combine(backup, "single"), multiple = Path.Combine(backup, "multiple");
+        File.WriteAllText(single, "runtime");
+        Native.Link(sentinel, multiple);
+        var retired = new List<string>();
+        Paths.DeleteTree(backup, root, default, null, Native.DirectoryId(backup), retireLink: (file, id) =>
+        {
+            retired.Add(file);
+            Native.DeleteName(file, id);
+        });
+        tests.Check("Only a multi-link backup requests digest transfer", retired.SequenceEqual([multiple])
+            && !Directory.Exists(backup) && File.ReadAllText(sentinel) == "keep");
+
+        Directory.CreateDirectory(backup);
+        File.WriteAllText(single, "before");
+        string late = Path.Combine(outside, "late");
+        Paths.DeleteTree(backup, root, default, null, Native.DirectoryId(backup),
+            () => Native.Link(single, late), (_, _) => throw new InvalidOperationException());
+        tests.Check("A new hard link after inventory survives removal of the original backup name",
+            !Directory.Exists(backup) && File.ReadAllText(late) == "before");
         var settings = TestFixtures.Workspace(root, "genshin", "cn", "global");
         foreach (var client in settings.Clients) Directory.CreateDirectory(client.Directory);
         foreach (string folder in new[] { settings.CacheDir, settings.DataDir, settings.SharedDir, settings.BackupDir }) Directory.CreateDirectory(folder);
