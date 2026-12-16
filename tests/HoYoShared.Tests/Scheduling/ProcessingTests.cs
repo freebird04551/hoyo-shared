@@ -75,10 +75,14 @@ internal static class ProcessingTests
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(settings, message => { messages.Add(message); if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel(); }, cancellation.Token, Fixture()) { Context = { IdleCheck = () => { } } })
+        using (var engine = TestFixtures.CreateIdleEngine(settings, Fixture(), token: cancellation.Token, report: message =>
+        {
+            messages.Add(message);
+            if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel();
+        }))
             tests.Check("Completion state is not published before cancellable pool maintenance has finished",
                 await TestRun.FailsWithAsync(engine.Update, e => e is OperationCanceledException) && !messages.Any(x => x.Contains("已就绪")));
-        using (var engine = new Engine(settings, messages.Add, source: Fixture()) { Context = { IdleCheck = () => { } } })
+        using (var engine = TestFixtures.CreateIdleEngine(settings, Fixture(), report: messages.Add))
         {
             string oldState = Path.Combine(settings.DataDir, "state.json");
             File.WriteAllText(oldState, "untouched");

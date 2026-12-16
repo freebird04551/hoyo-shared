@@ -152,8 +152,7 @@ internal static class ClientUpdateTests
                         await FailsWithAsync(() => checker.CheckAsync(full), e => e is IOException or InvalidDataException));
             }
             string chunk = Paths.Safe(progressSettings.CacheDir, "chunks/" + md5 + ".chunk");
-            Directory.CreateDirectory(Path.GetDirectoryName(chunk)!);
-            File.WriteAllBytes(chunk, bytes);
+            FixtureBytes.Write(chunk, bytes);
             File.WriteAllText(progressSettings.Layout.Manifest("cn"), "null");
             tests.Check("Invalid installed metadata prevents cache deletion",
                 FailsWith<InvalidDataException>(() => checker.ClearCache()) && File.ReadAllBytes(chunk).SequenceEqual(bytes));

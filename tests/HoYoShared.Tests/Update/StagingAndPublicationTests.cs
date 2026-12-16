@@ -1,5 +1,6 @@
 using System.Text;
 using HoYoShared.Core;
+using static FixtureBytes;
 
 internal static class StagingAndPublicationTests
 {
@@ -11,7 +12,6 @@ internal static class StagingAndPublicationTests
         string root = Path.Combine(temporaryRoot, "StagingAndPublication");
         var game = GameCatalog.Get("genshin");
         var data = new Dictionary<string, byte[]>();
-        static void Write(string path, byte[] bytes) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, bytes); }
         var rebuilt = data.AddFile("rebuilt.bin", Enumerable.Repeat((byte)71, 2 * 1024 * 1024 + 19).ToArray());
         var reconstruction = Workspace.Create(Path.Combine(root, "Reconstruction"), game.Id, [new("cn", Path.Combine(root, "UnusedClient"))]);
         string destination = Path.Combine(reconstruction.Root, rebuilt.Name);
@@ -100,7 +100,7 @@ internal static class StagingAndPublicationTests
                 && File.Exists(layout.TransactionFile));
         Write(Path.Combine(cn, "prefs.txt"), Encoding.UTF8.GetBytes("latest preferences"));
         var preparationMessages = new List<string>();
-        using (var engine = new Engine(settings, preparationMessages.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
+        using (var engine = TestFixtures.CreateIdleEngine(settings, new MultiGameOfficial(game, manifests, data), report: preparationMessages.Add))
             await engine.Update();
         tests.Check("Resuming verified staging advances each client's real preparation count to completion", new[] { "官服", "国际服" }
             .All(name => preparationMessages.Any(message => message.StartsWith("准备" + name + " 100.0% · 5/5 文件"))));

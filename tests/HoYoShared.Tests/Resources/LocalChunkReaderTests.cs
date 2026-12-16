@@ -64,7 +64,7 @@ internal static class LocalChunkReaderTests
         }
         var old = Entry("old.blk", 0, 1);
         string original = Paths.Safe(settings.ClientDirectory("cn"), old.Name);
-        Directory.CreateDirectory(Path.GetDirectoryName(original)!); File.WriteAllBytes(original, parts[0].Concat(parts[1]).ToArray());
+        FixtureBytes.Write(original, [.. parts[0], .. parts[1]]);
         var layout = settings.Layout;
         var program = TestFixtures.InstallProgram(settings);
         Json.Write(layout.Manifest("cn"), new Manifest { Version = "0.0.0", Entries = [old, program] });

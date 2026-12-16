@@ -319,9 +319,7 @@ internal static class MaintenanceTests
         {
             string root = settings.ClientDirectory(region);
             foreach (var entry in manifests[region].Entries)
-            {
-                string path = Paths.Safe(root, entry.Name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, Data[entry.Md5]);
-            }
+                FixtureBytes.Write(Paths.Safe(root, entry.Name), Data[entry.Md5]);
             Write(Path.Combine(root, "config.ini"), "[General]\ngame_version=" + manifests[region].Version + "\nchannel=" + settings.Game.Client(region).Channel + "\n");
         }
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifests[region]);

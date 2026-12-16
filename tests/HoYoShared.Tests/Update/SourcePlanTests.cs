@@ -1,4 +1,5 @@
 using HoYoShared.Core;
+using static FixtureBytes;
 
 internal static class SourcePlanTests
 {
@@ -21,7 +22,6 @@ internal static class SourcePlanTests
         var item = items.Single(x => x.Region == "global");
         using var hashes = new Hashes(settings.DataDir);
         var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", items);
-        void Write(string path, byte[] content) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
         using var official = new Official(settings.Game);
         var sdkCache = new SdkPackageCache(official, settings.CacheDir, settings.Game);
         var sources = new PreparationSources(settings, transaction, new(settings, metadata), hashes, sdkCache);

@@ -21,11 +21,7 @@ internal static class StageFeedbackTests
             foreach (var client in settings.Clients)
             {
                 foreach (var entry in manifests[client.Id].Entries)
-                {
-                    string path = Paths.Safe(client.Directory, entry.Name);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    File.WriteAllBytes(path, data[entry.Md5]);
-                }
+                    FixtureBytes.Write(Paths.Safe(client.Directory, entry.Name), data[entry.Md5]);
                 File.WriteAllText(Path.Combine(client.Directory, "prefs.txt"), "personal data");
                 Json.Write(settings.Layout.Manifest(client.Id), manifests[client.Id] with { Version = "1.0.0" });
             }
@@ -57,18 +53,18 @@ internal static class StageFeedbackTests
             var captured = new List<string>();
             using var cancellation = new CancellationTokenSource();
             bool stopped;
-            using (var engine = new Engine(cancelled, message =>
+            using (var engine = TestFixtures.CreateIdleEngine(cancelled, new MultiGameOfficial(game, manifests, data), token: cancellation.Token, report: message =>
             {
                 captured.Add(message);
                 if (message.StartsWith(stage + " 0.0%")) cancellation.Cancel();
-            }, cancellation.Token, new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } })
+            }))
                 stopped = await TestRun.FailsWithAsync(engine.Update, error => error is OperationCanceledException);
             string expectedVersion = stage == "整理共享资源" ? "2.0.0" : "1.0.0";
             tests.Check(stage + " cancellation cannot report false completion or damage runtime data", stopped
                 && !captured.Any(message => message.StartsWith(stage + " 100.0%"))
                 && !captured.Any(message => message.Contains("已就绪"))
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
-            using var resumed = new Engine(cancelled, captured.Add, source: new MultiGameOfficial(game, manifests, data)) { Context = { IdleCheck = () => { } } };
+            using var resumed = TestFixtures.CreateIdleEngine(cancelled, new MultiGameOfficial(game, manifests, data), report: captured.Add);
             var result = await resumed.Update();
             if (stage == "查找本地资源·官服")
                 tests.Check("Only the first staging index is needed to rebuild the final client",

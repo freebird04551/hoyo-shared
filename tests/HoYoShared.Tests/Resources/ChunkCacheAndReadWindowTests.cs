@@ -7,8 +7,8 @@ internal static class ChunkCacheAndReadWindowTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
-        void Seed(string directory, string md5, byte[] content, bool compressed = false)
-        { string path = Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk")); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, content); }
+        static void Seed(string directory, string md5, byte[] content, bool compressed = false) =>
+            FixtureBytes.Write(Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk")), content);
         string root = Path.Combine(temporaryRoot, "ChunkCacheAndReadWindow"); Directory.CreateDirectory(root);
         var messages = new List<string>();
         var progress = new StageProgress(messages.Add);

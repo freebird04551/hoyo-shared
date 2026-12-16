@@ -5,9 +5,9 @@ using HoYoShared.Core;
 internal static class TestFixtures
 {
     public static Engine CreateIdleEngine(Workspace settings, Official? source = null,
-        Action<string>? onBoundary = null, CancellationToken token = default)
+        Action<string>? onBoundary = null, CancellationToken token = default, Action<string>? report = null)
     {
-        var engine = new Engine(settings, _ => { }, token, source) { Context = { IdleCheck = () => { } } };
+        var engine = new Engine(settings, report ?? (_ => { }), token, source) { Context = { IdleCheck = () => { } } };
         if (onBoundary != null) engine.Context.TransactionBoundary = onBoundary;
         return engine;
     }
@@ -181,6 +181,12 @@ internal sealed class TestJournal(Action<string>? onCapture = null) : IChangeJou
 
 internal static class FixtureBytes
 {
+    public static void Write(string path, byte[] bytes)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, bytes);
+    }
+
     public static byte[] Varint(ulong value)
     {
         List<byte> bytes = [];

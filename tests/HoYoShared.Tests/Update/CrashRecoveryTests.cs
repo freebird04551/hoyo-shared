@@ -68,14 +68,14 @@ internal static class CrashRecoveryTests
         var staged = Prepare(Path.Combine(temporaryRoot, "StageSwap"), "genshin");
         string stage = staged.Layout.Stage("cn");
         bool attempted = false;
-        using (var engine = new Engine(staged, message =>
+        using (var engine = TestFixtures.CreateIdleEngine(staged, Source(staged), report: message =>
         {
             if (attempted || !message.StartsWith("写入客户端版本配置：") || !Directory.Exists(stage)) return;
             attempted = true;
             Directory.Move(stage, stage + ".original");
             Directory.CreateDirectory(stage);
             File.WriteAllText(Path.Combine(stage, "config.ini"), "personal");
-        }, source: Source(staged)) { Context = { IdleCheck = () => { } } })
+        }))
             tests.Check("A stage swap during preparation cannot overwrite a foreign configuration",
                 await TestRun.FailsWithAsync(engine.Update, e => e is IOException or UnauthorizedAccessException)
                 && attempted && (!Directory.Exists(stage + ".original") || File.ReadAllText(Path.Combine(stage, "config.ini")) == "personal")
@@ -93,13 +93,13 @@ internal static class CrashRecoveryTests
 
         var replaced = Prepare(Path.Combine(temporaryRoot, "ChangedClient"), "genshin");
         string live = replaced.Clients[0].Directory;
-        using (var engine = new Engine(replaced, message =>
+        using (var engine = TestFixtures.CreateIdleEngine(replaced, Source(replaced), report: message =>
         {
             if (!message.StartsWith("切换目录：") || Directory.Exists(live + ".saved")) return;
             Directory.Move(live, live + ".saved");
             Directory.CreateDirectory(live);
             File.WriteAllText(Path.Combine(live, "foreign.txt"), "keep");
-        }, source: Source(replaced)) { Context = { IdleCheck = () => { } } })
+        }))
             tests.Check("A client replaced at the switch notification is never moved into backups",
                 await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
                 && File.ReadAllText(Path.Combine(live, "foreign.txt")) == "keep" && Paths.Version(live + ".saved") == "1.0.0"
@@ -255,11 +255,11 @@ internal static class CrashRecoveryTests
         Action? restore = null;
         try
         {
-            using var engine = new Engine(denied, message =>
+            using var engine = TestFixtures.CreateIdleEngine(denied, Source(denied), report: message =>
             {
                 if (restore == null && message.StartsWith("切换目录："))
                     restore = TestDirectory.DenyAccess(folder.GetAccessControl(), folder.SetAccessControl, FileSystemRights.CreateDirectories);
-            }, source: Source(denied)) { Context = { IdleCheck = () => { } } };
+            });
             tests.Check("Revoking permission after preflight prevents the backup rename without losing clients",
                 await TestRun.FailsWithAsync(engine.Update, e => e is Win32Exception { NativeErrorCode: 5 } or UnauthorizedAccessException)
                 && restore != null && !folder.EnumerateFileSystemInfos().Any()
