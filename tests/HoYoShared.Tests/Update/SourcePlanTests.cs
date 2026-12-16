@@ -34,36 +34,39 @@ internal static class SourcePlanTests
             sources.Catalog.Files("cn") == sources.Catalog.Files("cn")
             && sources.Catalog.ByName("global")[settings.Game.Normalize(cn.Name)] == global
             && sources.Catalog.Sdk("bili", login.Name) == sdk);
-        var plan = clients.CreatePlan(transaction, sources, new HashSet<string>());
-        tests.Check("A source plan records sharing eligibility without caching missing files", sources.Find(item, global) is { Path: null, Common: true });
+        var plan = clients.CreatePlan(transaction, sources, []);
+        var missing = sources.Find(item, global);
+        tests.Check("A source plan records sharing eligibility without caching missing files", missing is { Path: null, Common: true });
         var verified = new HashSet<(string Client, string Name)>();
         var demand = new ChunkDemand(plan.Clients, verified, default);
         demand.Finish("cn");
         tests.Check("A shared block stays wanted until its last planned client", demand.Wanted.Contains((global.Md5, global.Chunks[0].Size)));
         demand.Finish("global");
         tests.Check("No block remains after its final planned use", demand.Wanted.Count == 0);
-        var download = sources.DownloadEntry(item, global);
+        var download = missing.Entry;
         tests.Check("Prepared download plans retain official-server priority and the target client name", download.Name == global.Name && download.Download.UrlPrefix == cn.Download.UrlPrefix);
         tests.Check("Prepared downloads use the real official-server chunk layout", download.Chunks.Single().Id == "cn-chunk");
         tests.Check("Whole-file download preference rejects mismatched checksums or sizes",
-            sources.DownloadEntry(item, global with { Md5 = new string('0', 32) }).Download.UrlPrefix == global.Download.UrlPrefix
-            && sources.DownloadEntry(item, global with { Size = global.Size + 1 }).Download.UrlPrefix == global.Download.UrlPrefix);
+            sources.Find(item, global with { Md5 = new string('0', 32) }).Entry.Download.UrlPrefix == global.Download.UrlPrefix
+            && sources.Find(item, global with { Size = global.Size + 1 }).Entry.Download.UrlPrefix == global.Download.UrlPrefix);
         string national = Paths.Safe(settings.ClientDirectory("cn"), cn.Name);
         Write(national, bytes);
         tests.Check("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));
         tests.Check("Execution source lookups leave estimated rebuild targets unchanged", plan.RebuildTargets().Contains(global));
-        var reused = clients.CreatePlan(transaction, sources, new HashSet<string>());
+        var reused = clients.CreatePlan(transaction, sources, []);
         tests.Check("Re-estimation returns a new reuse plan and still budgets independent SDK copies",
             reused.RebuildTargets().Length == 0 && reused.RequiredBytes == login.Size
             && plan.RebuildTargets().SequenceEqual([cn, global]) && plan.RequiredBytes == cn.Size + login.Size);
         Write(national, [4, 5, 6]); File.SetLastWriteTimeUtc(national, DateTime.UtcNow.AddSeconds(1));
         tests.Check("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
-        var fallback = clients.CreatePlan(transaction, sources, new HashSet<string>());
+        var fallback = clients.CreatePlan(transaction, sources, []);
         tests.Check("Fallback re-estimation restores missing targets without changing the verified plan",
             fallback.RebuildTargets().SequenceEqual([cn, global]) && reused.RebuildTargets().Length == 0
             && fallback.RequiredBytes == cn.Size + login.Size && reused.RequiredBytes == login.Size);
-        var pendingPatch = clients.CreatePlan(transaction, sources, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        { national, Paths.Safe(item.Root, global.Name) });
+        var pendingPatch = clients.CreatePlan(transaction, sources, [("cn", cn.Name), ("global", global.Name)]);
+        var otherClient = clients.CreatePlan(transaction, sources, [("cn", global.Name)]);
+        tests.Check("A matching relative patch name on another client does not suppress reconstruction",
+            otherClient.Clients.Single(x => x.Item == item).Files.Single().Preparation == FilePreparation.Rebuild);
         var key = (global.Md5, global.Chunks[0].Size);
         var unverified = new ChunkDemand(pendingPatch.Clients, verified, default);
         tests.Check("Unverified patches remain conservative rebuild targets and do not charge reconstruction bytes",
@@ -78,22 +81,47 @@ internal static class SourcePlanTests
         tests.Check("Patch verification never excludes an ordinary rebuild of the same file",
             new ChunkDemand(fallback.Clients, verified, default).Frequency[key] == 2);
         string own = Paths.Safe(item.Root, global.Name), staged = Paths.Safe(item.Stage, global.Name);
+        tests.Check("A missing stage subtree is observed without creating its directories",
+            Paths.Safe(item.Stage, global.Name, out bool present) == staged && !present && !Directory.Exists(item.Stage));
         Write(own, bytes); Write(staged, bytes);
+        tests.Check("A later stage lookup sees the new file", Paths.Safe(item.Stage, global.Name, out present) == staged && present);
         tests.Check("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));
         Native.DeleteName(staged);
         tests.Check("Deleting a planned staged source falls back to the current live client", Paths.Equal(sources.Find(item, global).Path!, own));
+        string pooled = settings.Layout.ObjectPath(global.Md5);
+        Write(pooled, bytes);
+        tests.Check("Planning a shared source never publishes to the stage",
+            sources.Find(item, global).Path == pooled && !File.Exists(staged));
+        Native.DeleteName(pooled);
+        Write(pooled, [3, 2, 1]);
+        tests.Check("A substituted pool source falls back without publishing the wrong link",
+            sources.Find(item, global, publishShared: true).Path == own && !File.Exists(staged));
+        Write(pooled, bytes);
+        Write(staged, [7]);
+        using (File.OpenRead(staged))
+            tests.Check("A blocked stage rename preserves the old destination and removes the temporary link",
+                TestRun.FailsWith(() => sources.Find(item, global, publishShared: true),
+                    ex => ex is IOException or System.ComponentModel.Win32Exception)
+                && File.ReadAllBytes(staged).SequenceEqual(new byte[] { 7 })
+                && !Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, "*.link").Any());
+        File.SetAttributes(staged, FileAttributes.ReadOnly);
+        tests.Check("Shared publication replaces a read-only stale stage with the verified physical file",
+            sources.Find(item, global, publishShared: true).ReuseStage && Native.Stat(staged).Id == Native.Stat(pooled).Id);
+        Native.DeleteName(staged);
+        Native.DeleteName(pooled);
         Write(sdkFile, bytes);
         var bili = items.Single(x => x.Region == "bili");
-        tests.Check("Indexed SDK membership preserves independent component copies", Paths.Equal(sources.Find(bili, login).Path!, sdkFile) && !sources.Find(bili, login).CanLink);
+        var component = sources.Find(bili, login);
+        tests.Check("Indexed SDK membership preserves independent component copies", Paths.Equal(component.Path!, sdkFile) && !component.CanLink);
         string Live(string name) => Path.Combine(item.Root, "UserData", name);
         string Stage(string name) => Path.Combine(item.Stage, "UserData", name);
         Write(Live("removed"), [0]); Write(Stage("removed"), [0]);
         Write(Live("changed"), [0]); Write(staged, bytes);
-        var runtimePlan = clients.CreatePlan(transaction, sources, new HashSet<string>()).Clients.Single(x => x.Item == item);
+        var runtimePlan = clients.CreatePlan(transaction, sources, []).Clients.Single(x => x.Item == item);
         tests.Check("Runtime plan contains the original names and sizes", runtimePlan.RuntimeBytes == 2 && runtimePlan.Runtime.Length == 2);
         Native.DeleteName(Live("removed"));
         Write(Live("added"), bytes); Write(Live("changed"), [4, 5]);
-        Task Build(Action<long> guard) => clients.Build(runtimePlan, sources, hashes, [], [], guard);
+        Task Build(Action<long> guard) => clients.Build(runtimePlan, sources, hashes, [], [], [], guard);
         tests.Check("Runtime growth checks space before copying",
             await TestRun.FailsWithAsync(() => Build(_ => throw new IOException()), error => error is IOException)
             && !File.Exists(Stage("added")));
@@ -109,7 +137,15 @@ internal static class SourcePlanTests
         var linked = global with { Name = "linked/common.blk" };
         sources.Find(item, linked);
         TestDirectory.CreateJunction(link, target);
-        try { tests.Check("A cached source plan still rejects a junction introduced between phases", TestRun.FailsWith<IOException>(() => sources.Find(item, linked))); }
+        try
+        {
+            tests.Check("A cached source plan still rejects a junction introduced between phases",
+                TestRun.FailsWith<IOException>(() => sources.Find(item, linked)));
+            tests.Check("A missing file below a redirected stage root is rejected",
+                TestRun.FailsWith<IOException>(() => Paths.Safe(link, "missing/file.blk", out _)));
+            tests.Check("A junction occupying the stage leaf is rejected",
+                TestRun.FailsWith<IOException>(() => Paths.Safe(item.Stage, "linked", out _)));
+        }
         finally { Directory.Delete(link); }
         return tests.Passed;
     }

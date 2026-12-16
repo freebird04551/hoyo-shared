@@ -61,11 +61,17 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     void Copy(string source, string target, string phase)
     {
         context.BeforeWrite();
-        progress.Report(phase + "：" + Path.GetFileName(source), true);
-        Native.Copy(source, target, ct, (done, total) => { context.BeforeWrite(); progress.Bytes($"{phase} {Path.GetFileName(source)}", done, total); });
+        string name = Path.GetFileName(source);
+        progress.Report($"{phase}：{name}", true);
+        Native.Copy(source, target, ct, (done, total) =>
+        {
+            context.BeforeWrite();
+            progress.Bytes($"{phase} {name}", done, total);
+        });
     }
     public async Task Build(PlannedClient client, PreparationSources sources, Hashes hashes,
-        Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Action<long> checkSpace)
+        Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers,
+        Dictionary<(string, int), LocalReadPlan> windows, Action<long> checkSpace)
     {
         var item = client.Item;
         var info = c.Game.Client(item.Region);
@@ -82,10 +88,10 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // File and block concurrency follow memory pressure; payloads have a separate byte budget.
         var pending = new List<Task<(Entry Entry, string Destination, bool Common)>>(2);
-        async Task<(Entry, string, bool)> Rebuild(Entry entry, string destination, bool common)
+        async Task<(Entry, string, bool)> Rebuild(Entry target, PreparationSources.Source source)
         {
-            await resources.Reconstruct(sources.DownloadEntry(item, entry), destination, index, providers, hashes, cancellation.Token);
-            return (entry, destination, common);
+            await resources.Reconstruct(source.Entry, source.Stage, index, providers, windows, hashes, cancellation.Token);
+            return (target, source.Stage, source.Common);
         }
         void Complete(Entry entry, string destination, bool common)
         {
@@ -111,29 +117,23 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                     await CompleteNext();
                 context.BeforeWrite();
                 progress.Report($"正在准备：{e.Name}");
-                var found = sources.Find(item, e);
+                var found = sources.Find(item, e, publishShared: true);
                 string dest = found.Stage;
-                string? source = found.Path;
                 if (found.ReuseStage)
-                {
                     progress.Prepared(e);
-                    continue;
-                }
-                if (source != null)
+                else if (found.Path is { } source)
                 {
                     if (found.CanLink)
                         hashes.LinkVerified(source, dest, e);
                     else
                         Copy(source, dest, "复制独立文件");
-                    // Publishing a verified pool link already checked the destination identity.
-                    if (found.Pooled) progress.Prepared(e);
-                    else Complete(e, dest, found.Common);
+                    Complete(e, dest, found.Common);
                 }
                 else
                 {
                     if (File.Exists(dest))
                         Native.DeleteName(dest);
-                    pending.Add(Rebuild(e, dest, found.Common));
+                    pending.Add(Rebuild(e, found));
                     if (pending.Count >= resources.Scheduler.Policy.Files)
                         await CompleteNext();
                 }
@@ -175,7 +175,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         foreach (var file in current)
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
     }
-    public UpdatePlan CreatePlan(Transaction transaction, PreparationSources sources, IReadOnlySet<string> patchPaths)
+    public UpdatePlan CreatePlan(Transaction transaction, PreparationSources sources, HashSet<(string Client, string Name)> patchTargets)
     {
         int runtimeCount = 0;
         progress.Report("空间估算：收集运行文件清单…", true);
@@ -193,7 +193,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         var materialized = new HashSet<(string, long)>();
         PlannedFile Observe(SwitchItem item, Entry entry)
         {
-            if (patchPaths.Count != 0 && patchPaths.Contains(Paths.Safe(item.Root, entry.Name)))
+            if (patchTargets.Contains((item.Region, entry.Name)))
                 return new(entry, FilePreparation.Patch, 0);
             var source = sources.Find(item, entry);
             var preparation = source.Path == null ? FilePreparation.Rebuild : FilePreparation.Reuse;
@@ -201,7 +201,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 || source.Shareable && !materialized.Add((entry.Md5, entry.Size)))
                 return new(entry, preparation, 0);
             long bytes = source.Path != null ? entry.Size
-                : resources.Rebuilds.AdditionalBytes(sources.DownloadEntry(item, entry), source.Stage);
+                : resources.Rebuilds.AdditionalBytes(source.Entry, source.Stage);
             return new(entry, preparation, bytes);
         }
         var clients = ImmutableArray.CreateBuilder<PlannedClient>(planned.Length);
@@ -228,7 +228,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         }
         finally { progress.EndStage(); }
         var result = new UpdatePlan(clients.MoveToImmutable());
-        progress.Report($"空间估算完成：临时文件需要 {result.RequiredBytes / 1073741824.0:F2} GiB，另预留 2 GiB。", true);
+        progress.Report($"空间估算完成：临时文件需要 {result.RequiredBytes / 1073741824.0:F2} GiB，另预留 {Preflight.Reserve / 1073741824.0} GiB。", true);
         return result;
     }
 }

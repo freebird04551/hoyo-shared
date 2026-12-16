@@ -45,7 +45,7 @@ internal static class PerformanceTuningTests
         using (var engine = new Engine(retrySettings, _ => { }, source: source))
         {
             string target = Path.Combine(retrySettings.Root, "large");
-            await engine.Reconstruct(largeEntry, target, [], []);
+            await engine.RebuildStandalone(largeEntry, target, []);
             tests.Check("A real streamed timeout retries and publishes a fully checked file", handler.Requests == 2 && Hashes.Digest(target) == largeEntry.Md5);
         }
         foreach (bool fail in new[] { false, true })
@@ -56,11 +56,10 @@ internal static class PerformanceTuningTests
             File.WriteAllText(target, "original");
             using var source = new SlowHead(slowSettings.Game, fail);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            bool rejected = false;
+            bool rejected;
             using (var engine = new Engine(slowSettings, _ => { }, timeout.Token, source))
-                try
-                { await engine.Reconstruct(source.Entry, target, [], []); }
-                catch (InvalidDataException) { rejected = true; }
+                rejected = await TestRun.FailsWithAsync(() => engine.RebuildStandalone(source.Entry, target, []),
+                    error => fail && error is InvalidDataException);
             tests.Check(fail ? "A failed ready tail cancels a blocked head and preserves the original target" : "Ready chunks replenish prefetch while the first chunk is still blocked",
                 fail ? rejected && source.Active == 0 && File.ReadAllText(target) == "original" : source.BeyondInitial && Hashes.Digest(target) == source.Entry.Md5);
             tests.Check("Completion-driven prefetch keeps its active requests bounded", source.Peak <= 8 && !timeout.IsCancellationRequested);
@@ -150,13 +149,10 @@ internal static class PerformanceTuningTests
         var updateSettings = TestFixtures.Workspace(updateRoot, "genshin", "cn", "global");
         using (var source = new InstalledSource(updateSettings.Game))
         {
+            TestFixtures.InitializeClients(updateSettings, "1.0.0");
             foreach (var client in updateSettings.ClientsInOrder)
-            {
-                Directory.CreateDirectory(client.Directory);
-                File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=1.0.0\nchannel=" + client.Info.Channel + "\n");
                 foreach (var file in source.For(client.Info.Id).Entries)
                 { string path = Paths.Safe(client.Directory, file.Name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, source.Bytes[file.Md5]); }
-            }
             var updateJournal = new TestJournal();
             var messages = new List<string>();
             async Task Update()

@@ -273,7 +273,7 @@ internal static class JournalAndResourceIndexTests
         using (var official = new StreamingOfficial(settings.Game, handler))
         using (var engine = new Engine(settings, _ => { }, source: official))
         {
-            await Task.WhenAll(engine.Reconstruct(entryLarge, first, [], []), engine.Reconstruct(entryLarge, second, [], []));
+            await Task.WhenAll(engine.RebuildStandalone(entryLarge, first, []), engine.RebuildStandalone(entryLarge, second, []));
             tests.Check("Concurrent large-block consumers share one streamed download and publish checked files", handler.Requests == 1 && Hashes.Digest(first) == chunk.Md5 && Hashes.Digest(second) == chunk.Md5 && Native.Stat(first).Id != Native.Stat(second).Id);
         }
         byte[] tiny = content[..4096];
@@ -285,7 +285,7 @@ internal static class JournalAndResourceIndexTests
         using (var engine = new Engine(settings, _ => { }, source: official))
         {
             string mixedTarget = Path.Combine(settings.Root, "mixed");
-            await engine.Reconstruct(mixedEntry, mixedTarget, [], []);
+            await engine.RebuildStandalone(mixedEntry, mixedTarget, []);
             tests.Check("Buffered small writes and concurrent streamed ranges preserve exact file offsets", Hashes.Digest(mixedTarget) == mixedEntry.Md5);
         }
         var mixedSettings = TestFixtures.Workspace(Path.Combine(root, "MixedCheckpoint"), "genshin", "cn");
@@ -334,8 +334,8 @@ internal static class JournalAndResourceIndexTests
         bool rejected;
         using (var official = new StreamingOfficial(bad.Game, new Handler(encoded)))
         using (var engine = new Engine(bad, _ => { }, source: official))
-            rejected = await TestRun.FailsWithAsync(() => engine.Reconstruct(
-                entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, [], []), error => error is InvalidDataException);
+            rejected = await TestRun.FailsWithAsync(() => engine.RebuildStandalone(
+                entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, []), error => error is InvalidDataException);
         tests.Check("A compressed-checksum failure cannot publish streamed but uncommitted bytes", rejected && File.ReadAllText(live) == "original");
         byte[] other = (byte[])large.Clone();
         other[0] ^= 1;
@@ -351,8 +351,8 @@ internal static class JournalAndResourceIndexTests
         using (var official = new StreamingOfficial(splitSettings.Game, handler))
         using (var engine = new Engine(splitSettings, _ => { }, source: official))
         {
-            var failed = engine.Reconstruct(owner, failedTarget, [], []);
-            var survived = engine.Reconstruct(entryLarge with { Chunks = [slow] }, survivor, [], []);
+            var failed = engine.RebuildStandalone(owner, failedTarget, []);
+            var survived = engine.RebuildStandalone(entryLarge with { Chunks = [slow] }, survivor, []);
             bool firstFailed = await TestRun.FailsWithAsync(
                 () => failed, error => error is InvalidDataException);
             await survived;

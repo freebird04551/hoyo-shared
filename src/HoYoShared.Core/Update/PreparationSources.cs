@@ -26,39 +26,38 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         plans.Add((item.Region, entry), plan);
         return plan;
     }
-    public Entry DownloadEntry(SwitchItem item, Entry entry)
-    {
-        var download = Prepare(item, entry).Download;
-        return download.Name == entry.Name ? download : download with { Name = entry.Name };
-    }
 
     // Only the current client's independent, single-link files can be linked into its stage.
-    internal readonly record struct Source(string? Path, string Stage, bool Common, bool Shareable,
-        bool Own = false, bool Pooled = false, bool ReuseStage = false)
+    internal readonly record struct Source(string? Path, string Stage, Entry Entry, bool Common, bool Shareable,
+        bool Own = false, bool ReuseStage = false)
     {
         public bool CanLink => Shareable || Own && Native.Stat(Path!).Links == 1;
     }
 
-    public Source Find(SwitchItem item, Entry entry)
+    public Source Find(SwitchItem item, Entry entry, bool publishShared = false)
     {
         if (OperationMetrics.Active.Value is { } metrics) metrics.Lookups++;
         var plan = Prepare(item, entry);
-        string stage = Paths.Safe(item.Stage, entry.Name);
-        Source Found(string? path, bool own = false, bool pooled = false) =>
-            new(path, stage, plan.Common, plan.Shareable, own, pooled);
-        if (hashes.Matches(stage, entry))
+        string stage = Paths.Safe(item.Stage, entry.Name, out bool staged);
+        Source Found(string path, bool own = false, bool reuseStage = false) =>
+            new(path, stage, entry, plan.Common, plan.Shareable, own, reuseStage);
+        if (staged && hashes.Matches(stage, entry))
         {
-            if (plan.Shareable) return Found(stage) with { ReuseStage = true };
+            if (plan.Shareable) return Found(stage, reuseStage: true);
             // Only the matching live file will lose its other name during backup cleanup.
             var file = Native.Stat(stage);
             bool independent = file.Links == 1 || file.Links == 2
                 && Native.TryStamp(Paths.Safe(item.Root, entry.Name))?.Id == file.Id;
-            return Found(stage) with { ReuseStage = independent };
+            return Found(stage, reuseStage: independent);
         }
         if (plan.Common)
         {
-            string pooled = settings.Layout.ObjectPath(entry.Md5);
-            if (hashes.Matches(pooled, entry)) return Found(pooled, pooled: true);
+            var (pooled, file) = hashes.OpenForScan(settings.SharedDir, WorkspaceLayout.ObjectName(entry.Md5), entry, default);
+            using (file)
+            {
+                if (publishShared && file?.TryPublishLink(stage) == true) return Found(stage, reuseStage: true);
+                if (!publishShared && file?.Check() == true) return Found(pooled);
+            }
         }
         string own = Paths.Safe(item.Root, entry.Name);
         if (hashes.Matches(own, entry)) return Found(own, own: !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase));
@@ -76,6 +75,8 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
                 if (hashes.Matches(path, entry)) return Found(path);
             }
         }
-        return Found(null);
+        var download = plan.Download;
+        if (download.Name != entry.Name) download = download with { Name = entry.Name };
+        return new(null, stage, download, plan.Common, plan.Shareable);
     }
 }

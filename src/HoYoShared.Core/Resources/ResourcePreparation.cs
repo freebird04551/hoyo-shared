@@ -19,23 +19,18 @@ internal sealed class ResourcePreparation : IDisposable
     public RebuildStore Rebuilds { get; }
     public void ResetJobs() => fileJobs.Clear();
     public void ClearReaders() { Resolver.Clear(); reuse.RangeReader.Clear(); }
-    public void PlanReads(ChunkDemand demand, Dictionary<(string, int), List<LocalChunk>> index)
-    {
-        reuse.Plan(demand.Frequency);
-        RefreshReads(demand.Wanted, index);
-    }
-    public void RefreshReads(IReadOnlySet<(string, int)> wanted, Dictionary<(string, int), List<LocalChunk>> index)
-        => Resolver.Windows = TaskReadPlan.Create(wanted, index, Scheduler.Policy.WindowBytes);
+    public Dictionary<(string, int), LocalReadPlan> PlanReads(IReadOnlySet<(string, int)> wanted, Dictionary<(string, int), List<LocalChunk>> index)
+        => TaskReadPlan.Create(wanted, index, Scheduler.Policy.WindowBytes);
     Workspace c => context.Workspace;
     public static Dictionary<(string, int), (Entry, Chunk)> Providers(Manifest cn, IReadOnlySet<(string, int)> wanted)
     {
+        if (wanted.Count == 0) return [];
         var providers = new Dictionary<(string, int), (Entry, Chunk)>();
-        if (wanted.Count == 0)
-            return providers;
         foreach (var e in cn.Entries)
             foreach (var ch in e.Chunks)
-                if (wanted.Contains((ch.Md5, ch.Size)))
-                    providers.TryAdd((ch.Md5, ch.Size), (e, ch));
+                if (wanted.Contains((ch.Md5, ch.Size)) && providers.TryAdd((ch.Md5, ch.Size), (e, ch))
+                    && providers.Count == wanted.Count)
+                    return providers;
         return providers;
     }
     public static void AddStageIndex(Dictionary<(string, int), List<LocalChunk>> index, Manifest manifest,
@@ -72,11 +67,12 @@ internal sealed class ResourcePreparation : IDisposable
         }
         finally { scan.EndStage(); }
     }
-    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes, CancellationToken token)
+    public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index,
+        Dictionary<(string, int), (Entry, Chunk)> providers, Dictionary<(string, int), LocalReadPlan> windows, Hashes hashes, CancellationToken token)
     {
         ManifestParser.Validate(entry);
-        var executor = new RebuildExecutor(context, Resolver, Rebuilds, entry, index, providers, Scheduler.Policy.Files);
-        if (hashes == null || !c.Game.CanShare(entry))
+        var executor = new RebuildExecutor(context, Resolver, Rebuilds, entry, index, providers, windows, Scheduler.Policy.Files);
+        if (!c.Game.CanShare(entry))
         { await executor.Run(target, hashes, token); return; }
         var key = (entry.Md5, entry.Size);
         var job = fileJobs.GetOrAdd(key, _ => new(async () =>

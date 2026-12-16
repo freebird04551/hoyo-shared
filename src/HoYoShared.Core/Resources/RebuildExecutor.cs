@@ -2,22 +2,19 @@ namespace HoYoShared.Core;
 
 // One file, one bounded set of reads. Each completed part owns its reservation until written.
 internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver resolver, RebuildStore store, Entry entry,
-    Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers, int width)
+    Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers,
+    Dictionary<(string, int), LocalReadPlan> windows, int width)
 {
     readonly record struct Part(ReadOnlyMemory<byte> Bytes, bool Stored, IDisposable Lease);
     readonly Dictionary<int, Task<Part>> pending = new(width);
     IoScheduler io => resolver.Reuse.Scheduler;
     StageProgress progress => context.Progress;
-    readonly Dictionary<(string, int), LocalReadPlan> windows = resolver.Windows
-        ?? TaskReadPlan.Create([entry], index, resolver.Reuse.Scheduler.Policy.WindowBytes);
     const int CoalesceMilliseconds = 2;
 
-    public async Task Run(string target, Hashes? hashes, CancellationToken token)
+    public async Task Run(string target, Hashes hashes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var original = Native.TryStamp(target, confirmPath: true);
-        using var local = hashes == null ? new Hashes(context.Workspace.DataDir, token,
-            (e, read) => progress.Bytes($"校验重建文件 {e.Name}", read, e.Size)) : null;
         if (OperationMetrics.Active.Value is { } metrics) Interlocked.Add(ref metrics.RebuildBytes, entry.Size);
         progress.Bytes("重建 " + entry.Name, 0, entry.Size, true);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
@@ -31,7 +28,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
             progress.Report("正在将重建文件写入磁盘：" + entry.Name, true);
             session.CloseData();
             progress.Report("校验重建文件：" + entry.Name, true);
-            using var verified = await io.Run(temp, () => Task.FromResult((hashes ?? local!).VerifyForPublish(temp, entry, true, token)), token)
+            using var verified = await io.Run(temp, () => Task.FromResult(hashes.VerifyForPublish(temp, entry, true, token)), token)
                 ?? throw new InvalidDataException("重建文件校验失败：" + entry.Name);
             token.ThrowIfCancellationRequested();
             context.BeforeWrite();

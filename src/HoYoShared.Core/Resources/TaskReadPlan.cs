@@ -8,10 +8,6 @@ internal sealed record LocalReadPlan(string Path, long Offset, int Size)
 // Windows are planned across target files, in source order, without reading payloads.
 internal static class TaskReadPlan
 {
-    public static Dictionary<(string, int), LocalReadPlan> Create(IEnumerable<Entry> targets, IReadOnlyDictionary<(string, int), List<LocalChunk>> index, int maximum)
-    {
-        return Create(targets.SelectMany(x => x.Chunks).Select(x => (x.Md5, x.Size)).ToHashSet(), index, maximum);
-    }
     public static Dictionary<(string, int), LocalReadPlan> Create(IReadOnlySet<(string Md5, int Size)> wanted, IReadOnlyDictionary<(string, int), List<LocalChunk>> index, int maximum)
     {
         var locations = wanted.Where(key => key.Size > 0 && key.Size <= maximum && index.TryGetValue(key, out var values) && values.Count > 0)

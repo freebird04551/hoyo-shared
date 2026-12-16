@@ -71,7 +71,7 @@ internal static class ProcessingTests
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, Fixture()))
             tests.Check("Cancellation during final reconstruction validation keeps the destination unmodified",
-                await TestRun.FailsWithAsync(() => engine.Reconstruct(Entry("a.bin"), Path.Combine(root, "reconstructed"), [], []), e => e is OperationCanceledException)
+                await TestRun.FailsWithAsync(() => engine.RebuildStandalone(Entry("a.bin"), Path.Combine(root, "reconstructed"), []), e => e is OperationCanceledException)
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())

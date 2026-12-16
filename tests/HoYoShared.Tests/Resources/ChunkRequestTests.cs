@@ -55,7 +55,9 @@ internal static class ChunkRequestTests
         TestFixtures.InitializeClients(settings, "0.0.0");
         using var source = new RepeatedSource(settings.Game);
         source.Manifest.Entries.Add(TestFixtures.InstallProgram(settings));
-        using (var engine = new Engine(settings, _ => { }, timeout.Token, source) { Context = { IdleCheck = () => { } } }) await engine.Update();
+        using (var engine = TestFixtures.CreateIdleEngine(settings, source, token: timeout.Token))
+            tests.Check("Identical files in one client do not count as cross-client sharing",
+                await engine.Update() is { SharedFiles: 0, SharedBytes: 0, SavedBytes: 0 });
         tests.Check("Two rebuilt files download their eight concurrent identical chunks only once", source.Requests == 1);
         tests.Check("Request sharing retains whole-file verification without a duplicate chunk-cache write", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5)
             && !File.Exists(Paths.Safe(settings.CacheDir, "chunks/" + source.Chunk.Md5 + ".chunk"))
@@ -66,7 +68,7 @@ internal static class ChunkRequestTests
         using var hashes = new Hashes(settings.DataDir);
         var entry = TestFixtures.FileEntry(settings.Game.Client("cn").DataDirectory + "/StreamingAssets/drain.blk",
             [8, 9, 10], "https://fixture.mihoyo.com");
-        var pending = pendingEngine.Reconstruct(entry, Path.Combine(root, "cancel.bin"), [], [], hashes);
+        var pending = pendingEngine.Resources.Reconstruct(entry, Path.Combine(root, "cancel.bin"), [], [], [], hashes, stop.Token);
         await blocked.Started.Task.WaitAsync(timeout.Token);
         stop.Cancel();
         try

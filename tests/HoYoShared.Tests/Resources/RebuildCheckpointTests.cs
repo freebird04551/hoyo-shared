@@ -49,7 +49,7 @@ internal static class RebuildCheckpointTests
             }, source: Source(fixture.Game));
             tests.Check(swapData ? "Reconstruction refuses a byte-identical replacement of the partial file"
                     : "Reconstruction preserves a destination created during final verification",
-                await TestRun.FailsWithAsync(() => engine.Reconstruct(entry, destination, [], []), e => e is IOException)
+                await TestRun.FailsWithAsync(() => engine.RebuildStandalone(entry, destination, []), e => e is IOException)
                 && insertedId != null && Native.TryStat(inserted!)?.Id == insertedId && (!swapData || !File.Exists(destination)));
         }
         foreach (bool corrupt in new[] { false, true })
@@ -79,7 +79,7 @@ internal static class RebuildCheckpointTests
             { using var file = File.OpenWrite(partial); file.WriteByte((byte)(blocks[0][0] ^ 1)); }
             using var source = Source(settings.Game);
             using (var engine = new Engine(settings, _ => { }, source: source))
-                await engine.Reconstruct(entry, target, [], []);
+                await engine.RebuildStandalone(entry, target, []);
             tests.Check(corrupt ? "Resume rechecks completed ranges and repairs only the corrupt or missing blocks" : "Resume preserves completed ranges and downloads only missing blocks",
                 source.Requests.Count == (corrupt ? 3 : 2) && !source.Requests.Any(url => url.EndsWith("/b1", StringComparison.Ordinal)) && Hashes.Digest(target) == entry.Md5 && !File.Exists(partial)
                 && !File.GetAttributes(target).HasFlag(FileAttributes.SparseFile));
@@ -96,9 +96,9 @@ internal static class RebuildCheckpointTests
         {
             string first = Path.Combine(merged.Root, "first.bin"), second = Path.Combine(merged.Root, "second.bin");
             var shareable = entry with { Name = merged.Game.Client("cn").DataDirectory + "/StreamingAssets/shared.blk" };
-            await engine.Reconstruct(shareable, first, [], [], hashes);
+            await engine.Resources.Reconstruct(shareable, first, [], [], [], hashes, default);
             bool rejected = await TestRun.FailsWithAsync(
-                () => engine.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], hashes),
+                () => engine.Resources.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], [], hashes, default),
                 error => error is InvalidDataException);
             tests.Check("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
         }
@@ -110,7 +110,7 @@ internal static class RebuildCheckpointTests
         using (var engine = new Engine(cancelled, text => { if (text.StartsWith("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
         {
             bool stopped = await TestRun.FailsWithAsync(
-                () => engine.Reconstruct(entry, cancelledTarget, [], []),
+                () => engine.RebuildStandalone(entry, cancelledTarget, []),
                 error => error is OperationCanceledException);
             tests.Check("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
                 && Directory.EnumerateFiles(Path.Combine(cancelled.CacheDir, "rebuild"), "*.data").Count() == 1);
@@ -118,7 +118,7 @@ internal static class RebuildCheckpointTests
         using (var source = Source(cancelled.Game))
         using (var engine = new Engine(cancelled, _ => { }, source: source))
         {
-            await engine.Reconstruct(entry, cancelledTarget, [], []);
+            await engine.RebuildStandalone(entry, cancelledTarget, []);
             tests.Check("A fully written cancelled file resumes without downloading or rewriting its blocks", source.Requests.Count == 0 && Hashes.Digest(cancelledTarget) == entry.Md5);
         }
         var protectedSettings = At(Path.Combine(root, "Protection"));
@@ -219,7 +219,7 @@ internal static class RebuildCheckpointTests
             using (var engine = new Engine(crashSettings, _ => { }, source: source))
             {
                 string target = Path.Combine(crashRoot, "target.bin");
-                await engine.Reconstruct(entry, target, [], []);
+                await engine.RebuildStandalone(entry, target, []);
                 tests.Check("A real process kill preserves durable blocks " + (removeRecord ? "without a bitmap record" : "with a bitmap record"), source.Requests.Count == 3 && !source.Requests.Any(url => url.EndsWith("/b0", StringComparison.Ordinal)) && Hashes.Digest(target) == entry.Md5);
             }
         }

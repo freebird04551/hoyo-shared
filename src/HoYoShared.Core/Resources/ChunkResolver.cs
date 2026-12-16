@@ -6,7 +6,6 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
     readonly ChunkRequests<StreamedBlock> streamed = new(block => block.Dispose());
     readonly LocalChunkReader localChunks = new();
     readonly ChunkCache chunkCache = new(context.Workspace.CacheDir);
-    public Dictionary<(string, int), LocalReadPlan>? Windows { get; set; }
     public BlockReuse Reuse => reuse;
     Workspace c => context.Workspace;
     StageProgress progress => context.Progress;

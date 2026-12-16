@@ -37,7 +37,8 @@ public sealed class Engine : IDisposable
         foreach (string id in metadata.Keys.ToArray())
             metadata[id] = await sdkCache.Resolve(metadata[id], Context.Log, ct);
         var catalog = new ManifestCatalog(c, metadata);
-        string version = metadata.Values.Select(x => x.Version).Distinct().Count() == 1 ? metadata["cn"].Version : "mixed";
+        string cnVersion = metadata["cn"].Version;
+        string version = metadata.Values.All(x => x.Version == cnVersion) ? cnVersion : "mixed";
         var verification = new VerificationProgress(Context.Log);
         using var hashes = new Hashes(c.DataDir, ct, verification.Read);
         Context.BeforeWrite(true);
@@ -104,32 +105,26 @@ public sealed class Engine : IDisposable
     {
         progress.Report("检查更新所需空间…", true);
         var catalog = sources.Catalog;
-        var plan = clients.CreatePlan(transaction, sources, PatchPaths(patches));
+        var targets = PatchTargets(patches);
+        var plan = clients.CreatePlan(transaction, sources, targets);
         Transactions.CheckSpace(checked(plan.RequiredBytes + patches.Sum(patch => patch.UndoBytes)));
         OperationMetrics.Active.Value?.Next("patch");
         var applied = await Transactions.ApplyPatches(transaction, patches, hashes, catalog["cn"]);
         if (applied.Count != patches.Count)
         {
-            plan = clients.CreatePlan(transaction, sources, PatchPaths(applied));
+            targets = PatchTargets(applied);
+            plan = clients.CreatePlan(transaction, sources, targets);
             Transactions.CheckSpace(plan.RequiredBytes);
         }
-        var verified = new HashSet<(string, string)>();
-        foreach (var patch in applied)
-            foreach (var reference in patch.References)
-            {
-                var item = transaction.Items.SingleOrDefault(item => item.Region == reference.Client);
-                if (item != null)
-                {
-                    var entry = catalog.ByName(reference.Client)[c.Game.Normalize(reference.Name)];
-                    var source = sources.Find(item, entry);
-                    if (source.Path == null)
-                        throw new IOException("局部更新结果无法用于准备客户端。");
-                    verified.Add((reference.Client, entry.Name));
-                }
-            }
+        foreach (var (region, name) in targets)
+        {
+            var item = transaction.Items.SingleOrDefault(x => x.Region == region);
+            if (item != null && sources.Find(item, catalog.ByName(region)[c.Game.Normalize(name)]).Path == null)
+                throw new IOException("局部更新结果无法用于准备客户端。");
+        }
         OperationMetrics.Active.Value?.Next("sources");
         var index = new Dictionary<(string, int), List<LocalChunk>>();
-        var demand = new ChunkDemand(plan.Clients, verified, ct);
+        var demand = new ChunkDemand(plan.Clients, targets, ct);
         var wanted = demand.Wanted;
         foreach (var client in c.ClientsCnFirst)
         {
@@ -140,7 +135,8 @@ public sealed class Engine : IDisposable
             if (localManifest != null)
                 Resources.Index.Add(index, localManifest, client.Directory, wanted, ct, message => progress.Report(message, true), "查找本地资源·" + client.Info.Name, catalog.Signatures(localManifest, ct));
         }
-        Resources.PlanReads(demand, index);
+        Resources.Resolver.Reuse.Plan(demand.Frequency);
+        var windows = Resources.PlanReads(wanted, index);
         var providers = ResourcePreparation.Providers(catalog["cn"], wanted);
         OperationMetrics.Active.Value?.Next("build");
         long remaining = plan.RequiredBytes;
@@ -148,14 +144,14 @@ public sealed class Engine : IDisposable
         {
             remaining -= client.RequiredBytes;
             var item = client.Item;
-            await Transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers,
+            await Transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers, windows,
                 runtime => Transactions.CheckSpace(checked(remaining + runtime))));
             hashes.Save();
             demand.Finish(item.Region);
             if (wanted.Count == 0) continue;
             ResourcePreparation.AddStageIndex(index, catalog[item.Region], item.Stage, wanted, progress,
                 "整理更新索引·" + c.Game.Client(item.Region).Name, ct);
-            Resources.RefreshReads(wanted, index);
+            windows = Resources.PlanReads(wanted, index);
         }
         foreach (var item in transaction.Items)
             UpdateIndex(catalog, item.Region, item.Root);
@@ -168,13 +164,12 @@ public sealed class Engine : IDisposable
         Resources.Index.Add([], manifest, directory, [], ct, message => progress.Report(message, true),
             "更新资源索引·" + c.Game.Client(region).Name, catalog.Signatures(manifest, ct));
     }
-    HashSet<string> PatchPaths(IEnumerable<PatchPlan> patches)
-        => patches.SelectMany(plan => plan.References.Select(reference => Paths.Safe(c.ClientDirectory(reference.Client), reference.Name)))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    static HashSet<(string Client, string Name)> PatchTargets(IEnumerable<PatchPlan> patches) =>
+        patches.SelectMany(p => p.References).Select(r => (r.Client, r.Name)).ToHashSet();
     async Task<Dictionary<string, Manifest>> ReadManifests()
     {
         var result = new Dictionary<string, Manifest>();
-        string cache = Context.Layout.Manifests;
+        string cache = c.Layout.Manifests;
         foreach (var client in c.ClientsInOrder.Select(x => x.Info).Prepend(c.Game.Client("cn")).DistinctBy(x => x.Id))
         {
             Context.Log("获取正式资源清单：" + client.Name);

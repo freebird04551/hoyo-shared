@@ -40,14 +40,14 @@ internal static class LocalResourceTests
         using (var engine = new Engine(settings, _ => { }))
         {
             string dest = Path.Combine(root, "rebuilt.dat");
-            await engine.Reconstruct(entry, dest, index, []);
+            await engine.RebuildStandalone(entry, dest, index);
             tests.Check("Reconstruct from local chunks without network", File.ReadAllBytes(dest).SequenceEqual(bytes));
             Directory.CreateDirectory(Path.Combine(settings.CacheDir, "chunks"));
             File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
             string cached = Path.Combine(root, "cached.dat");
-            await engine.Reconstruct(entry, cached, [], []);
+            await engine.RebuildStandalone(entry, cached, []);
             tests.Check("Verified cached chunks without network", File.ReadAllBytes(cached).SequenceEqual(bytes));
-            tests.Check("Final file checksum rejects corrupt reconstruction", await FailsWithAsync(() => engine.Reconstruct(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index, [])));
+            tests.Check("Final file checksum rejects corrupt reconstruction", await FailsWithAsync(() => engine.RebuildStandalone(entry with { Md5 = new string('0', 32) }, Path.Combine(root, "bad.dat"), index)));
             tests.Check("Failed reconstruction removes temporary file", !File.Exists(Path.Combine(root, "bad.dat.hoyo-part")));
             tests.Run("Cache cleaner removes owned partial data and preserves unrelated files", () =>
             {

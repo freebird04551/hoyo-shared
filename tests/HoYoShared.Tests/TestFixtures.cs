@@ -19,13 +19,22 @@ internal static class TestFixtures
         return await TestRun.FailsWithAsync(engine.Update, error => stop.IsCancellationRequested && error is OperationCanceledException);
     }
 
-    public static async Task Reconstruct(this Engine engine, Entry entry, string target,
-        Dictionary<(string, int), List<LocalChunk>> index,
-        Dictionary<(string, int), (Entry, Chunk)> providers, Hashes? hashes = null)
+    public static async Task RebuildStandalone(this Engine engine, Entry entry, string target,
+        Dictionary<(string, int), List<LocalChunk>> index)
     {
+        var context = engine.Context;
+        var resources = engine.Resources;
         try
-        { await engine.Resources.Reconstruct(entry, target, index, providers, hashes, engine.Context.Token); }
-        finally { engine.Resources.Resolver.Clear(); }
+        {
+            ManifestParser.Validate(entry);
+            var windows = resources.PlanReads(ChunkKeys([entry]), index);
+            using var hashes = new Hashes(context.Workspace.DataDir, context.Token,
+                (e, read) => context.Progress.Bytes($"校验重建文件 {e.Name}", read, e.Size));
+            var executor = new RebuildExecutor(context, resources.Resolver, resources.Rebuilds,
+                entry, index, [], windows, resources.Scheduler.Policy.Files);
+            await executor.Run(target, hashes, context.Token);
+        }
+        finally { resources.Resolver.Clear(); }
     }
 
     public static HashSet<(string, int)> ChunkKeys(IEnumerable<Entry> targets) =>

@@ -71,20 +71,20 @@ internal static class LocalChunkReaderTests
         var latest = new Manifest { Version = "1.0.0", Entries = [Entry("new-a.blk", 1, 0), Entry("new-b.blk", 0, 0)] };
         using var source = new MultiGameOfficial(game, new() { ["cn"] = latest }, []);
         latest.Entries.Add(program);
-        using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
+        using var engine = TestFixtures.CreateIdleEngine(settings, source);
         await engine.Update();
         tests.Check("Local source handles are released before switching and deleting the previous client", source.Requests.Count == 0 && !File.Exists(original) && !File.Exists(layout.TransactionFile)
             && latest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         var index = new Dictionary<(string, int), List<LocalChunk>> { [(Hashes.Digest(content), content.Length)] = [new(path, 0)] };
         var standalone = TestFixtures.FileEntry("standalone.bin", content, "", "local");
-        await engine.Reconstruct(standalone, Path.Combine(root, "standalone.bin"), index, []);
+        await engine.RebuildStandalone(standalone, Path.Combine(root, "standalone.bin"), index);
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             tests.Check("Standalone reconstruction closes source handles while the engine remains alive", exclusive.Length == content.Length);
         string before = Native.Stat(path).Id;
-        await engine.Reconstruct(standalone, path, index, []);
+        await engine.RebuildStandalone(standalone, path, index);
         tests.Check("A retained read-only source does not block atomic replacement of its own name", Native.Stat(path).Id != before && Hashes.Digest(path) == standalone.Md5);
         bool rejected = await TestRun.FailsWithAsync(
-            () => engine.Reconstruct(standalone with { Md5 = new string('0', 32) }, Path.Combine(root, "invalid.bin"), index, []),
+            () => engine.RebuildStandalone(standalone with { Md5 = new string('0', 32) }, Path.Combine(root, "invalid.bin"), index),
             error => error is InvalidDataException);
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             tests.Check("Failed whole-file verification also closes retained source handles", rejected && exclusive.Length == content.Length);
