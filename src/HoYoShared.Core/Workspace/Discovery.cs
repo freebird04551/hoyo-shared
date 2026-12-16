@@ -178,7 +178,8 @@ public static class Discovery
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");
         return new(game.Id, work, config, paths, notes.Distinct().ToList());
     }
-    public static Workspace Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default)
+    public static Workspace Use(string gameId, string work, IEnumerable<ClientPath> selected, CancellationToken token = default,
+        (string Root, Workspace? Config)? detected = null)
     {
         token.ThrowIfCancellationRequested();
         var game = GameCatalog.Get(gameId);
@@ -192,9 +193,15 @@ public static class Discovery
         }).ToList();
         Workspace settings;
         var original = Workspace.OpenIfConfigured(work);
+        if (detected is { } page && page.Root.Length > 0 && Paths.Equal(work, page.Root))
+        {
+            if ((page.Config == null) != (original == null))
+                throw new IOException("工作区配置已变化，请重新识别后重试。");
+            original = page.Config; // EnsureCurrent below checks the displayed snapshot under the lease.
+        }
         if (original != null)
         {
-            if (original.GameId != game.Id)
+            if (original.GameId != game.Id || !Paths.Equal(original.Root, work))
                 throw new IOException("此资源目录属于另一款游戏。");
             foreach (var old in original.Clients)
                 if (clients.FirstOrDefault(x => x.Id == old.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))

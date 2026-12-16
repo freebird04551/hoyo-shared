@@ -14,7 +14,7 @@ internal sealed class WorkspaceLease : IDisposable
         try
         {
             Directory.CreateDirectory(DirectoryPath);
-            var paths = settings.Clients.Select(x => x.Directory).Concat([settings.Root, settings.SharedDir, settings.CacheDir, settings.BackupDir, settings.DataDir]);
+            var paths = settings.Clients.Select(x => x.Directory).Append(settings.Root).Concat(settings.Layout.ManagedDirectories);
             var keys = paths.Select(path => Paths.Canonical(path).TrimEnd('\\').ToUpperInvariant())
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
             foreach (string path in keys)

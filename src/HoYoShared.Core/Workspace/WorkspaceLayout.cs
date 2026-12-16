@@ -8,6 +8,7 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
     public string SharedDir { get; } = Path.Combine(root, "Shared");
     public string CacheDir { get; } = Path.Combine(root, "Cache");
     public string BackupDir { get; } = Path.Combine(root, "Backups");
+    internal string[] ManagedDirectories => [SharedDir, CacheDir, DataDir, BackupDir];
     public string Logs => Paths.Safe(DataDir, "logs");
     internal string Patches => Paths.Safe(DataDir, "patches");
     public string PatchJournal => Paths.Safe(Patches, "journal.json");

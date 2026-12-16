@@ -27,7 +27,8 @@ public sealed partial class MainWindow : Window
     CancellationTokenSource? softwareCancellation;
     internal Func<Workspace, ManagerAction, Action<string>, CancellationToken, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
     internal Func<string?, string?, CancellationToken, DiscoveryResult> DirectoryFinder { get; init; } = Discovery.Find;
-    internal Func<string, string, ClientPath[], CancellationToken, Workspace> SettingsSaver { get; init; } = Discovery.Use;
+    internal Func<DirectoryPage, string, ClientPath[], CancellationToken, Workspace> SettingsSaver { get; init; } =
+        (page, root, paths, token) => Discovery.Use(page.Game.Id, root, paths, token, (page.Root, page.Config));
     internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
     internal Action<Window, string> ShowError { get; init; } = (window, message) =>
         MessageBox.Show(window, message, "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -112,8 +113,8 @@ public sealed partial class MainWindow : Window
             {
                 ApplyPage(page);
                 locations.IsExpanded = true;
-                if (page.Notes.Count > 0) Append(page.Notes);
-                if (page.Config == null) Append("请选择游戏目录并保存。");
+                if (page.Config == null) Append(page.Notes.Append("请选择游戏目录并保存。"));
+                else if (page.Notes.Count > 0) Append(page.Notes);
                 StatusText.Text = page.Config != null ? "就绪" : "请设置目录";
             }, pageSwitch: target.Id != current.Game.Id);
         }
@@ -125,9 +126,10 @@ public sealed partial class MainWindow : Window
 
     Task Use()
     {
-        string gameId = current.Game.Id, root = work.Text;
-        var paths = current.Fields.Select(x => new ClientPath(x.Id, x.Directory)).ToArray();
-        return RunTask("正在保存…", (_, token) => Task.Run(() => DirectoryPage.Saved(SettingsSaver(gameId, root, paths, token)), token), page =>
+        var displayed = current;
+        string root = work.Text;
+        var paths = displayed.Fields.Select(x => new ClientPath(x.Id, x.Directory)).ToArray();
+        return RunTask("正在保存…", (_, token) => Task.Run(() => DirectoryPage.Saved(SettingsSaver(displayed, root, paths, token)), token), page =>
         {
             ApplyPage(page);
             StatusText.Text = "已保存";

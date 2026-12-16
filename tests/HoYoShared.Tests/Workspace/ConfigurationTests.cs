@@ -39,6 +39,11 @@ internal static class ConfigurationTests
         settings.EnsureCurrent();
         Json.Write(settings.Layout.ConfigFile, settings.Config with { Languages = ["en-us"] });
         tests.Check("Changes made by another manager require configuration reload", Reject(() => settings.EnsureCurrent()));
+        string changed = File.ReadAllText(settings.Layout.ConfigFile);
+        tests.Check("A newly configured workspace cannot be claimed by an earlier empty page",
+            TestRun.FailsWith(() => Discovery.Use(settings.GameId, root, settings.Clients, detected: (root, null)),
+                error => error is IOException && error.Message.Contains("重新识别"))
+            && File.ReadAllText(settings.Layout.ConfigFile) == changed);
         using (var stale = new Engine(settings, _ => { }))
             tests.Check("Disk accounting also rejects a stale workspace configuration", Reject(() => stale.Usage()));
         var current = Workspace.Load(root);

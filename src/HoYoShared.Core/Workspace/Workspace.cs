@@ -100,7 +100,7 @@ public sealed class Workspace
         if (string.IsNullOrWhiteSpace(Root) || !Path.IsPathFullyQualified(Root) || Paths.Equal(Root, Path.GetPathRoot(Root)!)
             || !Paths.Equal(Root, Paths.Canonical(Root)) || Clients.Any(x => Paths.Inside(Root, x.Directory)))
             throw new IOException("请选择独立的资源目录。");
-        string[] leaves = [.. Clients.Select(x => x.Directory), SharedDir, CacheDir, BackupDir, DataDir];
+        string[] leaves = [.. Clients.Select(x => x.Directory), .. Layout.ManagedDirectories];
         foreach (string p in leaves)
         {
             if (string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p) || Paths.Equal(p, Path.GetPathRoot(p)!))

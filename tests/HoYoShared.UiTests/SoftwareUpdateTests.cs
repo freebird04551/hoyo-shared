@@ -48,13 +48,13 @@ internal static class SoftwareUpdateTests
             try { await pending; } catch (OperationCanceledException) { cancelled = true; }
             Assert("An in-flight software HTTP request honors cancellation", cancelled);
         }
-        string root = Path.Combine(Path.GetTempPath(), "HoYoSharedUpdateTests-" + Guid.NewGuid().ToString("N"));
-        var settings = Workspace.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
-        Json.Write(settings.Layout.ConfigFile, settings.Config);
-        string originalConfig = File.ReadAllText(settings.Layout.ConfigFile);
         MainWindow? window = null;
+        string root = Directory.CreateTempSubdirectory("HoYoSharedUpdateTests-").FullName;
         try
         {
+            var settings = Workspace.Create(root, "genshin", [new("cn", Path.Combine(root, "CN")), new("global", Path.Combine(root, "Global"))]);
+            Json.Write(settings.Layout.ConfigFile, settings.Config);
+            string originalConfig = File.ReadAllText(settings.Layout.ConfigFile);
             var initial = new TaskCompletionSource<Version>(TaskCreationOptions.RunContinuationsAsynchronously);
             var maintenance = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int calls = 0, opened = 0;

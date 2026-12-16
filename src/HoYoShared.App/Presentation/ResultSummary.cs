@@ -19,7 +19,7 @@ internal static class ResultSummary
                 yield return $"资源已就绪，共享 {update.SharedBytes / 1073741824.0:F2} GiB（{update.SharedFiles} 项）。";
                 yield break;
             case CheckResult check:
-                int failed = 0;
+                bool failed = false;
                 foreach (var client in check.Clients)
                 {
                     string name = settings.Game.Client(client.Region).Name;
@@ -30,13 +30,13 @@ internal static class ResultSummary
                     }
                     var files = client.FailedFiles;
                     int errors = files.Count;
-                    failed += errors;
+                    if (errors > 0) failed = true;
                     yield return $"{name}：正常 {verified} 个文件" + (errors == 0 ? "。" : $"，异常 {errors} 个文件。");
                     foreach (var file in files.Take(3))
                         yield return "需修复：" + file;
                     if (errors > 3) yield return $"另有 {errors - 3} 个异常文件。";
                 }
-                if (failed > 0) yield return "点击“检查并更新”修复异常文件。";
+                if (failed) yield return "点击“检查并更新”修复异常文件。";
                 if (check.PendingTransaction)
                     yield return "有未完成的更新，请点击“检查并更新”继续。";
                 yield break;

@@ -18,9 +18,9 @@ internal static class Preflight
     {
         token.ThrowIfCancellationRequested();
         if (new DriveInfo(Native.VolumeRoot(settings.CacheDir)).AvailableFreeSpace < Reserve)
-            throw new IOException("可用空间不足，请至少腾出 2 GiB 后重试。");
+            throw new IOException($"可用空间不足，请至少腾出 {Reserve / 1073741824.0} GiB 后重试。");
         var folders = settings.Clients.SelectMany(x => new[] { x.Directory, Path.GetDirectoryName(x.Directory)! })
-            .Concat([settings.SharedDir, settings.CacheDir, settings.DataDir, settings.BackupDir]);
+            .Concat(settings.Layout.ManagedDirectories);
         var checkedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string folder in folders)
         {

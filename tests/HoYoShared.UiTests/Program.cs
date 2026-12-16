@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using HoYoShared.App;
 using HoYoShared.Core;
 
@@ -136,9 +137,6 @@ public static class Program
         RejectArguments("Conflicting commands are rejected", "check", "update");
         RejectArguments("Detection cannot replace a command", "--detect", "update");
         RejectArguments("GUI cannot silently ignore output", "--output", "ignored.json");
-        string root = Path.Combine(Path.GetTempPath(), "HoYoSharedUiTests-" + Guid.NewGuid().ToString("N"));
-        var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
-        Json.Write(settings.Layout.ConfigFile, settings.Config);
         MainWindow? window = null;
         string mode = "wait";
         Action<string>? late = null;
@@ -149,8 +147,11 @@ public static class Program
         var discoveryContinue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool delayGameDiscovery = false;
         string? discoveryError = null;
+        string root = Directory.CreateTempSubdirectory("HoYoSharedUiTests-").FullName;
         try
         {
+            var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
+            Json.Write(settings.Layout.ConfigFile, settings.Config);
             CheckOutputFiles(root);
             window = new MainWindow(root)
             {
@@ -194,8 +195,7 @@ public static class Program
             var contentScroll = Descendants<ScrollViewer>(window).Single(x => x.Content is Grid);
             Assert("Expanded setup, actions and the complete log fit when the screen permits", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             var taskLog = Descendants<TextBox>(window).Single(x => x.IsReadOnly);
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             AssertActionRow(window);
             var tabs = Descendants<TabItem>(window).ToArray();
             var selectedTab = tabs.Single(tab => tab.IsSelected);
@@ -215,16 +215,14 @@ public static class Program
             }));
             double normalHeight = window.Height, normalActualHeight = window.ActualHeight, normalLogHeight = taskLog.ActualHeight;
             window.Height = Math.Min(normalHeight + 180, SystemParameters.WorkArea.Height - 32);
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             double heightGrowth = window.ActualHeight - normalActualHeight;
             Assert($"Increasing window height expands the task log (window +{heightGrowth:0.#}, log +{taskLog.ActualHeight - normalLogHeight:0.#})", heightGrowth > 1 && taskLog.ActualHeight >= normalLogHeight + heightGrowth - 2);
             var logCard = Descendants<Border>(window).Single(x => x.Child is DockPanel panel && panel.Children.Contains(taskLog));
             var pageBody = (Grid)logCard.Parent;
             Assert("Task records fill the page down to its bottom edge", Math.Abs(logCard.TranslatePoint(new Point(0, logCard.ActualHeight), pageBody).Y - pageBody.ActualHeight) <= 1);
             window.Height = normalHeight;
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             Assert("Reducing window height restores the compact task log", Math.Abs(taskLog.ActualHeight - normalLogHeight) <= 2);
             Assert("Directory and task history retain scrolling without visible scrollbars", contentScroll.VerticalScrollBarVisibility == ScrollBarVisibility.Hidden && taskLog.VerticalScrollBarVisibility == ScrollBarVisibility.Hidden);
             Assert("The interface has no game launch, uninstall or shortcut actions", !Descendants<Button>(window).Any(x => x.Content is string s && (s.StartsWith("启动") || s.Contains("卸载") || s.Contains("快捷方式"))));
@@ -242,6 +240,15 @@ public static class Program
             bool rejected = false;
             try { await window.Operate(ManagerAction.Update); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }
             Assert("Unsaved directory changes cannot update the previous profile", rejected && requested == null);
+            Json.Write(settings.Layout.ConfigFile, settings.Config with { Languages = ["ja-jp"] });
+            Click(Button(window, "保存目录"));
+            await Until(() => discoveryError != null);
+            var newer = Workspace.Load(root);
+            Assert("A stale page cannot drop clients or overwrite another window's language changes",
+                discoveryError!.Contains("重新识别") && newer.Config.Languages.SequenceEqual(["ja-jp"])
+                && newer.Clients.Count == 3 && bili.Text.Length == 0);
+            discoveryError = null;
+            Json.Write(settings.Layout.ConfigFile, settings.Config);
             bili.Text = settings.ClientDirectory("bili"); Locations(window).IsExpanded = false;
             Click(Button(window, "检查并更新三服"));
             await Until(() => Footer(window).Text.Contains("核对官服"));
@@ -254,7 +261,7 @@ public static class Program
             string completion = Footer(window).Text;
             late!("stale progress"); await Task.Delay(100);
             Assert("Old progress cannot overwrite completion", Footer(window).Text == completion);
-            Assert("Update results stay in the log while file progress does not", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("共享 1.00 GiB") && !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("核对官服"));
+            Assert("Update results stay in the log while file progress does not", taskLog.Text.Contains("共享 1.00 GiB") && !taskLog.Text.Contains("核对官服"));
             mode = "timeout";
             bool networkTimeout = false;
             try { await window.Operate(ManagerAction.Check); } catch (OperationCanceledException) { networkTimeout = true; }
@@ -273,7 +280,7 @@ public static class Program
             bool input = false;
             await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
             await Until(() => Footer(window).Text.Contains("30000/30000"));
-            string log = Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text;
+            string log = taskLog.Text;
             Assert("Thirty thousand messages do not starve UI input", input && watch.Elapsed < TimeSpan.FromSeconds(10));
             Assert("Visible logs stay bounded", log.Length <= PageLog.CharacterLimit && log.Split('\n').Length <= PageLog.LineLimit + 1);
             Assert("Progress bursts do not fill the task log or discard completed summaries", !log.Contains("整理共享资源") && log.Contains("实际占用：1.00 GiB"));
@@ -293,7 +300,7 @@ public static class Program
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
             Locations(window).IsExpanded = true;
             taskLog.Focus();
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var pageParent = VisualTreeHelper.GetParent(contentScroll);
             int hiddenTransitions = 0, resizeTransitions = 0;
             contentScroll.IsVisibleChanged += (_, e) => { if (Equals(e.NewValue, false)) hiddenTransitions++; };
@@ -309,17 +316,18 @@ public static class Program
             var updateButton = Button(window, "检查并更新三服");
             var otherTab = Descendants<TabItem>(picker).Single(tab => System.Windows.Automation.AutomationProperties.GetName(tab) == GameCatalog.Get("zzz").Name);
             var appearance = new Control[] { saveButton, updateButton, bili, otherTab }.ToDictionary(control => control, ChromeOpacity);
+            bool NormalOpacity() => appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value);
             var normalPixels = new Control[] { saveButton, bili, otherTab }.ToDictionary(control => control, control => RenderPixels(control));
             string savedSettings = File.ReadAllText(settings.Layout.ConfigFile);
             ManagerAction? previousRequest = requested;
             picker.SelectedValue = GameCatalog.Get("honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            bool brightnessStable = appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            bool brightnessStable = NormalOpacity();
             for (int frame = 0; frame < 3; frame++)
             {
                 await Task.Delay(20);
-                brightnessStable &= appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value);
+                brightnessStable &= NormalOpacity();
             }
             Assert("Tab loading keeps buttons, fields and other tabs at their normal opacity", brightnessStable);
             Assert("Rendered buttons, fields and tabs do not darken while loading", normalPixels.All(pair => RenderPixels(pair.Key).SequenceEqual(pair.Value)));
@@ -336,8 +344,8 @@ public static class Program
             await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled) && ((GameDefinition)picker.SelectedValue).Id == "genshin");
             Assert("Cancelling game discovery restores selection and preserves the current page", window.IsAncestorOf(bili)
                 && taskLog.Text.Contains("实际占用：1.00 GiB") && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            Assert("Cancelled tab loads restore enabled controls and the idle cancel appearance", appearance.All(pair => ChromeOpacity(pair.Key) == pair.Value)
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert("Cancelled tab loads restore enabled controls and the idle cancel appearance", NormalOpacity()
                 && saveButton.IsEnabled && bili.IsEnabled && ChromeOpacity(Button(window, "取消任务")) == 0.38);
             discoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             discoveryContinue = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -345,7 +353,7 @@ public static class Program
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             discoveryContinue.SetResult();
             await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled));
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             window.SizeChanged -= countResize;
             Assert("Completed game switches keep the same visible content host", ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
             Assert("Completed tab loads leave new fields and actions at full opacity", ChromeOpacity(saveButton) == 1 && saveButton.IsEnabled
@@ -355,11 +363,10 @@ public static class Program
             double longerPageHeight = window.Height;
             Locations(window).IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             AssertActionRow(window);
             window.Height = window.MinHeight;
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             var directoryCard = (Border)Locations(window).Parent;
             Assert("Long directory cards retain their full natural height without an internal scrolling crop", directoryCard.Parent is Grid && directoryCard.ActualHeight >= directoryCard.DesiredSize.Height - 1 && double.IsPositiveInfinity(contentScroll.MaxHeight));
             contentScroll.ScrollToEnd(); window.UpdateLayout();
@@ -367,8 +374,7 @@ public static class Program
             var footerPosition = Footer(window).TranslatePoint(new Point(0, 0), (UIElement)window.Content);
             Assert("Short windows scroll the whole page to show complete task records", contentScroll.ScrollableHeight > 0 && Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) <= 1 && logPosition.Y < footerPosition.Y);
             window.Height = longerPageHeight;
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             if (Environment.GetEnvironmentVariable("HOYO_SHARED_LONG_PAGE_PREVIEW") is { Length: > 0 } longPreview)
             {
                 contentScroll.ScrollToTop();
@@ -384,8 +390,7 @@ public static class Program
             await Until(() => window.Height < expandedHeight || expandedHeight <= window.MinHeight + 1);
             Assert("Collapsing settings reclaims the empty window area", window.Height < expandedHeight || expandedHeight <= window.MinHeight + 1);
             Locations(window).IsExpanded = true;
-            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            window.UpdateLayout();
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             Assert("Expanding settings restores space for actions and the complete log", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             if (Environment.GetEnvironmentVariable("HOYO_SHARED_PREVIEW") is { Length: > 0 } preview)
             {
@@ -400,7 +405,7 @@ public static class Program
                     if (row.Children.OfType<TextBlock>().FirstOrDefault()?.Text is { } label && examples.TryGetValue(label, out string? path))
                         row.Children.OfType<TextBox>().Single().Text = path;
                 Descendants<TextBlock>(window).Single(x => x.FontSize == 11 && x.Text.Contains("官服") && x.Text.Contains("国际服")).Text = "官服 7.2.0 · 国际服 7.2.0 · B服 7.2.0";
-                Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text = "";
+                taskLog.Text = "";
                 SavePreview(window, preview);
             }
             window.Close();
