@@ -65,10 +65,10 @@ internal sealed class ManifestCatalog(Workspace workspace, IReadOnlyDictionary<s
         return value;
     }
 
-    public IEnumerable<(string Client, Entry Entry)> Shareable() =>
+    public IEnumerable<(ClientPath Client, Entry Entry)> Shareable() =>
         workspace.Clients.Count < 2 ? [] :
-        workspace.Clients.SelectMany(client => Files(client.Id).Where(workspace.Game.CanShare).Select(entry => (client.Id, entry)));
+        workspace.Clients.SelectMany(client => Files(client.Id).Where(workspace.Game.CanShare).Select(entry => (client, entry)));
 
-    public IEnumerable<IGrouping<(string Md5, long Size), (string Client, Entry Entry)>> SharedGroups() =>
-        Shareable().GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Any(x => x.Client != g.First().Client));
+    public IEnumerable<IGrouping<(string Md5, long Size), (ClientPath Client, Entry Entry)>> SharedGroups() =>
+        Shareable().GroupBy(x => (x.Entry.Md5, x.Entry.Size)).Where(g => g.Any(x => x.Client.Id != g.First().Client.Id));
 }

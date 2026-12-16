@@ -24,15 +24,15 @@ internal static class PatchPlanner
         foreach (var group in targets)
         {
             token.ThrowIfCancellationRequested();
-            if (group.Count() < 2 || group.DistinctBy(item => item.Client).Count() != group.Count())
+            if (group.Count() < 2 || group.DistinctBy(item => item.Client.Id).Count() != group.Count())
                 continue;
-            var files = group.OrderByDescending(item => item.Client == "cn").ToArray();
+            var files = group.OrderByDescending(item => item.Client.Id == "cn").ToArray();
             var latest = files[0].Entry;
-            var old = previous[files[0].Client]?.GetValueOrDefault(group.Key);
+            var old = previous[files[0].Client.Id]?.GetValueOrDefault(group.Key);
             // In-place writes must exclusively own both pool names for the whole transaction.
             if (old == null || references.ContainsKey(old.Md5) || references[latest.Md5] != files.Length || latest.Size != old.Size || latest.Size <= 0
                 || files.Any(item => item.Entry.Md5 != latest.Md5 || item.Entry.Size != latest.Size
-                    || previous[item.Client]?.GetValueOrDefault(group.Key) is not { } prior || prior.Md5 != old.Md5 || prior.Size != old.Size))
+                    || previous[item.Client.Id]?.GetValueOrDefault(group.Key) is not { } prior || prior.Md5 != old.Md5 || prior.Size != old.Size))
                 continue;
             ManifestParser.Validate(old);
             ManifestParser.Validate(latest);
@@ -58,20 +58,20 @@ internal static class PatchPlanner
             if (info == null || info.Length != old.Size) continue;
             int staged = files.Count(item =>
             {
-                string stage = layout.Stage(item.Client);
-                return transaction.OwnsStage(stage, item.Client, settings.GameId)
+                string stage = layout.Stage(item.Client.Id);
+                return transaction.OwnsStage(stage, item.Client.Id, settings.GameId)
                     && Native.TryStat(Paths.Safe(stage, item.Entry.Name))?.Id == info.Id;
             });
             if (info.Links != files.Length + staged + 1
                 || (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.Compressed | FileAttributes.Encrypted | FileAttributes.SparseFile)) != 0
-                || files.Any(item => Native.TryStat(Paths.Safe(settings.ClientDirectory(item.Client), item.Entry.Name))?.Id != info.Id)
+                || files.Any(item => Native.TryStat(Paths.Safe(item.Client.Directory, item.Entry.Name))?.Id != info.Id)
                 || !seen.Add(info.Id))
                 continue;
             using var verified = hashes.OpenForVerification(path, old, token);
             bool? known = verified?.KnownMatch();
             if (verified == null || known == false || verified.Identity != info.Id || Native.Stat(path).Fingerprint != info.Fingerprint)
                 continue;
-            plans.Add(new(old, latest, files.Select(item => new PatchReference(item.Client, item.Entry.Name)).ToArray(), info.Id, info.Fingerprint,
+            plans.Add(new(old, latest, files.Select(item => new PatchReference(item.Client.Id, item.Entry.Name)).ToArray(), info.Id, info.Fingerprint,
                 known == true && verified.Key?.StartsWith("usn:", StringComparison.Ordinal) == true ? verified.Key : null, info.Links, changes, ranges.ToArray()));
         }
         return plans;

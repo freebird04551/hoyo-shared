@@ -67,14 +67,12 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
             if (!hashes.Matches(path, entry)) throw new IOException("登录组件缓存校验失败，请重新检查更新。");
             return Found(path);
         }
-        foreach (var peer in plan.Peers)
-        {
-            foreach (string root in peer.Roots)
+        foreach (var (roots, candidate) in plan.Peers)
+            foreach (string root in roots)
             {
-                string path = Paths.Safe(root, peer.Entry.Name);
+                string path = Paths.Safe(root, candidate.Name);
                 if (hashes.Matches(path, entry)) return Found(path);
             }
-        }
         var download = plan.Download;
         if (download.Name != entry.Name) download = download with { Name = entry.Name };
         return new(null, stage, download, plan.Common, plan.Shareable);

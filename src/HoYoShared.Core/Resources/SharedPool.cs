@@ -44,7 +44,7 @@ internal sealed class SharedPool(WorkspaceContext context)
                         var group = batch[i];
                         var guard = guards[i];
                         if (guard == null || !guard.CheckShared(group.Select(x =>
-                            Paths.ReadPath(c.ClientDirectory(x.Client), x.Entry.Name))))
+                            Paths.ReadPath(x.Client.Directory, x.Entry.Name))))
                             repairs.Add(i);
                     }
                 }
@@ -63,9 +63,9 @@ internal sealed class SharedPool(WorkspaceContext context)
         finally { progress.EndStage(); }
         return new(version, groups.Length, bytes, savedBytes);
     }
-    void Repair(IEnumerable<(string Client, Entry Entry)> group, Hashes hashes)
+    void Repair(IEnumerable<(ClientPath Client, Entry Entry)> group, Hashes hashes)
     {
-        var entries = group.Select(x => (Path: Paths.Safe(c.ClientDirectory(x.Client), x.Entry.Name), x.Entry)).ToArray();
+        var entries = group.Select(x => (Path: Paths.Safe(x.Client.Directory, x.Entry.Name), x.Entry)).ToArray();
         foreach (var item in entries)
             if (!hashes.Matches(item.Path, item.Entry)) throw new IOException("共享文件校验失败。");
         string obj = Publish(entries[0].Path, entries[0].Entry, hashes);
