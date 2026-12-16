@@ -30,23 +30,22 @@ internal static class CacheMaintenance
                     Delete(Paths.Safe(chunks, name));
             }
         if (manifests.Count == 0) return removed;
-        var activeSdk = manifests.Where(x => x.Sdk != null).Select(x => x.Sdk!.Md5).ToHashSet(StringComparer.Ordinal);
-        var unknown = new HashSet<string>(StringComparer.Ordinal);
         string packages = Paths.Safe(settings.CacheDir, WorkspaceLayout.SdkFolder);
         if (Directory.Exists(packages))
         {
+            var keepSdk = manifests.Select(x => x.Sdk).OfType<ChannelSdk>().Select(sdk => sdk.Md5).ToHashSet(StringComparer.Ordinal);
             foreach (string path in Directory.EnumerateDirectories(packages))
             {
                 token.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(path);
-                if (!Hashes.IsDigest(name) || activeSdk.Contains(name)) continue;
+                if (!Hashes.IsDigest(name) || keepSdk.Contains(name)) continue;
                 string directory = Paths.Safe(packages, name);
                 string id = Native.DirectoryId(directory) ?? throw new IOException("登录组件缓存目录已丢失。");
                 string markerPath = Paths.Safe(directory, SdkPackageCache.MarkerFile);
                 var stamp = Native.TryStamp(markerPath, confirmPath: true);
                 var marker = Json.ReadCache<SdkCacheMarker>(markerPath);
                 if (marker is not { Tool: SdkPackageCache.ToolName } || marker.GameId != settings.GameId || marker.Package?.Md5 != name)
-                { unknown.Add(name); continue; }
+                { keepSdk.Add(name); continue; }
                 long size = Paths.Files(directory, token).Sum(file => new FileInfo(file).Length);
                 Paths.DeleteTree(directory, packages, token, report, id, () =>
                 {
@@ -59,7 +58,7 @@ internal static class CacheMaintenance
             {
                 token.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(path), hash = Path.GetFileNameWithoutExtension(name);
-                if (!name.EndsWith(".zip", StringComparison.Ordinal) || !Hashes.IsDigest(hash) || activeSdk.Contains(hash) || unknown.Contains(hash)) continue;
+                if (!name.EndsWith(".zip", StringComparison.Ordinal) || !Hashes.IsDigest(hash) || keepSdk.Contains(hash)) continue;
                 string archive = Paths.Safe(packages, name);
                 var stamp = Native.TryStamp(archive, confirmPath: true);
                 if (stamp != null && stamp.Length <= ChannelSdk.MaxArchiveBytes && Hashes.Digest(archive, token) == hash)
