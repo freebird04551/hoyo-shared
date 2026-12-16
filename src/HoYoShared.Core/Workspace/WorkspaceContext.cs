@@ -7,7 +7,6 @@ namespace HoYoShared.Core;
 internal sealed class WorkspaceContext(Workspace settings, Action<string> report, CancellationToken token, Official? source)
 {
     public Workspace Workspace { get; } = settings;
-    public WorkspaceLayout Layout => Workspace.Layout;
     public Official Official { get; } = source ?? new StreamingOfficial(settings.Game);
     public CancellationToken Token { get; } = token;
     public StageProgress Progress { get; } = new(report);

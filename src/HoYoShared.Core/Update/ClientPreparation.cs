@@ -47,15 +47,17 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         text.InsertRange(begin + 1, values.Where(x => !written.Contains(x.Key)).Select(x => x.Key + "=" + x.Value));
         Native.WriteLines(Paths.Safe(item.Stage, "config.ini"), text);
     }
-    IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null)
+    IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null,
+        Dictionary<string, string>? originals = null)
     {
         OperationMetrics.Active.Value?.Runtime();
         foreach (string file in Paths.Files(root, ct, visited ?? (path => progress.Report($"扫描运行文件：{path}"))))
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
-            if (tracked.Contains(name)) continue;
-            yield return (file, name);
+            // Runtime and configuration entries get their protected stamps before commit.
+            originals?.Add(name, "");
+            if (!tracked.Contains(name)) yield return (file, name);
         }
     }
     void Copy(string source, string target, string phase)
@@ -71,7 +73,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     }
     public async Task Build(PlannedClient client, PreparationSources sources, Hashes hashes,
         Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers,
-        Dictionary<(string, int), LocalReadPlan> windows, Action<long> checkSpace)
+        Dictionary<(string, int), LocalReadPlan> windows)
     {
         var item = client.Item;
         var info = c.Game.Client(item.Region);
@@ -150,30 +152,44 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             resources.Resolver.Clear();
             progress.EndStage();
         }
-        CopyRuntime(client, sources.Catalog, checkSpace);
-        progress.Report("写入客户端版本配置：" + info.Name, true);
-        WriteConfig(item, info, sources.Catalog[item.Region]);
-        c.Game.WriteAudioRecord(item.Stage, info, sources.Catalog.Files(item.Region), c.Config.Languages.ToArray());
     }
-    void CopyRuntime(PlannedClient client, ManifestCatalog catalog, Action<long> checkSpace)
+    public Dictionary<string, string> CopyRuntime(PlannedClient client, ManifestCatalog catalog, Action<long> checkSpace)
     {
         var item = client.Item;
-        var current = RuntimeFiles(item.Root, catalog.Tracked(item.Region)).ToArray();
+        var info = c.Game.Client(item.Region);
+        var originals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var current = RuntimeFiles(item.Root, catalog.Tracked(item.Region), originals: originals).ToArray();
         long bytes = current.Sum(file => new FileInfo(file.Path).Length);
         if (bytes > client.RuntimeBytes) checkSpace(bytes);
-        if (!client.Runtime.IsEmpty)
+        foreach (var old in client.Runtime)
         {
-            var live = current.Select(file => file.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var old in client.Runtime)
-            {
-                if (live.Contains(old.Name)) continue;
-                context.BeforeWrite();
-                string stale = Paths.Safe(item.Stage, old.Name);
-                if (File.Exists(stale)) Native.DeleteName(stale);
-            }
+            if (originals.ContainsKey(old.Name)) continue;
+            context.BeforeWrite();
+            string stale = Paths.Safe(item.Stage, old.Name);
+            if (File.Exists(stale)) Native.DeleteName(stale);
         }
         foreach (var file in current)
+        {
+            using var source = Native.TryOpenReadFile(file.Path) ?? throw new IOException("运行文件已移动：" + file.Path);
+            originals[file.Name] = ClientProof.Stamp(source, file.Path);
             Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
+            Native.ConfirmPath(source, file.Path);
+        }
+        progress.Report("写入客户端版本配置：" + info.Name, true);
+        string config = Paths.ReadPath(item.Root, "config.ini");
+        using var input = Native.TryOpenReadFile(config);
+        if (input != null) originals["config.ini"] = ClientProof.Stamp(input, config);
+        else originals.Remove("config.ini");
+        WriteConfig(item, info, catalog[item.Region]);
+        c.Game.WriteAudioRecord(item.Stage, info, catalog.Files(item.Region), c.Config.Languages.ToArray());
+        foreach (var file in current)
+        {
+            ct.ThrowIfCancellationRequested();
+            string path = Paths.ReadPath(item.Stage, file.Name);
+            using var target = Native.TryOpenReadFile(path) ?? throw new IOException("暂存运行文件丢失：" + path);
+            originals[file.Name] += "|" + ClientProof.Stamp(target, path);
+        }
+        return originals;
     }
     public UpdatePlan CreatePlan(Transaction transaction, PreparationSources sources, HashSet<(string Client, string Name)> patchTargets)
     {

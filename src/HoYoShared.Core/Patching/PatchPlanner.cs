@@ -13,6 +13,7 @@ internal static class PatchPlanner
     public static IReadOnlyList<PatchPlan> Create(Workspace settings,
         ManifestCatalog catalog, Hashes hashes, Transaction transaction, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var layout = settings.Layout;
         var previous = settings.Clients.ToDictionary(client => client.Id, client =>
             catalog.Installed(client.Id)?.Files.ToDictionary(entry => settings.Game.Normalize(entry.Name), StringComparer.OrdinalIgnoreCase));
@@ -23,9 +24,9 @@ internal static class PatchPlanner
         foreach (var group in targets)
         {
             token.ThrowIfCancellationRequested();
-            var files = group.OrderBy(item => item.Client == "cn" ? 0 : 1).ToArray();
-            if (files.Length < 2 || files.Select(item => item.Client).Distinct().Count() != files.Length)
+            if (group.Count() < 2 || group.DistinctBy(item => item.Client).Count() != group.Count())
                 continue;
+            var files = group.OrderByDescending(item => item.Client == "cn").ToArray();
             var latest = files[0].Entry;
             var old = previous[files[0].Client]?.GetValueOrDefault(group.Key);
             // In-place writes must exclusively own both pool names for the whole transaction.

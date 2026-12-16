@@ -259,7 +259,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     // Keep the pending payload exclusive until its journal record is durable.
                     if (record != null)
                     {
-                        if (OperationMetrics.Active.Value is { } metrics) metrics.UndoBytes += plan.UndoBytes;
+                        if (OperationMetrics.Active.Value is { } metrics) metrics.UndoBytes += undoBytes;
                         boundary("patch-pending");
                         journal.Append(record);
                         boundary("patch-recorded");
@@ -360,10 +360,14 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     }
                     else
                     {
-                        var file = new FileStream(next, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.Asynchronous);
+                        // A resumed stage could already contain every link when the old updater committed.
+                        string source = Native.TryStamp(next, confirmPath: true) == null ? path : next;
+                        var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.Asynchronous);
                         protectedFiles.Add(file);
+                        Native.ConfirmPath(file.SafeFileHandle, source);
                         var current = Native.Stat(file.SafeFileHandle);
                         if (current.Id != record.Identity || current.Length != record.Size
+                            || record.References.Any(r => Native.TryStamp(ClientPath(r), confirmPath: true)?.Id != record.Identity)
                             || Digest(file) != record.Latest)
                             throw new IOException("共享更新尚未完整提交，请保留恢复数据。");
                         KnownLinks(record, current, state.Transaction);
@@ -419,7 +423,13 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     if (info.Id != record.Identity)
                         throw new IOException("共享文件在提交期间发生变化。");
                     KnownLinks(record, info, state.Transaction);
-                    Native.DeleteName(path, record.Identity);
+                    if (verifiedFiles.TryGetValue(record.Identity, out var pin))
+                        verifiedFiles[record.Identity] = pin.RetirePatch(next);
+                    else
+                    {
+                        Native.LinkVerified(path, next, record.Identity, replace: false);
+                        Native.DeleteName(path, record.Identity);
+                    }
                     boundary?.Invoke("patch-retired");
                 }
             }

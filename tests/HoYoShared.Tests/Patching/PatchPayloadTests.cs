@@ -31,7 +31,7 @@ internal static class PatchPayloadTests
             for (int offset = 0; offset < chunk.Size; offset += 14321)
                 await write(offset, target.AsMemory((int)chunk.Offset + offset, Math.Min(14321, chunk.Size - offset)), token);
         }
-        using (var payloads = await PatchPayloads.Read(plan, io, Transfer, default))
+        using (var payloads = await PatchPayloads.TryRead(plan, io, Transfer, default)!)
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
             byte[] buffer = new byte[237521];
@@ -58,24 +58,25 @@ internal static class PatchPayloadTests
         {
             bool rejected = await TestRun.FailsWithAsync(async () =>
             {
-                using var payloads = await PatchPayloads.Read(plan, io, (_, chunk, write, token) =>
-                    write(gap ? 1 : 0, target.AsMemory((int)chunk.Offset, 3), token), default);
+                using var payloads = await PatchPayloads.TryRead(plan, io, (_, chunk, write, token) =>
+                    write(gap ? 1 : 0, target.AsMemory((int)chunk.Offset, 3), token), default)!;
             }, error => error is InvalidDataException);
             tests.Check("Replacement capture rejects " + (gap ? "a gap" : "truncation"), rejected);
         }
         const int tooLarge = PatchPayloads.MaximumBytes + 1;
         var large = plan with { Changes = [changes[0] with { Size = tooLarge }], Ranges = [new(0, tooLarge)] };
-        tests.Check("Replacement memory has a hard size limit before allocating payloads", await TestRun.FailsWithAsync(async () =>
-        {
-            using var payloads = await PatchPayloads.Read(large, io, Transfer, default);
-        }, error => error is ArgumentOutOfRangeException));
+        tests.Check("Replacement memory has a hard size limit before allocating payloads",
+            PatchPayloads.TryRead(large, io, Transfer, default) == null && io.ReservedBytes == 0);
+        tests.Check("Mismatched replacement and undo sizes are invalid even above the memory limit",
+            TestRun.FailsWith<ArgumentOutOfRangeException>(() => PatchPayloads.TryRead(large with { Ranges = plan.Ranges }, io, Transfer, default)));
         var cancelledIo = new IoScheduler();
         using (var cancel = new CancellationTokenSource())
         {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var task = PatchPayloads.Read(plan, cancelledIo, async (_, chunk, write, token) =>
-            { entered.TrySetResult(); await release.Task; await write(0, target.AsMemory((int)chunk.Offset, chunk.Size), token); }, cancel.Token);
+            var task = PatchPayloads.TryRead(plan, cancelledIo, async (_, chunk, write, token) =>
+            { entered.TrySetResult(); await release.Task; await write(0, target.AsMemory((int)chunk.Offset, chunk.Size), token); }, cancel.Token)
+                ?? throw new InvalidOperationException("Expected capture to start before cancellation.");
             await entered.Task;
             cancel.Cancel();
             tests.Check("Replacement cancellation waits for active providers to drain", !task.IsCompleted);
@@ -93,12 +94,12 @@ internal static class PatchPayloadTests
         var bounded = new IoScheduler { Policy = low };
         var largeChunk = changes[0] with { Offset = 0, Size = 40 * 1024 * 1024 };
         var largePlan = plan with { Changes = [largeChunk], Ranges = [new(0, largeChunk.Size)] };
-        using (var captured = await PatchPayloads.Read(largePlan, bounded, async (_, chunk, write, token) =>
+        using (var captured = await PatchPayloads.TryRead(largePlan, bounded, async (_, chunk, write, token) =>
         {
             byte[] page = new byte[BlockPipeline.PageSize];
             for (int offset = 0; offset < chunk.Size; offset += page.Length)
                 await write(offset, page.AsMemory(0, Math.Min(page.Length, chunk.Size - offset)), token);
-        }, default))
+        }, default)!)
         {
             tests.Check("More than 32 MiB can be captured under the low-memory aggregate budget", bounded.TryReserve(low.PayloadBytes) == null);
             tests.Check("Speculative capture declines immediately when active providers own the remaining budget", PatchPayloads.TryRead(plan, bounded, Transfer, default) == null);

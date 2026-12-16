@@ -23,6 +23,48 @@ internal static class CrashRecoveryTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        var late = Prepare(Path.Combine(temporaryRoot, "LateRuntime"), "genshin");
+        string cn = late.ClientDirectory("cn");
+        using (var engine = TestFixtures.CreateIdleEngine(late, Source(late), phase =>
+        {
+            if (phase == "resources-prepared")
+            {
+                File.WriteAllText(Path.Combine(cn, "keep.txt"), "new preferences");
+                File.WriteAllText(Path.Combine(cn, "photo.png"), "photo");
+                File.AppendAllText(Path.Combine(cn, "config.ini"), "custom=1\n");
+            }
+            if (phase == "prepared") File.WriteAllText(Path.Combine(cn, "late.png"), "late photo");
+        }))
+            tests.Check("Late additions block backup removal without losing earlier runtime edits",
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                && File.ReadAllText(Path.Combine(cn, "keep.txt")) == "new preferences"
+                && File.ReadAllText(Path.Combine(cn, "photo.png")) == "photo" && Paths.ConfigValue(cn, "custom") == "1");
+        var pendingCopy = Transaction.Read(late.Layout)!;
+        string originalRoot = pendingCopy.Items.Single(x => x.Region == "cn").Backup;
+        using (var engine = TestFixtures.CreateIdleEngine(late))
+        {
+            foreach (string name in new[] { "late.png", "keep.txt", "config.ini" })
+            {
+                string path = Path.Combine(originalRoot, name);
+                if (name != "late.png") File.AppendAllText(path, "edit");
+                tests.Check("Restart preserves late backup changes to " + name, TestRun.FailsWith<IOException>(engine.Transactions.Recover)
+                    && File.Exists(late.Layout.TransactionFile) && File.ReadAllText(path).EndsWith(name == "late.png" ? "photo" : "edit"));
+                File.Move(path, Path.Combine(late.Root, name));
+            }
+            File.Delete(Path.Combine(cn, "photo.png"));
+            tests.Check("A missing live runtime copy preserves the original on restart",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(Path.Combine(originalRoot, "photo.png")) == "photo");
+            File.Move(Path.Combine(originalRoot, "photo.png"), Path.Combine(late.Root, "saved.png"));
+            engine.Transactions.Recover();
+            tests.Check("Cleanup resumes after conflicting originals are saved separately", !File.Exists(late.Layout.TransactionFile));
+        }
+        var legacy = Prepare(Path.Combine(temporaryRoot, "LegacyCommitted"), "genshin");
+        Interrupt(legacy, "committed");
+        var prior = Transaction.Read(legacy.Layout)!;
+        Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 3, Proofs = null, ProofDigest = null });
+        using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
+        tests.Check("Legacy committed clients keep backups without cleanup evidence", !File.Exists(legacy.Layout.TransactionFile)
+            && prior.Items.All(x => File.ReadAllText(Path.Combine(x.Backup, "keep.txt")) == "personal data"));
         var staged = Prepare(Path.Combine(temporaryRoot, "StageSwap"), "genshin");
         string stage = staged.Layout.Stage("cn");
         bool attempted = false;
@@ -122,7 +164,7 @@ internal static class CrashRecoveryTests
             var paths = transaction.Items.SelectMany(x => new[] { x.Root, x.Stage, x.Backup }).ToArray();
             var before = paths.Select(Native.DirectoryId).ToArray();
             using var source = new CountingSource(settings.Game);
-            using (var engine = new Engine(Workspace.Load(settings.Root), _ => { }, source: source) { Context = { IdleCheck = () => { } } })
+            using (var engine = TestFixtures.CreateIdleEngine(Workspace.Load(settings.Root), source))
                 tests.Check($"Restart after {phase} rejects a substituted {location} before touching any client",
                     await TestRun.FailsWithAsync(engine.Update, error => error is IOException) && source.Calls == 0
                     && File.ReadAllText(sentinel) == "keep" && File.ReadAllText(layout.TransactionFile) == journal
@@ -229,7 +271,7 @@ internal static class CrashRecoveryTests
 
     static async Task<bool> Resume(Workspace settings, string? foreign = null)
     {
-        using var engine = new Engine(Workspace.Load(settings.Root), _ => { }, source: Source(settings)) { Context = { IdleCheck = () => { } } };
+        using var engine = TestFixtures.CreateIdleEngine(Workspace.Load(settings.Root), Source(settings));
         await engine.Update();
         return !File.Exists(settings.Layout.TransactionFile) && Directory.EnumerateFileSystemEntries(settings.BackupDir).All(x => x == foreign)
             && (foreign == null || File.ReadAllText(Path.Combine(foreign, "foreign.txt")) == "keep")

@@ -121,7 +121,11 @@ internal static class SourcePlanTests
         tests.Check("Runtime plan contains the original names and sizes", runtimePlan.RuntimeBytes == 2 && runtimePlan.Runtime.Length == 2);
         Native.DeleteName(Live("removed"));
         Write(Live("added"), bytes); Write(Live("changed"), [4, 5]);
-        Task Build(Action<long> guard) => clients.Build(runtimePlan, sources, hashes, [], [], [], guard);
+        async Task Build(Action<long> guard)
+        {
+            await clients.Build(runtimePlan, sources, hashes, [], [], []);
+            clients.CopyRuntime(runtimePlan, sources.Catalog, guard);
+        }
         tests.Check("Runtime growth checks space before copying",
             await TestRun.FailsWithAsync(() => Build(_ => throw new IOException()), error => error is IOException)
             && !File.Exists(Stage("added")));

@@ -11,10 +11,31 @@ public sealed record SwitchItem(string Region, string Root, string Stage, string
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record ClientProof(string Version, long ProgramSize, string ProgramMd5, string DataId,
+    string ConfigDigest, Dictionary<string, string> Originals, Dictionary<string, string> Patches)
+{
+    internal static string ConfigHash(string root)
+    {
+        using var file = File.OpenRead(Paths.ReadPath(root, "config.ini"));
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
+    }
+
+    internal static string Stamp(Microsoft.Win32.SafeHandles.SafeFileHandle file, string path)
+    {
+        Native.ConfirmPath(file, path);
+        return Native.Stamp(file).Fingerprint + ":" + Native.FileUsn(file)?.Usn;
+    }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items)
 {
-    internal const int CurrentSchema = 3;
+    internal const int CurrentSchema = 4;
     [JsonRequired] public int Schema { get; init; } = CurrentSchema;
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal Dictionary<string, ClientProof>? Proofs { get; init; }
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal string? ProofDigest { get; init; }
 
     internal bool OwnsStage(string directory, string region, string gameId) =>
         Json.Read<StageMarker>(Paths.Safe(directory, WorkspaceLayout.StageMarker)) is { Tool: WorkspaceLayout.MarkerTool } marker
@@ -29,11 +50,22 @@ public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items
         try
         {
             if (Native.Stat(input.SafeFileHandle).Links != 1 || JsonSerializer.Deserialize<Transaction>(input, Json.Options) is not
-                { Schema: CurrentSchema, Phase: "building" or "switching" or "committed", Items: { Count: > 0 } } transaction
+                { Schema: 3 or CurrentSchema, Phase: "building" or "switching" or "committed", Items: { Count: > 0 } } transaction
                 || transaction.Items.Any(x => x == null || string.IsNullOrWhiteSpace(x.StageId)
                     || x.Existed != (x.OriginalId != null) || x.Existed && string.IsNullOrWhiteSpace(x.OriginalId)
                     || x.OriginalId == x.StageId))
                 throw new IOException("无法识别更新事务版本或阶段，请保留备份并使用原版本恢复。");
+            if (transaction is { Schema: CurrentSchema, Phase: "committed" })
+            {
+                var proofs = transaction.Proofs;
+                if (proofs == null || proofs.Count != transaction.Items.Count
+                    || transaction.Items.Any(x => x.Region == null || proofs.GetValueOrDefault(x.Region) is not
+                        { Version.Length: > 0, ProgramSize: > 0, Originals: not null, Patches: not null })
+                    || transaction.ProofDigest != CatalogSignatures.Digest(proofs))
+                    throw new IOException("更新提交记录不完整，已保留备份。");
+            }
+            else if (transaction.Proofs != null || transaction.ProofDigest != null)
+                throw new IOException("更新阶段与提交记录不符，已保留备份。");
             return transaction;
         }
         catch (JsonException e) { throw new IOException("更新事务格式无效，请保留备份并使用原版本恢复。", e); }

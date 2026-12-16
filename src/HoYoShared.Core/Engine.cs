@@ -54,9 +54,7 @@ public sealed class Engine : IDisposable
             var sources = new PreparationSources(c, transaction, catalog, hashes, sdkCache);
             progress.Report("规划共享资源局部更新…", true);
             var patches = PatchPlanner.Create(c, catalog, hashes, transaction, ct);
-            applied = await Prepare(transaction, sources, patches, hashes);
-            OperationMetrics.Active.Value?.Next("commit");
-            transaction = Transactions.Commit(transaction);
+            (applied, transaction) = await Prepare(transaction, sources, patches, hashes);
         }
         foreach (var client in c.ClientsInOrder.Where(client => transaction == null || !transaction.Items.Any(item => item.Region == client.Info.Id)))
             UpdateIndex(catalog, client.Info.Id, client.Directory);
@@ -64,7 +62,7 @@ public sealed class Engine : IDisposable
         var result = pool.Share(catalog, hashes, version);
         OperationMetrics.Active.Value?.Next("save");
         maintenance.SaveInstalled(metadata, hashes);
-        if (transaction != null) Transactions.Complete(transaction);
+        if (transaction != null) Transactions.Complete(transaction, hashes);
         // Retiring pool and backup names can change the NTFS cache key after the last handle closes.
         foreach (var patch in applied)
             if (!hashes.Matches(c.Layout.ObjectPath(patch.Latest.Md5), patch.Latest))
@@ -100,7 +98,7 @@ public sealed class Engine : IDisposable
             readiness.Add(client.Info.Id, await Valid(client));
         return readiness;
     }
-    async Task<IReadOnlyList<PatchPlan>> Prepare(Transaction transaction, PreparationSources sources,
+    async Task<(IReadOnlyList<PatchPlan>, Transaction)> Prepare(Transaction transaction, PreparationSources sources,
         IReadOnlyList<PatchPlan> patches, Hashes hashes)
     {
         progress.Report("检查更新所需空间…", true);
@@ -139,13 +137,14 @@ public sealed class Engine : IDisposable
         var windows = Resources.PlanReads(wanted, index);
         var providers = ResourcePreparation.Providers(catalog["cn"], wanted);
         OperationMetrics.Active.Value?.Next("build");
-        long remaining = plan.RequiredBytes;
         foreach (var client in plan.Clients)
         {
-            remaining -= client.RequiredBytes;
             var item = client.Item;
-            await Transactions.PrepareClient(item, transaction, () => clients.Build(client, sources, hashes, index, providers, windows,
-                runtime => Transactions.CheckSpace(checked(remaining + runtime))));
+            using (Native.HoldDirectory(item.Stage, item.StageId))
+            {
+                Transactions.MarkStage(item, transaction);
+                await clients.Build(client, sources, hashes, index, providers, windows);
+            }
             hashes.Save();
             demand.Finish(item.Region);
             if (wanted.Count == 0) continue;
@@ -155,7 +154,36 @@ public sealed class Engine : IDisposable
         }
         foreach (var item in transaction.Items)
             UpdateIndex(catalog, item.Region, item.Root);
-        return applied;
+        Context.TransactionBoundary("resources-prepared");
+        long remaining = plan.Clients.Sum(x => x.RuntimeBytes);
+        var proofs = new Dictionary<string, ClientProof>();
+        foreach (var client in plan.Clients)
+        {
+            var item = client.Item;
+            remaining -= client.RuntimeBytes;
+            using (Native.HoldDirectory(item.Stage, item.StageId))
+            {
+                if (!transaction.OwnsStage(item.Stage, item.Region, c.GameId))
+                    throw new IOException("暂存客户端归属发生变化。");
+                var originals = clients.CopyRuntime(client, catalog, bytes => Transactions.CheckSpace(checked(remaining + bytes)));
+                var info = c.Game.Client(item.Region);
+                var exe = catalog.ByName(item.Region)[c.Game.Normalize(info.Executable)];
+                string data = Paths.ReadPath(item.Stage, info.DataDirectory);
+                proofs.Add(item.Region, new(catalog[item.Region].Version, exe.Size, exe.Md5,
+                    Native.DirectoryId(data) ?? throw new IOException("暂存数据目录缺失。"), ClientProof.ConfigHash(item.Stage), originals, []));
+            }
+            Context.TransactionBoundary("prepared");
+        }
+        foreach (var patch in applied)
+        {
+            Context.BeforeWrite();
+            string next = c.Layout.ObjectPath(patch.Latest.Md5);
+            Native.LinkVerified(c.Layout.ObjectPath(patch.Previous.Md5), next, patch.Identity, replace: false);
+            foreach (var reference in patch.References)
+                proofs[reference.Client].Patches.Add(reference.Name, patch.Identity);
+        }
+        OperationMetrics.Active.Value?.Next("commit");
+        return (applied, Transactions.Commit(transaction, proofs, hashes));
     }
 
     void UpdateIndex(ManifestCatalog catalog, string region, string directory)

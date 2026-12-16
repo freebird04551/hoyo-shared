@@ -13,24 +13,15 @@ internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] part
     internal static int Limit(MemoryPolicy policy) => Math.Min(MaximumBytes, (policy.PayloadBytes - ScanBytes) / 3);
     internal sealed record Part(Chunk Chunk, byte[] Bytes);
     int next;
-    public static Task<PatchPayloads> Read(PatchPlan plan, IoScheduler io,
-        Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
-    {
-        if (plan.UndoBytes > MaximumBytes)
-            throw new ArgumentOutOfRangeException(nameof(plan));
-        return TryRead(plan, io, transfer, token) ?? throw new IOException("局部更新内存配额不足。");
-    }
     public static Task<PatchPayloads>? TryRead(PatchPlan plan, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         long bytes = plan.Changes.Sum(chunk => (long)chunk.Size);
-        if (bytes <= 0 || bytes > MaximumBytes || bytes != plan.UndoBytes || plan.Changes.Any(chunk => chunk.Size <= 0))
-        {
-            if (bytes > MaximumBytes && bytes == plan.UndoBytes)
-                return null;
+        if (bytes > MaximumBytes && bytes == plan.UndoBytes)
+            return null;
+        if (bytes <= 0 || bytes != plan.UndoBytes || plan.Changes.Any(chunk => chunk.Size <= 0))
             throw new ArgumentOutOfRangeException(nameof(plan));
-        }
         if (bytes > Limit(io.Policy))
             return null;
         // Reserve retained bytes, scanning scratch and both largest concurrent

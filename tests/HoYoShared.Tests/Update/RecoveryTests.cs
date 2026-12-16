@@ -104,7 +104,11 @@ internal static class RecoveryTests
                 File.WriteAllText(Path.Combine(item.Root, "config.ini"),
                     $"[General]\ngame_version=2.0.0\nchannel={client.Channel}\ngame_biz={client.RecordBiz}\n");
             }
-            Json.Write(layout.TransactionFile, transaction with { Phase = "committed" });
+            var proofs = items.ToDictionary(x => x.Region, x => new ClientProof("2.0.0", 7, Hashes.Digest("program"u8.ToArray()),
+                Native.DirectoryId(Path.Combine(x.Root, settings.Game.Client(x.Region).DataDirectory))!,
+                ClientProof.ConfigHash(x.Root), new() { ["original.dat"] = "" }, []));
+            var committed = transaction with { Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
+            Json.Write(layout.TransactionFile, committed);
             string marker = Path.Combine(last.Root, WorkspaceLayout.StageMarker);
             var owner = new StageMarker(WorkspaceLayout.MarkerTool, id, last.Region, gameId);
             Json.Write(marker, owner with { GameId = "foreign-game" });
@@ -121,20 +125,28 @@ internal static class RecoveryTests
             RetainsBackups("a missing committed executable");
             File.WriteAllText(exe, "");
             RetainsBackups("an empty committed executable");
+            File.WriteAllText(exe, "corrupt");
+            RetainsBackups("same-length executable corruption");
             File.WriteAllText(exe, "program");
             Directory.Move(data, data + ".missing");
             RetainsBackups("a missing committed data directory");
             Directory.Move(data + ".missing", data);
             File.WriteAllText(ini, config.Replace("2.0.0", ""));
             RetainsBackups("a missing committed version");
+            File.WriteAllText(ini, config.Replace("2.0.0", "1.0.0"));
+            RetainsBackups("a wrong nonempty committed version");
             File.WriteAllText(ini, config.Replace($"channel={info.Channel}", "channel=wrong"));
             RetainsBackups("a changed committed channel");
             File.WriteAllText(ini, config.Replace($"game_biz={info.RecordBiz}", ""));
             RetainsBackups("a missing committed game identifier");
             File.WriteAllText(ini, config);
-            Json.Write(layout.TransactionFile, unexpected with { Phase = "committed" });
+            Json.Write(layout.TransactionFile, committed with { ProofDigest = null });
+            RetainsBackups("missing cleanup evidence");
+            Json.Write(layout.TransactionFile, committed with { ProofDigest = new string('0', 64) });
+            RetainsBackups("corrupt cleanup evidence");
+            Json.Write(layout.TransactionFile, committed with { Items = unexpected.Items });
             RetainsBackups("an unexpected backup for a committed new client");
-            Json.Write(layout.TransactionFile, transaction with { Phase = "committed" });
+            Json.Write(layout.TransactionFile, committed);
             using (var changed = new Engine(settings, message =>
             {
                 if (message.StartsWith("清理本次更新备份")) File.Delete(exe);
@@ -153,7 +165,13 @@ internal static class RecoveryTests
                     TestRun.FailsWith<IOException>(changed.Transactions.Recover) && !Directory.Exists(first.Backup)
                     && !File.Exists(exe) && File.Exists(Path.Combine(last.Backup, "original.dat")) && File.Exists(layout.TransactionFile));
             File.WriteAllText(exe, "program");
-            engine.Transactions.Recover();
+            bool pinned = false;
+            using (var cleanup = new Engine(settings, message =>
+            {
+                if (message.StartsWith("清理本次更新备份"))
+                    pinned = TestRun.FailsWith<IOException>(() => File.OpenWrite(layout.TransactionFile).Dispose());
+            })) cleanup.Transactions.Recover();
+            tests.Check(gameId + " pins the validated transaction during backup removal", pinned);
             tests.Check(gameId + " clears only its committed backups after ownership is confirmed",
                 items.All(x => Directory.Exists(x.Root) && !Directory.Exists(x.Backup)) && !File.Exists(layout.TransactionFile));
         }
