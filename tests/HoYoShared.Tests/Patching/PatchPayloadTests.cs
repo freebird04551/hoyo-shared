@@ -152,16 +152,18 @@ internal static class PatchPayloadTests
         {
             using (var pin = hashes.HoldPatched(file, pinned, latest, latest.Md5, default))
             {
+                string unrelated = pinned + ".locked";
+                using (File.Open(unrelated, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    tests.Check("An unrelated sharing violation cannot borrow the protected patch",
+                        TestRun.FailsWith(() => hashes.VerifyForPublish(unrelated, latest),
+                            ex => ex is System.ComponentModel.Win32Exception { NativeErrorCode: 32 }));
                 using (var view = hashes.VerifyForPublish(pinned, latest))
                 {
                     tests.Check("An exclusive verified file lends a live publication view", view != null);
                     view!.Publish(alias, true);
                 }
-                bool blocked = false;
-                try
-                { using var writer = File.Open(pinned, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete); }
-                catch (IOException) { blocked = true; }
-                tests.Check("Disposing a borrowed view retains the original file protection", blocked && pin.HasLinks([pinned, alias]));
+                tests.Check("Disposing a borrowed view retains the original file protection",
+                    TestFixtures.WriterBlocked(pinned) && pin.HasLinks([pinned, alias]));
                 tests.Check("Held views reject a different declared digest", !hashes.Matches(pinned, latest with { Md5 = new string('f', 32) }));
                 using var forced = hashes.VerifyForPublish(alias, latest, true);
                 tests.Check("Forced verification still reads successfully through the protected file object", forced != null);

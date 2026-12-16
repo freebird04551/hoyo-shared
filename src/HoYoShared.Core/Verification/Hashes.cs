@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.Buffers;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -38,12 +39,16 @@ public sealed class Hashes : IDisposable
         token.ThrowIfCancellationRequested();
         if (!f.CanWrite && length >= 256L * 1024 * 1024)
         {
-            bool direct = DirectReader.Prefer(path, f.SafeFileHandle, length, token);
+            bool direct = DirectReader.Prefer(path, f.SafeFileHandle, token);
             f.Position = 0;
             if (direct)
             {
                 try
-                { string result = DirectReader.Digest(path, length, token, progress, Native.Stamp(f.SafeFileHandle).Id); stamp = tracker?.Probe(f.SafeFileHandle, path) ?? default; return result; }
+                {
+                    string result = DirectReader.Digest(path, length, token, progress, Native.Stamp(f.SafeFileHandle).Id);
+                    stamp = tracker?.Probe(f.SafeFileHandle, path, contentRead: true) ?? default;
+                    return result;
+                }
                 catch (Win32Exception error) when (error.NativeErrorCode is 1 or 50 or 87) { f.Position = 0; }
             }
         }
@@ -65,10 +70,17 @@ public sealed class Hashes : IDisposable
                 progress?.Invoke(read);
             }
             token.ThrowIfCancellationRequested();
-            stamp = tracker?.Probe(f.SafeFileHandle, path) ?? default;
+            stamp = tracker?.Probe(f.SafeFileHandle, path, contentRead: true) ?? default;
             return Convert.ToHexStringLower(hash.GetHashAndReset());
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+    // An equal-length edit can restore LastWriteTime within the same ChangeTime tick.
+    static VerifiedHash? ValidateRead(VerifiedHash? value, string path, SafeFileHandle? handle = null)
+    {
+        if (value?.ReadUsn is not { } sequence) return value;
+        using var opened = handle == null ? Native.TryOpenReadFile(path) : null;
+        return (handle ?? opened) is { } file && Native.FileUsn(file)?.Usn == sequence ? value : null;
     }
     public bool Matches(string p, Entry e, bool force = false, CancellationToken cancellation = default)
     {
@@ -86,7 +98,7 @@ public sealed class Hashes : IDisposable
         if (before == null || before.Length != e.Size)
             return false;
         lock (gate)
-            if (!force && !probe.Available && index.Get(before.Fingerprint) is { } cached)
+            if (!force && !probe.Available && ValidateRead(index.Get(before.Fingerprint), p) is { } cached)
                 return cached.Digest == e.Md5;
         string digest = ReadDigest(p, token, progress == null && !cancellation.CanBeCanceled ? null : read =>
         {
@@ -96,24 +108,45 @@ public sealed class Hashes : IDisposable
         cancellation.ThrowIfCancellationRequested();
         if (Native.TryStamp(p)?.Fingerprint != before.Fingerprint)
             throw new IOException("校验期间文件发生变化：" + e.Name);
-        Remember(before.Fingerprint, digest, e.Size, stamp.Key);
+        Remember(before.Fingerprint, digest, e.Size, stamp);
         return digest == e.Md5;
     }
-    void Remember(string key, string digest, long size, string? usnKey)
+    void Remember(string key, string digest, long size, UsnProbe probe, bool published = false)
     {
         lock (gate)
         {
-            index.Put(key, digest, size);
-            if (usnKey != null)
-                index.Put(usnKey, digest, size);
+            index.Put(key, digest, size, published, probe.ReadUsn);
+            if (probe.Key is { } usnKey)
+                index.Put(usnKey, digest, size, published);
             if (checkpoint.Elapsed >= CheckpointInterval)
                 Save();
         }
     }
+    // Hold the surviving name against writers until the removed name closes. Only carry
+    // over a digest already verified under the exact pre-unlink fingerprint or USN.
+    internal void RetireBackup(string path, string id, string survivor)
+    {
+        using var guard = Native.TryOpenReadFile(survivor, optional: true);
+        var before = guard == null ? null : Native.Stamp(guard);
+        if (guard == null || before == null || before.Id != id)
+        {
+            Native.DeleteName(path, id);
+            return;
+        }
+        var probe = usn.Probe(guard, survivor);
+        var key = probe.Available ? probe.Key : before.Fingerprint;
+        VerifiedHash? known;
+        lock (gate) known = key == null ? null : index.Cached(key);
+        known = ValidateRead(known, survivor, guard);
+        Native.DeleteName(path, id);
+        if (known is not { } value || value.Size != before.Length) return;
+        if (before.FingerprintAfterUnlink(guard) is { } fingerprint)
+            Remember(fingerprint, value.Digest, value.Size, usn.Published(guard, survivor), published: true);
+    }
     internal void LinkVerified(string source, string target, Entry entry)
     {
-        using var verified = VerifyForPublish(source, entry) ?? throw new IOException("发布来源校验失败：" + entry.Name);
-        verified.Publish(target, link: true);
+        using var file = OpenForVerification(source, entry, default);
+        if (file?.TryPublishLink(target) != true) throw new IOException("发布来源校验失败：" + entry.Name);
     }
     // The read path is only valid together with the resolved-name check on the opened handle.
     internal (string Path, VerifiedFile? File) OpenForScan(string root, string relative, Entry entry, CancellationToken cancellation)
@@ -125,10 +158,14 @@ public sealed class Hashes : IDisposable
     {
         token.ThrowIfCancellationRequested();
         cancellation.ThrowIfCancellationRequested();
-        var held = BorrowHeld(source, entry, cancellation, confirmPath);
-        if (held != null)
-            return held;
-        var handle = Native.TryOpenReadFile(source);
+        SafeFileHandle? handle;
+        try { handle = Native.TryOpenReadFile(source); }
+        catch (Win32Exception error) when (error.NativeErrorCode == 32)
+        {
+            // Only a live exclusive patch can lend its handle on a sharing violation.
+            if (BorrowHeld(source, entry, cancellation, confirmPath) is { } held) return held;
+            throw;
+        }
         if (handle == null) return null;
         FileStream? file = null;
         try
@@ -205,16 +242,17 @@ public sealed class Hashes : IDisposable
             }
         }
         string entryDigest => entry.Md5;
-        VerifiedHash? Cached()
+        bool? CachedMatch()
         {
+            VerifiedHash? cached;
             lock (owner.gate)
-                return Key is { } key ? owner.index.Get(key) : null;
+                cached = Key is { } key ? ValidateRead(owner.index.Get(key), source, file.SafeFileHandle) : null;
+            return cached is { } known ? known.Digest == entry.Md5 && known.Size == entry.Size : null;
         }
         internal bool? KnownMatch()
         {
             Current();
-            var cached = Cached();
-            return cached is { } known ? known.Digest == entry.Md5 && known.Size == entry.Size : null;
+            return CachedMatch();
         }
         bool CheckCore(bool force)
         {
@@ -224,23 +262,34 @@ public sealed class Hashes : IDisposable
                 return false;
             if (exclusive && !force)
             { Current(); return verified; }
-            VerifiedHash? cached = force ? null : Cached();
-            string digest;
-            if (cached != null)
-                digest = cached.Value.Digest;
-            else
+            if (!force && CachedMatch() is bool match)
             {
-                file.Position = 0;
-                digest = ReadDigest(file, source, owner.token, read =>
-                { cancellation.ThrowIfCancellationRequested(); owner.progress?.Invoke(entry, read); }, owner.usn, out stamp, info.Length);
+                Current();
+                return verified = match;
             }
+            file.Position = 0;
+            string digest = ReadDigest(file, source, owner.token, read =>
+            { cancellation.ThrowIfCancellationRequested(); owner.progress?.Invoke(entry, read); }, owner.usn, out stamp, info.Length);
             Current();
-            if (cached == null)
-                owner.Remember(info.Fingerprint, digest, info.Length, stamp.Key);
-            verified = digest == entry.Md5 && (cached == null || cached.Value.Size == entry.Size);
+            owner.Remember(info.Fingerprint, digest, info.Length, stamp);
+            return verified = digest == entry.Md5;
+        }
+        // Publish and HasLinks both recheck identity under this same writer-excluding handle.
+        bool CheckForLink()
+        {
+            if (parent != null || !SizeMatches || CachedMatch() is not bool match) return Check();
+            verified = match;
+            if (!verified) Current();
             return verified;
         }
-        public bool HasLinks(IReadOnlyList<string> paths)
+        public bool CheckShared(IEnumerable<string> paths) => CheckForLink() && HasLinks(paths);
+        public bool TryPublishLink(string target)
+        {
+            if (!CheckForLink()) return false;
+            Publish(target, link: true);
+            return true;
+        }
+        public bool HasLinks(IEnumerable<string> paths)
         {
             if (!verified)
                 throw new InvalidOperationException("文件尚未校验。");
@@ -249,7 +298,7 @@ public sealed class Hashes : IDisposable
                 owner.token.ThrowIfCancellationRequested();
                 cancellation.ThrowIfCancellationRequested();
                 if (Native.TryStamp(path, confirmPath: true)?.ContentStamp != info.ContentStamp)
-                    return false;
+                { Current(); return false; }
             }
             Current();
             return true;
@@ -263,11 +312,43 @@ public sealed class Hashes : IDisposable
                 Native.LinkVerified(source, target, info.Id);
             else
                 Native.MovePrivateFile(source, target, info.Id, replace);
-            var after = Native.TryStamp(target) ?? throw new IOException("发布目标丢失。");
-            if (after.Id != info.Id)
-                throw new IOException("发布目标在处理期间发生变化：" + entry.Name);
-            owner.Remember(after.Fingerprint, entry.Md5, entry.Size, owner.usn.Probe(file.SafeFileHandle, target).Key);
+            RememberPublication(target);
             published = true;
+        }
+        void RememberPublication(string target)
+        {
+            var after = Native.TryStamp(target) ?? throw new IOException("发布目标丢失。");
+            if (after.ContentStamp != info.ContentStamp)
+                throw new IOException("发布目标在处理期间发生变化：" + entry.Name);
+            owner.Remember(after.Fingerprint, entry.Md5, entry.Size, owner.usn.Published(file.SafeFileHandle, target), published: true);
+        }
+        bool AcceptHandoff(Native.FileStamp previous, UsnProbe journal)
+        {
+            if (info.Id != previous.Id) return false;
+            if (info == previous && (!journal.Available || journal.Key != null && journal == stamp))
+                return verified = true;
+            return Check(force: true);
+        }
+        public VerifiedFile RetirePatch(string next)
+        {
+            Current();
+            var last = Native.Stamp(file.SafeFileHandle);
+            var journal = owner.usn.Probe(file.SafeFileHandle, source);
+            // The writer pins the old name. Hand off to the surviving name before
+            // unlinking, or NTFS can defer the final ChangeTime until writer close.
+            Dispose();
+            var survivor = owner.OpenForVerification(next, entry, cancellation, confirmPath: true)
+                ?? throw new IOException("共享更新目标丢失。");
+            try
+            {
+                if (!survivor.AcceptHandoff(last, journal))
+                    throw new IOException("共享文件在提交期间发生变化。");
+                Native.DeleteName(source, info.Id);
+                survivor.Current();
+                survivor.RememberPublication(next);
+                return survivor;
+            }
+            catch { survivor.Dispose(); throw; }
         }
         public void Dispose()
         {
@@ -294,7 +375,7 @@ public sealed class Hashes : IDisposable
         foreach (string file in files)
         {
             token.ThrowIfCancellationRequested();
-            if (Native.TryStat(file) is { } info)
+            if (Native.TryStat(file, confirmPath: true) is { } info)
             {
                 observed?.Invoke(info);
                 live.Add(info.Fingerprint);
@@ -302,10 +383,7 @@ public sealed class Hashes : IDisposable
                     live.Add(key);
             }
         }
-        lock (gate)
-        {
-            index.Keep(live);
-        }
+        lock (gate) index.Keep(live);
     }
     public void Dispose() { lock (gate) { try { index.Dispose(); } finally { usn.Dispose(); } } }
 }

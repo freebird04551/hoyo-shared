@@ -5,7 +5,6 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    WorkspaceLayout layout => context.Layout;
     public void SaveInstalled(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes)
     {
         var cachedManifests = metadata.Values.SelectMany(x => x.CachedManifests).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -13,7 +12,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         {
             ct.ThrowIfCancellationRequested();
             progress.Report("保存已安装资源清单：" + client.Info.Name, true);
-            Json.WriteIfChanged(layout.Manifest(client.Info.Id), metadata[client.Info.Id] with { CachedManifests = cachedManifests }, ct);
+            Json.WriteIfChanged(c.Layout.Manifest(client.Info.Id), metadata[client.Info.Id] with { CachedManifests = cachedManifests }, ct);
         }
         resources.Index.Prune(c.Clients.Select(client => client.Directory).ToArray());
         progress.Report("保存已完成的校验记录…", true);
@@ -38,7 +37,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     {
         using var guard = WorkspaceLease.Acquire(c);
         c.EnsureCurrent();
-        var pending = Transaction.Read(layout);
+        var pending = Transaction.Read(c.Layout);
         using (var patches = new SharedPatches(c)) patches.ValidateJournal(pending?.Id);
         OperationMetrics.Active.Value?.Next("check");
         var verification = new VerificationProgress(context.Log);
@@ -47,13 +46,12 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         List<ClientCheck> results = [];
         foreach (var client in c.ClientsCnFirst)
         {
-            var meta = Manifest.ReadInstalled(c, client.Info.Id);
-            if (meta == null)
+            if (Manifest.ReadInstalled(c, client.Info.Id) is not { Files: var selected } meta)
             {
                 results.Add(new(client.Info.Id, Paths.Version(client.Directory), null, null, []));
                 continue;
             }
-            var files = meta.Files.ToList();
+            var files = selected as IReadOnlyList<Entry> ?? selected.ToList();
             var checkedFiles = await scan.Run(client.Directory, files,
                 (full ? "完整校验" : "本地检查") + client.Info.Name, full, false, ct);
             List<string> failed = files.Where((_, at) => !checkedFiles[at]).Select(entry => entry.Name).ToList();
@@ -95,18 +93,19 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         using var guard = WorkspaceLease.Acquire(c);
         c.EnsureCurrent();
         Library.ValidateOwnership(c);
-        if (File.Exists(layout.TransactionFile))
+        if (File.Exists(c.Layout.TransactionFile))
             throw new IOException("有未完成的更新，请先继续更新。");
         using (var patches = new SharedPatches(c)) patches.ValidateJournal(null);
         progress.Report("扫描并清理已识别的下载缓存…", true);
-        var metadata = c.Clients.Select(x => (x.Id, Manifest: Manifest.ReadInstalled(c, x.Id)))
-            .Where(x => x.Manifest != null).ToDictionary(x => x.Id, x => x.Manifest!);
+        var metadata = new Dictionary<string, Manifest>();
+        foreach (var client in c.Clients)
+            if (Manifest.ReadInstalled(c, client.Id) is { } manifest) metadata.Add(client.Id, manifest);
         bool complete = metadata.Count == c.Clients.Count;
         long size = CacheMaintenance.Run(c, complete ? metadata.Values.ToArray() : [], true, ct, message => progress.Report(message));
         size += resources.Rebuilds.Clear(ct, message => progress.Report(message));
         if (complete)
         {
-            string path = layout.VerificationDatabase;
+            string path = c.Layout.VerificationDatabase;
             long before = File.Exists(path) ? new FileInfo(path).Length : 0;
             using var hashes = new Hashes(c.DataDir, ct);
             hashes.Keep(CurrentHashFiles(metadata));
@@ -119,12 +118,17 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     IEnumerable<string> CurrentHashFiles(IReadOnlyDictionary<string, Manifest> metadata)
     {
         foreach (var client in c.Clients)
+        {
+            if (!Paths.Equal(Paths.Canonical(client.Directory), client.Directory))
+                throw new IOException("客户端目录发生变化：" + client.Directory);
             foreach (var file in metadata[client.Id].Files)
             {
                 context.BeforeWrite();
-                yield return Paths.Safe(client.Directory, file.Name);
+                // Keep verifies the final path on the same handle that supplies the fingerprint.
+                yield return Paths.ReadPath(client.Directory, file.Name);
             }
-        foreach (string file in Paths.Files(layout.Objects, ct))
+        }
+        foreach (string file in Paths.Files(c.Layout.Objects, ct))
         {
             context.BeforeWrite();
             yield return file;

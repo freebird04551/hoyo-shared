@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 
 namespace HoYoShared.Core;
 
-internal readonly record struct VerifiedHash(string Digest, long Size);
+internal readonly record struct VerifiedHash(string Digest, long Size, long? ReadUsn = null);
 
 // Only changed rows are committed; unchanged checks never rewrite the index.
 internal sealed class HashIndex(string directory) : IDisposable
@@ -87,10 +87,17 @@ internal sealed class HashIndex(string directory) : IDisposable
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { DiscardCorruptCache(); return null; }
     }
-    public void Put(string key, string digest, long size)
+    public VerifiedHash? Cached(string key) =>
+        pending.TryGetValue(key, out var value) ? value : lookups.GetValueOrDefault(key);
+
+    public void Put(string key, string digest, long size, bool published = false, long? readUsn = null)
     {
-        var value = new VerifiedHash(digest, size);
-        if (Get(key) != value) pending[key] = value;
+        var value = new VerifiedHash(digest, size, readUsn);
+        // Only digest and size persist. Keep the extra read evidence in memory.
+        var old = published ? Cached(key) : Get(key);
+        if (old is not { } prior || prior.Digest != digest || prior.Size != size || pending.ContainsKey(key))
+            pending[key] = value;
+        else if (prior.ReadUsn != readUsn) CacheLookup(key, value);
     }
     void CacheLookup(string key, VerifiedHash? value)
     {

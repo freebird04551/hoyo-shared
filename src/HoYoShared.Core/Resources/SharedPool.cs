@@ -22,7 +22,6 @@ internal sealed class SharedPool(WorkspaceContext context)
         context.BeforeWrite(true);
         context.Log($"整理{c.ScopeName}共享资源关系…");
         var groups = catalog.SharedGroups().ToArray();
-        int shared = 0;
         long bytes = 0, savedBytes = 0;
         progress.StartCount("整理共享资源", groups.Length, "组");
         try
@@ -35,7 +34,6 @@ internal sealed class SharedPool(WorkspaceContext context)
                 {
                     for (int i = 0; i < batch.Length; i++)
                     {
-                        ct.ThrowIfCancellationRequested();
                         context.BeforeWrite();
                         var first = batch[i].First().Entry;
                         guards[i] = hashes.OpenForScan(c.SharedDir, WorkspaceLayout.ObjectName(first.Md5), first, ct).File;
@@ -45,8 +43,8 @@ internal sealed class SharedPool(WorkspaceContext context)
                     {
                         var group = batch[i];
                         var guard = guards[i];
-                        if (guard == null || !guard.Check() || !guard.HasLinks(group.Select(x =>
-                            Paths.ReadPath(c.ClientDirectory(x.Client), x.Entry.Name)).ToArray()))
+                        if (guard == null || !guard.CheckShared(group.Select(x =>
+                            Paths.ReadPath(c.ClientDirectory(x.Client), x.Entry.Name))))
                             repairs.Add(i);
                     }
                 }
@@ -56,7 +54,6 @@ internal sealed class SharedPool(WorkspaceContext context)
                 foreach (int index in repairs) Repair(batch[index], hashes);
                 foreach (var group in batch)
                 {
-                    shared++;
                     bytes += group.Key.Size;
                     savedBytes += (group.Count() - 1) * group.Key.Size;
                     progress.Advance($"已共享 {bytes / 1073741824.0:F2} GiB · {group.First().Entry.Name}");
@@ -64,7 +61,7 @@ internal sealed class SharedPool(WorkspaceContext context)
             }
         }
         finally { progress.EndStage(); }
-        return new(version, shared, bytes, savedBytes);
+        return new(version, groups.Length, bytes, savedBytes);
     }
     void Repair(IEnumerable<(string Client, Entry Entry)> group, Hashes hashes)
     {
@@ -80,7 +77,7 @@ internal sealed class SharedPool(WorkspaceContext context)
     }
     public void Collect()
     {
-        string root = context.Layout.Objects;
+        string root = c.Layout.Objects;
         if (!Directory.Exists(root))
             return;
         progress.Report("检查可清理的共享资源…", true);

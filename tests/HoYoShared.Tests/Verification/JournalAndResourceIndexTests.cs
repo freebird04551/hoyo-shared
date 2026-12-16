@@ -24,7 +24,7 @@ internal static class JournalAndResourceIndexTests
         Entry One(string name, int i) => new() { Name = name, Size = 4096, Md5 = parts[i].Md5, Chunks = [parts[i]] };
         var targets = new[] { One("a", 0), One("b", 1) };
         var candidates = new Dictionary<(string, int), List<LocalChunk>> { [(parts[0].Md5, 4096)] = [new(sourcePath, 0)], [(parts[1].Md5, 4096)] = [new(sourcePath, 4096)] };
-        var windows = TaskReadPlan.Create(targets, candidates, 8192);
+        var windows = TaskReadPlan.Create(TestFixtures.ChunkKeys(targets), candidates, 8192);
         int reads = 0;
         using (var reader = new LocalChunkReader { ReadIssued = (_, _) => reads++ })
         {
@@ -141,22 +141,25 @@ internal static class JournalAndResourceIndexTests
         foreach (var entry in entries)
             File.WriteAllBytes(Paths.Safe(scanRoot, entry.Name), content.AsSpan(entry == entries[0] ? 0 : 4096, 4096));
         var journal = new TestJournal();
-        int hashed = 0;
         using var resource = new ResourceIndex(scanData);
-        async Task<bool[]> Scan(bool full = false, Action<Entry, long>? observe = null)
+        async Task<(bool[] Results, int Hashed)> Scan(bool full = false, Action? onFirstRead = null, ResourceIndex? index = null)
         {
-            using var hashes = new Hashes(scanData, progress: (entry, read) => { if (read == 0) Interlocked.Increment(ref hashed); observe?.Invoke(entry, read); });
-            return await new VerificationScan(hashes, io, new(_ => { }), resource, journal).Run(scanRoot, entries, "核对", full, false, default);
+            int hashed = 0;
+            using var hashes = new Hashes(scanData, progress: (_, read) =>
+            {
+                if (read == 0 && Interlocked.Increment(ref hashed) == 1) onFirstRead?.Invoke();
+            });
+            var scan = new VerificationScan(hashes, io, new(_ => { }), index ?? resource, journal);
+            return (await scan.Run(scanRoot, entries, "核对", full, false, default), hashed);
         }
-        tests.Check("A first journal-aware scan establishes a checked baseline", (await Scan()).All(ok => ok) && hashed == 2);
+        tests.Check("A first journal-aware scan establishes a checked baseline", await Scan() is ([true, true], 2));
         string snapshotFingerprint = Native.Stat(Path.Combine(scanData, "resources.db")).Fingerprint;
-        hashed = 0;
-        tests.Check("Covered unchanged files skip content verification on the next invocation", (await Scan()).All(ok => ok) && hashed == 0);
+        tests.Check("Covered unchanged files skip content verification on the next invocation", await Scan() is ([true, true], 0));
         tests.Check("An unchanged journal checkpoint does not rewrite its metadata database", Native.Stat(Path.Combine(scanData, "resources.db")).Fingerprint == snapshotFingerprint);
         journal.Point = journal.Point with { Next = 15 };
         journal.Changes = [new("unrelated", "elsewhere", "x", 1)];
         tests.Check("An unrelated change advances only the scan cursor without hashing",
-            (await Scan()).All(ok => ok) && hashed == 0 && resource.Snapshot<JournalPoint>(scanRoot + "|cursor")!.Next == 15);
+            await Scan() is ([true, true], 0) && resource.Snapshot<JournalPoint>(scanRoot + "|cursor")!.Next == 15);
         string changed = Paths.Safe(scanRoot, "sub/b");
         DateTime stamp = File.GetLastWriteTimeUtc(changed);
         string changedId = Native.Stat(changed).Id;
@@ -164,21 +167,34 @@ internal static class JournalAndResourceIndexTests
         File.SetLastWriteTimeUtc(changed, stamp);
         journal.Changes = [new(changedId, Native.Stat(Path.Combine(scanRoot, "sub")).Id, "b", 1)];
         journal.Point = journal.Point with { Next = 20 };
-        hashed = 0;
-        var changedResults = await Scan();
-        tests.Check("Journal dirtiness forces content verification even when a timestamp was restored", changedResults[0] && !changedResults[1] && hashed == 1);
+        tests.Check("Journal dirtiness forces content verification even when a timestamp was restored",
+            await Scan() is ([true, false], 1));
+        journal.Changes = [];
+        tests.Check("A failed full verification detects unreported edits and preserves the old cursor",
+            await Scan(true) is ([true, false], 2) && resource.Snapshot<JournalPoint>(scanRoot + "|cursor")!.Next == 15);
         journal.Lost = true;
-        hashed = 0;
-        changedResults = await Scan();
-        tests.Check("Lost journal coverage forces a full fresh scan instead of trusting old timestamps", !changedResults[1] && hashed == 2);
+        tests.Check("Lost journal coverage forces a full fresh scan instead of trusting old timestamps",
+            await Scan() is ([true, false], 2));
         File.WriteAllBytes(changed, content[4096..]);
         journal.Lost = false;
-        journal.Changes = [];
         journal.Point = journal.Point with { Id = 2, Next = 30 };
-        hashed = 0;
-        tests.Check("A recreated journal rebuilds the scan baseline", (await Scan()).All(ok => ok) && hashed == 2);
-        hashed = 0;
-        tests.Check("Explicit full verification never skips journal-covered files", (await Scan(true)).All(ok => ok) && hashed == 2);
+        tests.Check("A recreated journal rebuilds the scan baseline", await Scan() is ([true, true], 2));
+        var metrics = OperationMetrics.Active.Value = new OperationMetrics();
+        try
+        {
+            var scan = new IncrementalScan(scanRoot, resource, journal);
+            tests.Check("Full verification preparation does not query old snapshots",
+                scan.Prepare(entries, new bool[entries.Length], true, default) == 0 && metrics.SqlReads == 0);
+        }
+        finally { OperationMetrics.Active.Value = null; }
+        journal.Point = journal.Point with { Next = 31 };
+        tests.Check("Explicit full verification never skips journal-covered files",
+            await Scan(true, () => journal.Point = journal.Point with { Next = 32 }) is ([true, true], 2));
+        tests.Check("Full verification publishes the cursor captured before content reads",
+            resource.Snapshot<JournalPoint>(scanRoot + "|cursor")!.Next == 31);
+        using (var foreign = new ResourceIndex(foreignDir))
+            tests.Check("Publishing a full verification snapshot leaves a foreign database untouched",
+                await Scan(true, index: foreign) is ([true, true], 2) && Hashes.Digest(foreignPath) == foreignDigest);
         string sub = Path.Combine(scanRoot, "sub"), oldSubId = Native.Stat(sub).Id;
         Directory.Move(sub, sub + "-old");
         Directory.CreateDirectory(sub);
@@ -186,9 +202,7 @@ internal static class JournalAndResourceIndexTests
         File.WriteAllBytes(Path.Combine(sub, "b"), new byte[4096]);
         journal.Point = journal.Point with { Next = 40 };
         journal.Changes = [new(oldSubId, Native.Stat(scanRoot).Id, "sub", 0x2000)];
-        hashed = 0;
-        changedResults = await Scan();
-        tests.Check("A replaced directory invalidates all expected descendants", changedResults[0] && !changedResults[1] && hashed == 2);
+        tests.Check("A replaced directory invalidates all expected descendants", await Scan() is ([true, false], 2));
         File.WriteAllBytes(Path.Combine(sub, "b"), content[4096..]);
         await Scan();
         journal.Changes = [];
@@ -205,28 +219,24 @@ internal static class JournalAndResourceIndexTests
         File.SetLastWriteTimeUtc(a, stamp);
         journal.Point = journal.Point with { Next = 60 };
         journal.Changes = [new(Native.Stat(a).Id, Native.Stat(aliases).Id, "a", 1)];
-        hashed = 0;
-        changedResults = await Scan();
-        tests.Check("One changed physical identity invalidates every tracked hardlink alias", changedResults.All(ok => !ok) && hashed == 2);
+        tests.Check("One changed physical identity invalidates every tracked hardlink alias", await Scan() is ([false, false], 2));
         File.WriteAllBytes(a, content[..4096]);
         journal.Changes = [];
         journal.Point = new(3, 0, 70);
-        int changedDuring = 0;
-        await Scan(observe: (_, read) => { if (read == 0 && Interlocked.Exchange(ref changedDuring, 1) == 0) { journal.Point = journal.Point with { Next = 80 }; journal.Changes = [new(Native.Stat(a).Id, Native.Stat(aliases).Id, "a", 1)]; } });
+        await Scan(onFirstRead: () =>
+        {
+            journal.Point = journal.Point with { Next = 80 };
+            journal.Changes = [new(Native.Stat(a).Id, Native.Stat(aliases).Id, "a", 1)];
+        });
         tests.Check("Scan checkpoints retain the starting cursor when changes arrive during verification", resource.Snapshot<JournalPoint>(scanRoot + "|cursor")!.Next == 70);
-        hashed = 0;
-        await Scan();
-        tests.Check("Changes made during the previous scan are checked on the next invocation", hashed == 2);
+        tests.Check("Changes made during the previous scan are checked on the next invocation", (await Scan()).Hashed == 2);
         journal.Unavailable = true;
-        hashed = 0;
-        await Scan();
-        tests.Check("Losing journal permissions verifies afresh and retires the unusable checkpoint", hashed == 2 && resource.Snapshot<JournalPoint>(scanRoot + "|cursor") == null);
+        tests.Check("Losing journal permissions verifies afresh and retires the unusable checkpoint", (await Scan()).Hashed == 2 && resource.Snapshot<JournalPoint>(scanRoot + "|cursor") == null);
         journal.Unavailable = false;
         journal.Changes = [];
         entries = [One("aliases\\a", 0), One("aliases\\b", 0)];
         await Scan();
-        hashed = 0;
-        tests.Check("Windows separators use the same journal identity namespace as manifest slashes", (await Scan()).All(ok => ok) && hashed == 0);
+        tests.Check("Windows separators use the same journal identity namespace as manifest slashes", await Scan() is ([true, true], 0));
         string aliasesId = Native.Stat(aliases).Id;
         Directory.Move(aliases, aliases + "-previous");
         Directory.CreateDirectory(aliases);
@@ -234,8 +244,7 @@ internal static class JournalAndResourceIndexTests
         File.WriteAllBytes(Path.Combine(aliases, "b"), new byte[4096]);
         journal.Point = journal.Point with { Next = 90 };
         journal.Changes = [new(aliasesId, Native.Stat(scanRoot).Id, "aliases", 0x2000)];
-        hashed = 0;
-        tests.Check("Directory replacement also invalidates normalized Windows-style paths", !(await Scan())[1] && hashed == 2);
+        tests.Check("Directory replacement also invalidates normalized Windows-style paths", await Scan() is ([true, false], 2));
         var record = Record(2, 9, 3, 12, "资源.blk");
         var parsed = ChangeJournal.Parse(record, "7", 10, 20);
         tests.Check("USN records retain file identity, parent identity and Unicode names", parsed is [{ Id: "7:9", Parent: "7:3", Name: "资源.blk" }]);

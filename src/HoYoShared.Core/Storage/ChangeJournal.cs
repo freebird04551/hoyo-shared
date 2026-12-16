@@ -27,7 +27,7 @@ internal sealed class ChangeJournal : IChangeJournal
         string serial = Native.Stat(root).Id.Split(':')[0];
         var result = new List<FileChange>();
         long start = previous.Next;
-        byte[] query = new byte[40], output = new byte[64 * 1024];
+        byte[] query = new byte[40], output = start < current.Next ? new byte[64 * 1024] : [];
         BinaryPrimitives.WriteUInt32LittleEndian(query.AsSpan(8), uint.MaxValue);
         BinaryPrimitives.WriteUInt64LittleEndian(query.AsSpan(32), current.Id);
         int bytes = 0;
@@ -93,12 +93,15 @@ internal sealed class ChangeJournal : IChangeJournal
 public static partial class Native
 {
     internal static SafeFileHandle OpenJournal(string root) => OpenVolume(VolumeRoot(root), 0x80000000);
+    internal static ulong? JournalId(SafeFileHandle handle, out byte[] output)
+    {
+        output = new byte[80];
+        return DeviceIoControl(handle, 0x000900f4, null, 0, output, output.Length, out int length, IntPtr.Zero) && length >= 56
+            ? BitConverter.ToUInt64(output) : null;
+    }
     internal static JournalPoint? JournalPoint(SafeFileHandle handle)
     {
-        byte[] output = new byte[80];
-        if (!DeviceIoControl(handle, 0x000900f4, null, 0, output, output.Length, out int length, IntPtr.Zero) || length < 56)
-            return null;
-        ulong id = BitConverter.ToUInt64(output);
+        if (JournalId(handle, out var output) is not ulong id) return null;
         long first = BitConverter.ToInt64(output, 8), next = BitConverter.ToInt64(output, 16);
         return id != 0 && first >= 0 && next >= first ? new(id, first, next) : null;
     }

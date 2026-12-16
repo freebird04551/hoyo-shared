@@ -16,6 +16,12 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
         int skipped = 0;
         try
         {
+            // Full verification needs the starting cursor, never the previous snapshot.
+            if (full)
+            {
+                point = journal.Capture(root);
+                return 0;
+            }
             var previous = index.Snapshot<ScanSnapshot>(root + "|files", out bool hadFiles);
             var cursor = index.Snapshot<JournalPoint>(root + "|cursor", out bool hadCursor);
             RequireFresh = hadFiles || hadCursor;
@@ -23,7 +29,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             if (point == null)
                 return skipped;
             RequireFresh = true;
-            if (previous is not { Schema: 1, Files: not null, Directories: not null } || cursor == null || previous.RootId != Native.Stat(root).Id || full)
+            if (previous is not { Schema: 1, Files: not null, Directories: not null } || cursor == null || previous.RootId != Native.Stat(root).Id)
                 return skipped;
             if (previous.Files.Count > 200000 || previous.Directories.Count > 200000 ||
                 previous.Files.Values.Any(file => file == null || string.IsNullOrEmpty(file.Id) || !Hashes.IsDigest(file.Digest) || file.Size < 0))

@@ -13,10 +13,8 @@ internal static class DirectReader
     const int Page = 1024 * 1024;
     static readonly ConcurrentDictionary<string, bool> choices = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, byte> calibrating = new(StringComparer.OrdinalIgnoreCase);
-    public static bool Prefer(string path, SafeFileHandle buffered, long length, CancellationToken token)
+    public static bool Prefer(string path, SafeFileHandle buffered, CancellationToken token)
     {
-        if (length < 256L * 1024 * 1024)
-            return false;
         string volume = Native.VolumeRoot(path);
         if (choices.TryGetValue(volume, out bool known))
             return known;

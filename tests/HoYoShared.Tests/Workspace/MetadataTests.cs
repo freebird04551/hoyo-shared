@@ -28,6 +28,12 @@ internal static class MetadataTests
                 TestRun.FailsWith<IOException>(() => Paths.Safe(root, "link/a.blk")));
             tests.Check("Combined file metadata rejects reparse points instead of following them",
                 TestRun.FailsWith<IOException>(() => Native.TryStat(link)));
+            File.WriteAllBytes(Path.Combine(target, "a.blk"), [1]);
+            using var pruning = new Hashes(Path.Combine(root, "Pruning"));
+            tests.Check("Retention rejects a redirected parent even if the leaf is a regular file",
+                TestRun.FailsWith<IOException>(() => pruning.Keep([Path.Combine(link, "a.blk")])));
+            tests.Check("Retention never follows a reparse point at the leaf",
+                TestRun.FailsWith<IOException>(() => pruning.Keep([link])));
         }
         finally { Directory.Delete(link); }
 

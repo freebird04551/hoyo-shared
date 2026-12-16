@@ -88,6 +88,64 @@ internal static class BatchedVerificationTests
             tests.Check("Common identity never substitutes for a valid resource checksum", !AlreadyShared(pool, [cn, global], entries[0]));
             tests.Check("A missing shared object falls back to normal preparation", !AlreadyShared(Path.Combine(root, "absent"), [cn, global], entries[0]));
         }
+        string live = Path.Combine(root, "live"), backup = Path.Combine(root, "old");
+        string cache = Path.Combine(root, "Retired");
+        File.WriteAllBytes(live, bytes);
+        using (var hashes = new Hashes(cache))
+        {
+            bool CurrentEvidence()
+            {
+                using var tracker = new UsnTracker();
+                using var handle = Native.TryOpenReadFile(live)!;
+                var probe = tracker.Probe(handle, live, contentRead: true);
+                var index = (HashIndex)typeof(Hashes).GetField("index", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic)!.GetValue(hashes)!;
+                return index.Cached(probe.Key ?? Native.Stamp(handle).Fingerprint) is { } known && known.ReadUsn == probe.ReadUsn;
+            }
+            hashes.LinkVerified(live, backup, entries[0]);
+            tests.Check("Publishing a hard link keeps the final journal evidence", CurrentEvidence());
+            tests.Check("An unchanged staged file is verified before the original is retired", hashes.Matches(live, entries[0]));
+            hashes.Save();
+            hashes.RetireBackup(backup, Native.Stat(backup).Id, live);
+            tests.Check("Backup retirement refreshes the surviving file's journal evidence", CurrentEvidence());
+        }
+        int extraReads = 0;
+        using (var hashes = new Hashes(cache, progress: (_, _) => extraReads++))
+        {
+            tests.Check("A new operation reuses the surviving link without rehashing", !File.Exists(backup)
+                && hashes.Matches(live, entries[0]) && extraReads == 0);
+            Native.Link(live, backup);
+            if (!hashes.Matches(live, entries[0])) throw new IOException();
+            var stamp = File.GetLastWriteTimeUtc(live);
+            File.WriteAllBytes(live, new byte[bytes.Length]);
+            File.SetLastWriteTimeUtc(live, stamp);
+            hashes.RetireBackup(backup, Native.Stat(backup).Id, live);
+            tests.Check("Retiring a modified link never transfers a stale cached digest", !hashes.Matches(live, entries[0]));
+        }
+        Native.Link(live, backup);
+        using (var guard = Native.TryOpenReadFile(live)!)
+        {
+            var before = Native.Stamp(guard);
+            long written = File.GetLastWriteTimeUtc(live).ToFileTimeUtc();
+            tests.Check("Shared fingerprints retain the persisted ID, length, write and change times",
+                before.Fingerprint == $"{before.Id}:{bytes.Length}:{written}:{before.Change}");
+            Native.DeleteName(backup, before.Id);
+            tests.Check("A refresh on the pinned survivor agrees with a fresh independent fingerprint",
+                before.FingerprintAfterUnlink(guard) == Native.TryStamp(live)!.Fingerprint);
+            tests.Check("A different length or write time disallows digest transfer on the same handle",
+                (before with { Length = before.Length + 1 }).FingerprintAfterUnlink(guard) == null
+                && (before with { LastWrite = written - 1 }).FingerprintAfterUnlink(guard) == null);
+        }
+        Native.Link(live, backup);
+        using (var hashes = new Hashes(cache))
+        {
+            string scanned = Native.Stat(backup).Id;
+            Native.DeleteName(backup, scanned);
+            File.WriteAllBytes(backup, bytes);
+            tests.Check("A matching survivor cannot authorize deletion of a replaced backup",
+                TestRun.FailsWith<IOException>(() => hashes.RetireBackup(backup, scanned, live))
+                && File.ReadAllBytes(backup).SequenceEqual(bytes) && Native.Stat(live).Id == scanned);
+        }
         string source = Path.Combine(root, "window"); File.WriteAllBytes(source, bytes);
         ReadOnlyMemory<byte> first, second;
         using (var reader = new LocalChunkReader())

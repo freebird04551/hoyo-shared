@@ -11,6 +11,26 @@ internal static class HashIndexTests
         string digest = Hashes.Digest([1, 2, 3]);
         using (var index = new HashIndex(data)) { index.Put("first", digest, 3); index.Put("second", digest, 3); index.Save(); }
         tests.Check("Incremental hash transactions persist distinct physical records", TestDatabase.PhysicalHashes(path).Count == 2);
+        string published = Path.Combine(root, "Published");
+        using (var index = new HashIndex(published))
+        {
+            index.Put("old", digest, 3, readUsn: 123);
+            index.Save();
+            tests.Check("File-only USN evidence survives an in-process checkpoint", index.Cached("old")?.ReadUsn == 123);
+            var metrics = OperationMetrics.Active.Value = new OperationMetrics();
+            try
+            {
+                for (int i = 0; i < 128; i++) index.Put("new" + i, digest, 3, published: true);
+                index.Save();
+                tests.Check("Publishing new fingerprints avoids one SQLite lookup per link", metrics.SqlReads == 0);
+            }
+            finally { OperationMetrics.Active.Value = null; }
+        }
+        using (var index = new HashIndex(published))
+        {
+            tests.Check("Batched publications persist verified results across operations", index.Get("new127") == new VerifiedHash(digest, 3));
+            tests.Check("A file USN without a journal identity never becomes persistent evidence", index.Get("old") == new VerifiedHash(digest, 3));
+        }
         string lazy = Path.Combine(root, "Lazy");
         using (var index = new HashIndex(lazy)) { index.Prepare(["missing"]); tests.Check("Preparing a scan without a cache creates no database", !Directory.Exists(lazy)); }
         string empty = Path.Combine(root, "Empty"); Directory.CreateDirectory(empty);

@@ -31,7 +31,7 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
                 || previous.Directories.Length > Limit || previous.Ancestors.Length > Limit || previous.Files.Length > Limit)
                 return false;
             foreach (string root in roots)
-                if (!previous.Roots.TryGetValue(root, out string? identity) || DirectoryIdentity(root) != identity)
+                if (!previous.Roots.TryGetValue(root, out string? identity) || Native.DirectoryId(root) != identity)
                     return false;
             var changes = journal.Read(settings.Root, previous.Point, point, token);
             if (changes == null)
@@ -69,23 +69,23 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
             foreach (string root in roots)
             {
                 token.ThrowIfCancellationRequested();
-                identities[root] = DirectoryIdentity(root);
+                identities[root] = Native.DirectoryId(root);
                 var pending = new Stack<string>();
-                if (Directory.Exists(root))
+                if (identities[root] != null)
                     pending.Push(root);
                 while (pending.TryPop(out string? directory))
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!Paths.Equal(directory, Paths.Canonical(directory)))
+                    if (Native.DirectoryId(directory) is not { } id)
                         return;
-                    directories.Add(Native.Stat(directory).Id);
+                    directories.Add(id);
                     if (directories.Count > Limit)
                         return;
                     foreach (string child in Directory.EnumerateDirectories(directory))
                         pending.Push(Paths.Safe(directory, Path.GetFileName(child)));
                 }
                 for (string? parent = Path.GetDirectoryName(root); parent != null; parent = Path.GetDirectoryName(parent))
-                    if (DirectoryIdentity(parent) is { } identity)
+                    if (Native.DirectoryId(parent) is { } identity)
                         ancestors.Add(identity);
             }
             var snapshot = new MaintenanceSnapshot(1, signature, point, identities,
@@ -95,17 +95,5 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6 or 8) { }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { }
-    }
-    static string? DirectoryIdentity(string path)
-    {
-        if (!Directory.Exists(path))
-        {
-            if (File.Exists(path))
-                throw new IOException("清理目录被文件替换。");
-            return null;
-        }
-        if (!Paths.Equal(path, Paths.Canonical(path)))
-            throw new IOException("清理目录含链接。");
-        return Native.Stat(path).Id;
     }
 }

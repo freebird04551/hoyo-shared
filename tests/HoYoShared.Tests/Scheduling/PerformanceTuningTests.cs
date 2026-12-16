@@ -108,6 +108,12 @@ internal static class PerformanceTuningTests
             string movedCache = maintenanceSettings.CacheDir + ".saved";
             Directory.Move(maintenanceSettings.CacheDir, movedCache);
             tests.Check("A missing previously watched directory forces complete cleanup", !NewScan().CanSkip(manifests));
+            File.WriteAllText(maintenanceSettings.CacheDir, "file");
+            tests.Check("A file replacing a watched directory forces complete cleanup", !NewScan().CanSkip(manifests));
+            File.Delete(maintenanceSettings.CacheDir);
+            TestDirectory.CreateJunction(maintenanceSettings.CacheDir, movedCache);
+            try { tests.Check("A junction to the original directory forces complete cleanup", !NewScan().CanSkip(manifests)); }
+            finally { Directory.Delete(maintenanceSettings.CacheDir); }
             Directory.CreateDirectory(maintenanceSettings.CacheDir);
             tests.Check("Replacing a directory is detected from its actual identity even without matching change names", !NewScan().CanSkip(manifests));
             Directory.Delete(maintenanceSettings.CacheDir);
