@@ -8,13 +8,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 脚本先执行 Release 构建（警告视为错误），依次运行核心和界面回归，核对退出码、通过条数和最终汇总。任一环节失败即停止，性能基准和低磁盘专项需单独运行。通过后在独立暂存目录生成自包含的单文件 EXE，核对产品版本、ZIP 文件清单及每个文件的内容、EXE 和 ZIP 的 SHA256。
 
-临时打包请使用独立目录，例如 `./scripts/build.ps1 -OutputDirectory ("work/build-" + [guid]::NewGuid().ToString("N"))`。默认输出在 `dist`。校验通过后会依次替换同名 EXE、ZIP 和 SHA256 校验文件，请勿指向已有正式包。分发包包含运行库，无需另装 .NET。
+默认输出到 `dist/v<版本号>`。脚本在同一分区完成校验后，一次性将包含 EXE、ZIP 和 SHA256 校验文件的目录移到目标位置。目标已存在时停止并保留原文件。重复打包请指定尚不存在的目录，例如 `./scripts/build.ps1 -OutputDirectory ("work/build-" + [guid]::NewGuid().ToString("N"))`。分发包包含运行库，无需另装 .NET。
 
 需要检查改动时，可在本机按需运行：
 
 ~~~powershell
 dotnet run --project tests/HoYoShared.Tests -c Release
 dotnet run --project tests/HoYoShared.UiTests -c Release
+./tests/Test-Release.ps1  # Release 构建后独立验证发布目录冲突
 ~~~
 
 测试使用隔离目录、真实 NTFS 硬链接和模拟网络，覆盖共享策略、游戏隔离、分类资源、渠道组件、事务恢复、网络停滞、取消、复制／清理中断、目录配置变动和界面消息压力。测试不会操作用户真实游戏。

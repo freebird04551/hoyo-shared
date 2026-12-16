@@ -1,4 +1,4 @@
-param([string]$OutputDirectory = 'dist')
+param([string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $packageVersion = ([xml](Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw)).Project.PropertyGroup.Version
@@ -55,22 +55,26 @@ function Assert-ReleasePackage($Exe, $Zip, $Sums, $Inputs) {
 Push-Location $repo
 $preview = $env:HOYO_SHARED_PREVIEW
 try {
-    $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+    if (!$OutputDirectory) { $OutputDirectory = "dist/v$packageVersion" }
+    $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory).TrimEnd('\', '/')
+    if (Test-Path -LiteralPath $output) { throw "Release destination already exists: $output" }
     dotnet build HoYoShared.slnx -c Release --nologo -warnaserror
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
     $env:HOYO_SHARED_PREVIEW = $null
     Invoke-RegressionSuite 'tests/HoYoShared.Tests' 'tests passed.'
     Invoke-RegressionSuite 'tests/HoYoShared.UiTests' 'UI regression tests passed.'
 
-    $stage = Join-Path $output ('.hoyo-build-' + [guid]::NewGuid().ToString('N'))
+    $stage = Join-Path (Split-Path $output -Parent) ('.hoyo-build-' + [guid]::NewGuid().ToString('N'))
     $created = New-Item -Path $stage -ItemType Directory
     try {
         $publish = Join-Path $stage 'publish'
         dotnet publish src/HoYoShared.App -c Release -r win-x64 --self-contained true -o $publish --nologo -warnaserror
         if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
-        $exe = Join-Path $publish 'HoYoShared.exe'
-        $zip = Join-Path $stage "HoYoShared-v$packageVersion-windows-x64.zip"
-        $sums = Join-Path $stage 'SHA256SUMS.txt'
+        $package = (New-Item -Path (Join-Path $stage 'package') -ItemType Directory).FullName
+        $exe = Join-Path $package 'HoYoShared.exe'
+        [IO.File]::Move((Join-Path $publish 'HoYoShared.exe'), $exe)
+        $zip = Join-Path $package "HoYoShared-v$packageVersion-windows-x64.zip"
+        $sums = Join-Path $package 'SHA256SUMS.txt'
         $inputs = @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses', 'assets', 'docs') |
             ForEach-Object { Join-Path $repo $_ }
         Compress-Archive -LiteralPath (@($exe) + $inputs) -DestinationPath $zip
@@ -80,12 +84,8 @@ try {
         }
         Set-Content -LiteralPath $sums -Value $checksums -Encoding ascii
         Assert-ReleasePackage $exe $zip $sums $inputs
-        foreach ($file in @($exe, $zip, $sums)) {
-            if (Test-Path -LiteralPath (Join-Path $output (Split-Path $file -Leaf)) -PathType Container) {
-                throw "Output name already in use by a directory: $file"
-            }
-        }
-        Move-Item -LiteralPath $exe,$zip,$sums -Destination $output -Force
+        # One same-volume rename. A concurrent publisher cannot be overwritten.
+        [IO.Directory]::Move($package, $output)
         Write-Output "Verified HoYo Shared $packageVersion in $output"
     } finally {
         $dir = Get-Item -LiteralPath $created.FullName -Force

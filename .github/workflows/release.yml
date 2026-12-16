@@ -24,6 +24,7 @@ jobs:
           $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
           if ($env:GITHUB_REF_NAME -cne ('v' + $version)) { throw 'Tag and package version do not match.' }
           ./scripts/build.ps1
+          ./tests/Test-Release.ps1
       - name: Publish release files
         shell: pwsh
         env:
@@ -37,7 +38,8 @@ jobs:
           if (!$match.Success) { throw 'Release notes missing for this version.' }
           $notes = Join-Path $env:RUNNER_TEMP 'hoyo-shared-release-notes.md'
           Set-Content -LiteralPath $notes -Value $match.Groups[1].Value.Trim() -Encoding utf8
-          $arguments = @('release', 'create', $env:GITHUB_REF_NAME, 'dist/HoYoShared.exe', ('dist/HoYoShared-v' + $version + '-windows-x64.zip'), 'dist/SHA256SUMS.txt', '--verify-tag', '--title', ('HoYo Shared ' + $version), '--notes-file', $notes)
+          $dir = "dist/v$version"
+          $arguments = @('release', 'create', $env:GITHUB_REF_NAME, "$dir/HoYoShared.exe", "$dir/HoYoShared-v$version-windows-x64.zip", "$dir/SHA256SUMS.txt", '--verify-tag', '--title', ('HoYo Shared ' + $version), '--notes-file', $notes)
           if ($version.Contains('-')) { $arguments += '--prerelease' }
           gh @arguments
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
