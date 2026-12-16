@@ -145,35 +145,41 @@ internal static class PerformanceTuningTests
             tests.Check("Unavailable native journal permissions keep full cleanup without new cache writes", !skipped && Native.Stat(database).Fingerprint == identity);
         }
 
-        string updateRoot = Path.Combine(root, "EndToEnd");
-        var updateSettings = TestFixtures.Workspace(updateRoot, "genshin", "cn", "global");
-        using (var source = new InstalledSource(updateSettings.Game))
         {
+            var updateSettings = TestFixtures.Workspace(Path.Combine(root, "EndToEnd"), "genshin", "cn", "global");
             TestFixtures.InitializeClients(updateSettings, "1.0.0");
+            var payloads = bytes.Chunk(1024).Take(8).ToDictionary(Hashes.Digest);
+            var installed = new Dictionary<string, Manifest>();
             foreach (var client in updateSettings.ClientsInOrder)
-                foreach (var file in source.For(client.Info.Id).Entries)
-                { string path = Paths.Safe(client.Directory, file.Name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, source.Bytes[file.Md5]); }
+            {
+                string prefix = client.Info.DataDirectory + "/StreamingAssets/AssetBundles/";
+                var entries = payloads.Values.Select((block, i) => TestFixtures.FileEntry(prefix + i + ".blk", block, "", "b" + i))
+                    .Append(TestFixtures.FileEntry(client.Info.Executable, payloads.Values.First())).ToList();
+                installed.Add(client.Info.Id, new() { Version = "1.0.0", Entries = entries });
+                foreach (var file in entries)
+                    FixtureBytes.Write(Paths.Safe(client.Directory, file.Name), payloads[file.Md5]);
+            }
             var updateJournal = new TestJournal();
             var messages = new List<string>();
             async Task Update()
             {
-                using var fixture = new InstalledSource(updateSettings.Game);
-                using var engine = new Engine(updateSettings, messages.Add, source: fixture) { Context = { IdleCheck = () => { }, Journal = updateJournal } };
+                messages.Clear();
+                var fixture = new MultiGameOfficial(updateSettings.Game, installed, []);
+                using var engine = TestFixtures.CreateIdleEngine(updateSettings, fixture, report: messages.Add);
+                engine.Context.Journal = updateJournal;
                 await engine.Update();
+                TestRun.Assert(fixture.Requests.Count == 0);
             }
             await Update();
-            messages.Clear();
             await Update();
             tests.Check("Unchanged complete maintenance skips the pool walk end to end", !messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
             string bucket = Directory.EnumerateDirectories(Path.Combine(updateSettings.SharedDir, "objects")).First();
             string orphan = Path.Combine(bucket, Path.GetFileName(bucket) + new string('0', 30) + ".asset");
             File.WriteAllBytes(orphan, [1, 2, 3]);
             updateJournal.Changes = [new(Native.Stat(orphan).Id, Native.Stat(bucket).Id, Path.GetFileName(orphan), 0x100)];
-            messages.Clear();
             await Update();
             tests.Check("An invalidated cleanup checkpoint reclaims a newly orphaned owned pool object", !File.Exists(orphan) && messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
             updateJournal.Unavailable = true;
-            messages.Clear();
             await Update();
             tests.Check("Complete updates still run the normal cleanup when journal access is unavailable", messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
         }
@@ -280,19 +286,5 @@ internal static class PerformanceTuningTests
             }
             finally { Interlocked.Decrement(ref active); }
         }
-    }
-    sealed class InstalledSource : Official
-    {
-        readonly GameDefinition game;
-        public InstalledSource(GameDefinition game) : base(game) { this.game = game; }
-        public readonly Dictionary<string, byte[]> Bytes = Enumerable.Range(0, 8).Select(i => { byte[] bytes = new byte[1024]; new Random(820 + i).NextBytes(bytes); return bytes; }).ToDictionary(Hashes.Digest);
-        public Manifest For(string region) => new()
-        {
-            Version = "1.0.0",
-            Entries = Bytes.Select((value, i) => new Entry { Name = game.Client(region).DataDirectory + "/StreamingAssets/AssetBundles/" + i + ".blk", Size = value.Value.Length, Md5 = value.Key, Chunks = [new() { Id = "b" + i, Size = value.Value.Length, CompressedSize = value.Value.Length, Md5 = value.Key }] })
-                .Append(TestFixtures.FileEntry(game.Client(region).Executable, Bytes.Values.First())).ToList()
-        };
-        public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(For(region));
-        public override Task<byte[]> Get(string url, int limit, CancellationToken token) => throw new Exception("Unexpected download");
     }
 }

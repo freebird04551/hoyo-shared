@@ -8,6 +8,8 @@ internal static class SharedPatchTests
     {
         static readonly byte[] sdk = TestFixtures.SdkArchive(
             "YuanShen_Data/Plugins/PCGameSDK.dll", Encoding.UTF8.GetBytes("independent login fixture"));
+        readonly byte[] executable = Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable");
+        readonly string executableId = updated ? "exe-new" : "exe-old";
         public readonly List<(bool IsResource, string Url)> Requests = [];
         public static byte[] Bytes(bool updated)
         {
@@ -33,8 +35,6 @@ internal static class SharedPatchTests
                 string digest = Hashes.DigestMemory(resource.AsMemory(offset, size));
                 chunks.Add(new() { Id = "resource-" + digest, Offset = offset, Size = size, Md5 = digest, CompressedSize = size });
             }
-            byte[] executable = Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable");
-            string exeDigest = Hashes.Digest(executable);
             var info = GameCatalog.Get("genshin").Client(client);
             var manifest = new Manifest
             {
@@ -42,9 +42,7 @@ internal static class SharedPatchTests
                 Sdk = info.NeedsChannelSdk ? new() { Version = "1.0.0", Url = "https://fixture.mihoyo.com/sdk.zip", Size = sdk.Length, Md5 = Hashes.Digest(sdk) } : null,
                 Entries = [new() { Name = info.DataDirectory + "/StreamingAssets/shared.blk", Size = resource.Length, Md5 = wrongDigest ? new string('a', 32) : Hashes.Digest(resource), Chunks = chunks,
                     Download = new() { UrlPrefix = "https://fixture.mihoyo.com/" + client } },
-                    new() { Name = info.Executable, Size = executable.Length, Md5 = exeDigest,
-                        Chunks = [new() { Id = "exe-" + exeDigest, Size = executable.Length, Md5 = exeDigest, CompressedSize = executable.Length }],
-                        Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } }]
+                    TestFixtures.FileEntry(info.Executable, executable, chunkId: executableId)]
             };
             if (second)
             {
@@ -68,6 +66,7 @@ internal static class SharedPatchTests
             lock (Requests) Requests.Add((id.StartsWith("resource-", StringComparison.Ordinal), url));
             if (id == "sdk.zip")
                 return Task.FromResult(sdk);
+            if (id == executableId) return Task.FromResult(executable);
             foreach (string client in new[] { "cn", "global" })
                 foreach (var entry in Manifest(client).Entries)
                     foreach (var chunk in entry.Chunks)
@@ -76,8 +75,7 @@ internal static class SharedPatchTests
                             byte[] resource = ResourceBytes(client);
                             if (!converge && entry.Name.EndsWith("/second.blk", StringComparison.Ordinal))
                                 resource[0] ^= 71;
-                            return Task.FromResult(id.StartsWith("exe-", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable")
-                                : corrupt ? new byte[chunk.Size] : resource.AsSpan((int)chunk.Offset, chunk.Size).ToArray());
+                            return Task.FromResult(corrupt ? new byte[chunk.Size] : resource.AsSpan((int)chunk.Offset, chunk.Size).ToArray());
                         }
             throw new IOException("Unknown fixture request " + id);
         }
