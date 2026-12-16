@@ -109,7 +109,7 @@ internal static class SharedPatchTests
             var guarded = await Prepare(Path.Combine(temporaryRoot, "UndoGuard", step));
             string prior = Native.Stat(Resource(guarded, "cn")).Id;
             bool attempted = false, wrote = false;
-            using var update = TestFixtures.AtBoundary(guarded, new Source(true), phase =>
+            using var update = TestFixtures.CreateIdleEngine(guarded, new Source(true), phase =>
             {
                 if (phase == step)
                 {
@@ -129,7 +129,7 @@ internal static class SharedPatchTests
         string originalId = Native.Stat(Resource(collision, "cn")).Id;
         Interrupt(collision, "patch-written");
         string replacement = Pool(collision, true);
-        using (var recovery = TestFixtures.AtBoundary(collision, null, phase =>
+        using (var recovery = TestFixtures.CreateIdleEngine(collision, null, phase =>
         {
             if (phase != "patch-restored") return;
             Directory.CreateDirectory(Path.GetDirectoryName(replacement)!);
@@ -149,7 +149,7 @@ internal static class SharedPatchTests
         int writes = 0;
         bool pinned = false;
         using (var source = new Source(true))
-        using (var engine = TestFixtures.AtBoundary(settings, source, phase =>
+        using (var engine = TestFixtures.CreateIdleEngine(settings, source, phase =>
         {
             if (phase == "patch-backed-up")
                 undoBytes = Directory.GetFiles(settings.Layout.Patches, "*.undo").Sum(path => new FileInfo(path).Length);
@@ -188,7 +188,7 @@ internal static class SharedPatchTests
             var fixture = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", phase));
             string original = Native.Stat(Resource(fixture, "cn")).Id;
             bool rejected;
-            using (var engine = TestFixtures.AtBoundary(fixture, new Source(true), value =>
+            using (var engine = TestFixtures.CreateIdleEngine(fixture, new Source(true), value =>
             {
                 if (value == phase) throw new IOException("patch fixture failure");
             }))
@@ -211,7 +211,7 @@ internal static class SharedPatchTests
                 File.SetAttributes(Resource(fixture, "cn"), File.GetAttributes(Resource(fixture, "cn")) | FileAttributes.ReadOnly);
             bool patched = false;
             var source = new Source(true, divergent: reason == "different-target", resized: reason == "different-size", moved: reason == "different-layout");
-            using var engine = TestFixtures.AtBoundary(fixture, source, value => { if (value == "patch-written") patched = true; });
+            using var engine = TestFixtures.CreateIdleEngine(fixture, source, value => { if (value == "patch-written") patched = true; });
             await engine.Update();
             tests.Check(reason + " uses the normal reconstruction path", !patched && Native.Stat(Resource(fixture, "cn")).Id != original
                 && (alias == null || Hashes.Digest(alias) == Hashes.Digest(Source.Bytes(false))));
@@ -229,7 +229,7 @@ internal static class SharedPatchTests
         var cancelled = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "Cancelled"));
         string cancelledIdentity = Native.Stat(Resource(cancelled, "cn")).Id;
         using (var cancel = new CancellationTokenSource())
-        using (var engine = TestFixtures.AtBoundary(cancelled, new Source(true), value =>
+        using (var engine = TestFixtures.CreateIdleEngine(cancelled, new Source(true), value =>
         {
             if (value == "patch-written") cancel.Cancel();
         }, cancel.Token))
@@ -310,7 +310,7 @@ internal static class SharedPatchTests
         Interrupt(interruptedRestore, "patch-written");
         Interrupt(interruptedRestore, "patch-restored");
         bool undoProtected = false;
-        using (var recovery = TestFixtures.AtBoundary(interruptedRestore, null, phase =>
+        using (var recovery = TestFixtures.CreateIdleEngine(interruptedRestore, null, phase =>
         {
             if (phase != "patch-restored")
                 return;
@@ -329,7 +329,7 @@ internal static class SharedPatchTests
         byte[]? savedUndo = null;
         int verified = 0;
         bool recoveryStopped;
-        using (var engine = TestFixtures.AtBoundary(multiple, new Source(true, second: true), value =>
+        using (var engine = TestFixtures.CreateIdleEngine(multiple, new Source(true, second: true), value =>
         {
             if (value != "patch-verified" || ++verified != 2)
                 return;
@@ -370,7 +370,7 @@ internal static class SharedPatchTests
         }
         var merged = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "Converging"), second: true);
         using (var source = new Source(true, second: true, converge: true))
-        using (var engine = TestFixtures.AtBoundary(merged, source, phase => TestRun.Assert(phase != "patch-written")))
+        using (var engine = TestFixtures.CreateIdleEngine(merged, source, phase => TestRun.Assert(phase != "patch-written")))
         {
             await engine.Update();
             string pooled = Pool(merged, true);
@@ -414,7 +414,7 @@ internal static class SharedPatchTests
         }
         string tornIdentity = Native.Stat(Resource(torn, "cn")).Id;
         bool interrupted;
-        using (var engine = TestFixtures.AtBoundary(torn, new Source(true, second: true), phase =>
+        using (var engine = TestFixtures.CreateIdleEngine(torn, new Source(true, second: true), phase =>
         {
             if (phase != "patch-verified")
                 return;
@@ -497,7 +497,7 @@ internal static class SharedPatchTests
         string installedManifest = failureLayout.Manifest("cn"), savedManifest = installedManifest + ".test-backup";
         string committedIdentity = Native.Stat(Resource(saveFailure, "cn")).Id;
         bool saveRejected;
-        using (var engine = TestFixtures.AtBoundary(saveFailure, new Source(true), phase =>
+        using (var engine = TestFixtures.CreateIdleEngine(saveFailure, new Source(true), phase =>
         {
             if (phase != "committed") return;
             File.Move(installedManifest, savedManifest);

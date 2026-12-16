@@ -34,7 +34,7 @@ internal static class ClientUpdateTests
         var manifests = new Dictionary<string, Manifest> { ["cn"] = cnFiles, ["global"] = glFiles };
         var data = new Dictionary<string, byte[]> { [md5] = bytes, [Hashes.Digest(executable)] = executable };
         var fake = new MultiGameOfficial(genshin, manifests, data);
-        using (var updater = new Engine(setup, _ => { }, source: fake) { Context = { IdleCheck = () => { } } })
+        using (var updater = TestFixtures.CreateIdleEngine(setup, fake))
         {
             tests.Check("Full two-client update commits verified staged directories", (await updater.Update()).Version == cnFiles.Version);
             tests.Check("Both config versions updated", Paths.Version(cnRoot) == "2.0.0" && Paths.Version(globalRoot) == "2.0.0");
@@ -77,8 +77,7 @@ internal static class ClientUpdateTests
         foreach (var incomplete in new[] { cnFiles.Entries.Take(1), cnFiles.Entries.Skip(1) })
         {
             var partial = cnFiles with { Version = "3.0.0", Entries = incomplete.ToList() };
-            using var updater = new Engine(setup, _ => { }, source: new MultiGameOfficial(genshin, new(manifests) { ["cn"] = partial }, []))
-                { Context = { IdleCheck = () => { } } };
+            using var updater = TestFixtures.CreateIdleEngine(setup, new MultiGameOfficial(genshin, new(manifests) { ["cn"] = partial }, []));
             tests.Check("An incomplete client manifest cannot start a transaction without " +
                 (partial.Entries.Single().Name.EndsWith(".exe") ? "data" : "the executable"),
                 await FailsWithAsync(updater.Update, e => e is InvalidDataException) && !File.Exists(setup.Layout.TransactionFile)
@@ -90,8 +89,7 @@ internal static class ClientUpdateTests
         Json.Write(replaced.Layout.ConfigFile, replaced.Config);
         string foreign = Path.Combine(other, "StarRail.exe");
         File.WriteAllText(foreign, "foreign");
-        using (var updater = new Engine(Workspace.Load(replaced.Root), _ => { }, source: new CountingSource(genshin))
-            { Context = { IdleCheck = () => { } } })
+        using (var updater = TestFixtures.CreateIdleEngine(Workspace.Load(replaced.Root), new CountingSource(genshin)))
         {
             tests.Check("A saved path now containing another game is protected before downloads",
                 await FailsWithAsync(updater.Update, e => e is IOException) && !File.Exists(replaced.Layout.TransactionFile)
@@ -103,15 +101,12 @@ internal static class ClientUpdateTests
         }
         var swap = TestFixtures.Workspace(Path.Combine(root, "SwapBeforeCommit"), "genshin", "cn");
         TestFixtures.InitializeClients(swap, "1.0.0");
-        using (var updater = new Engine(swap, _ => { }, source: new MultiGameOfficial(genshin, manifests, data))
+        using (var updater = TestFixtures.CreateIdleEngine(swap, new MultiGameOfficial(genshin, manifests, data), phase =>
         {
-            Context = { IdleCheck = () => { }, TransactionBoundary = phase =>
-            {
-                if (phase != "prepared") return;
-                Directory.Move(swap.ClientDirectory("cn"), Path.Combine(swap.Root, "original"));
-                TestFixtures.InitializeClients(swap, "1.0.0");
-            } }
-        })
+            if (phase != "prepared") return;
+            Directory.Move(swap.ClientDirectory("cn"), Path.Combine(swap.Root, "original"));
+            TestFixtures.InitializeClients(swap, "1.0.0");
+        }))
             tests.Check("Replacing a recognizable client directory during preparation prevents switching",
                 await FailsWithAsync(updater.Update, e => e is IOException) && Paths.Version(swap.ClientDirectory("cn")) == "1.0.0"
                 && Transaction.Read(swap.Layout)?.Phase == "building");
@@ -127,8 +122,7 @@ internal static class ClientUpdateTests
         Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
         File.WriteAllText(asset, "old");
         var mixedManifest = cnFiles with { Entries = [cnFiles.Entries[1], TestFixtures.FileEntry(assetName, bytes)] };
-        using (var updater = new Engine(mixed, _ => { }, source: new MultiGameOfficial(genshin, new() { ["cn"] = mixedManifest }, data))
-            { Context = { IdleCheck = () => { } } })
+        using (var updater = TestFixtures.CreateIdleEngine(mixed, new MultiGameOfficial(genshin, new() { ["cn"] = mixedManifest }, data)))
         {
             await updater.Update();
             tests.Check("Runtime copying cannot overwrite a verified resource with backslash separators", File.ReadAllBytes(asset).SequenceEqual(bytes));
@@ -171,16 +165,14 @@ internal static class ClientUpdateTests
             Entries = [x.Value.Entries[0], TestFixtures.FileEntry(genshin.Client(x.Key).Executable, retryBytes, x.Value.Entries[1].Download.UrlPrefix)]
         });
         string retryId = Hashes.Digest(retryBytes);
-        using (var updater = new Engine(setup, _ => { }, source: new MultiGameOfficial(genshin, next, new() { [retryId] = "corrupt delivery"u8.ToArray() }))
-            { Context = { IdleCheck = () => { } } })
+        using (var updater = TestFixtures.CreateIdleEngine(setup, new MultiGameOfficial(genshin, next, new() { [retryId] = "corrupt delivery"u8.ToArray() })))
         {
             tests.Check("Corrupt download aborts update", await FailsWithAsync(updater.Update));
             tests.Check("Failed update retains both old versions and runtime", Paths.Version(cnRoot) == "2.0.0" && Paths.Version(globalRoot) == "2.0.0" && File.Exists(screenshot));
         }
         string obsolete = Path.Combine(setup.Layout.Stage("global"), "obsolete.tmp");
         File.WriteAllText(obsolete, "obsolete content from an interrupted attempt");
-        using (var retry = new Engine(setup, _ => { }, source: new MultiGameOfficial(genshin, next, new() { [retryId] = retryBytes }))
-            { Context = { IdleCheck = () => { } } })
+        using (var retry = TestFixtures.CreateIdleEngine(setup, new MultiGameOfficial(genshin, next, new() { [retryId] = retryBytes })))
         {
             await retry.Update();
             tests.Check("Retry rebuilds staging without carrying obsolete files",
@@ -209,8 +201,7 @@ internal static class ClientUpdateTests
         tests.Check("Partial Bili install is identified by its own channel", Discovery.IsChannel(biliRoot, genshin.Client("bili"), true) && !Discovery.IsChannel(biliRoot, genshin.Client("cn")));
         string sdkPath = Path.Combine(biliRoot, "YuanShen_Data", "Plugins", "PCGameSDK.dll");
         string officialSdk = Path.Combine(tripleCn, "YuanShen_Data", "Plugins", "PCGameSDK.dll");
-        using (var updateThree = new Engine(triple, _ => { }, source: new MultiGameOfficial(genshin, new(manifests) { ["bili"] = biliFiles }, tripleData))
-            { Context = { IdleCheck = () => { } } })
+        using (var updateThree = TestFixtures.CreateIdleEngine(triple, new MultiGameOfficial(genshin, new(manifests) { ["bili"] = biliFiles }, tripleData)))
         {
             tests.Check("Three clients and verified Bili SDK commit together", (await updateThree.Update()).Version == cnFiles.Version);
             tests.Check("SDK download leaves an unrelated hardlinked part intact",

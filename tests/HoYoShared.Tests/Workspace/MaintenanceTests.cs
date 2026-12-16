@@ -22,7 +22,7 @@ internal static class MaintenanceTests
         Workspace SettingsAt(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn", "global");
         async Task Update(Workspace settings, Source source)
         {
-            using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
+            using var engine = TestFixtures.CreateIdleEngine(settings, source);
             await engine.Update();
         }
         using var source = new Source();
@@ -135,11 +135,9 @@ internal static class MaintenanceTests
         source.Install(resume, "cn");
         string runtime = Path.Combine(resume.ClientDirectory("cn"), "UserData", "prefs.txt");
         Write(runtime, "old preferences");
-        using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(resume, _ => { }, cancellation.Token, newer)
-        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            tests.Check("Cancelling preparation retains an owned resumable stage and the original client", await TestRun.FailsWithAsync(engine.Update, Expected)
-                && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(resume.Layout.TransactionFile));
+        tests.Check("Cancelling preparation retains an owned resumable stage and the original client",
+            await TestFixtures.CancelAfterPreparation(resume, newer)
+            && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(resume.Layout.TransactionFile));
         string stage = resume.Layout.Stage("cn");
         string stagedExecutable = Paths.Safe(stage, newer.Manifest("cn").Entries[0].Name);
         string stageId = Native.Stat(stagedExecutable).Id;
@@ -153,10 +151,7 @@ internal static class MaintenanceTests
             && !File.Exists(Path.Combine(resume.ClientDirectory("cn"), "obsolete.bin")) && resume.Clients.All(x => Paths.Version(x.Directory) == "2.0.0"));
 
         var damaged = SettingsAt("DamagedStage");
-        using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(damaged, _ => { }, cancellation.Token, source)
-        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
-            TestRun.Assert(await TestRun.FailsWithAsync(engine.Update, Expected));
+        TestRun.Assert(await TestFixtures.CancelAfterPreparation(damaged, source));
         string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), source.Manifest("cn").Entries[0].Name);
         File.WriteAllBytes(damagedExe, new byte[source.Manifest("cn").Entries[0].Size]);
         File.SetAttributes(damagedExe, FileAttributes.ReadOnly);

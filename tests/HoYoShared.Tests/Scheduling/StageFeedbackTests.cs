@@ -17,6 +17,7 @@ internal static class StageFeedbackTests
         {
             string directory = Path.Combine(root, name);
             var settings = TestFixtures.Workspace(directory, game.Id, "cn", "global");
+            TestFixtures.InitializeClients(settings, "1.0.0");
             foreach (var client in settings.Clients)
             {
                 foreach (var entry in manifests[client.Id].Entries)
@@ -25,7 +26,6 @@ internal static class StageFeedbackTests
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                     File.WriteAllBytes(path, data[entry.Md5]);
                 }
-                File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=1.0.0\nchannel=1\n");
                 File.WriteAllText(Path.Combine(client.Directory, "prefs.txt"), "personal data");
                 Json.Write(settings.Layout.Manifest(client.Id), manifests[client.Id] with { Version = "1.0.0" });
             }

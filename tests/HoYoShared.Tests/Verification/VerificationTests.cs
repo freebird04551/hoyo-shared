@@ -29,14 +29,12 @@ internal static class VerificationTests
         var small = new Entry { Name = "small.bin", Size = 3, Md5 = Hashes.Digest([1, 2, 3]) };
         string data = Path.Combine(root, "Data");
         using var cancellation = new CancellationTokenSource();
-        didCancel = false;
-        try
+        didCancel = TestRun.FailsWith<OperationCanceledException>(() =>
         {
             using var hashes = new Hashes(data, cancellation.Token, (e, bytes) => { if (e.Name == entry.Name && bytes > 0) cancellation.Cancel(); });
             if (!hashes.Matches(smallFile, small)) throw new Exception("Small fixture mismatch");
             hashes.Matches(file, entry);
-        }
-        catch (OperationCanceledException) { didCancel = true; }
+        });
         var cache = TestDatabase.PhysicalHashes(Path.Combine(data, "verification.db"));
         tests.Check("Cancellation saves completed files but never caches a partially read file", didCancel && cache.ContainsKey(Native.Stat(smallFile).Fingerprint) && !cache.ContainsKey(Native.Stat(file).Fingerprint));
         int reads = 0;

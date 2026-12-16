@@ -59,7 +59,7 @@ internal static class ReleaseSafetyTests
         try
         {
             using var source = new CountingSource(settings.Game);
-            using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
+            using var engine = TestFixtures.CreateIdleEngine(settings, source);
             tests.Check("A real directory access denial stops an update before any network request",
                 await TestRun.FailsWithAsync(engine.Update, error => error is IOException) && source.Calls == 0);
         }

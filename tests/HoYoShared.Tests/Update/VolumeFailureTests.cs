@@ -27,7 +27,7 @@ internal static class VolumeFailureTests
             Console.WriteLine("PASS Real NTFS disk-full copying preserves existing files and hardlinks and removes partial data.");
             var settings = Workspace.Create(Path.Combine(root, "Workspace"), "genshin", [new("cn", Path.Combine(root, "Client"))]);
             using var sourceClient = new CountingSource(settings.Game);
-            using var engine = new Engine(settings, _ => { }, source: sourceClient) { Context = { IdleCheck = () => { } } };
+            using var engine = TestFixtures.CreateIdleEngine(settings, sourceClient);
             bool blocked = false;
             try { engine.Update().GetAwaiter().GetResult(); }
             catch (IOException error) when (error.Message.Contains("2 GiB", StringComparison.Ordinal)) { blocked = true; }

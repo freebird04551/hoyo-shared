@@ -72,10 +72,12 @@ internal static class StagingAndPublicationTests
         File.SetAttributes(Path.Combine(cn, game.Client("cn").Executable), FileAttributes.ReadOnly);
         long estimated = -1;
         using (var cancellation = new CancellationTokenSource())
-        using (var engine = new Engine(settings, _ => { }, cancellation.Token, new MultiGameOfficial(game, manifests, data))
-        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, TransactionBoundary = phase => { if (phase == "prepared") cancellation.Cancel(); } } })
+        using (var engine = TestFixtures.CreateIdleEngine(settings, new MultiGameOfficial(game, manifests, data),
+            phase => { if (phase == "prepared") cancellation.Cancel(); }, cancellation.Token))
         {
-            tests.Check("Cancelling preparation preserves the original clients while reusing their own executable", await Rejected(engine.Update)
+            engine.Context.SpaceEstimate = bytes => estimated = bytes;
+            tests.Check("Cancelling preparation preserves the original clients while reusing their own executable",
+                await TestRun.FailsWithAsync(engine.Update, e => cancellation.IsCancellationRequested && e is OperationCanceledException)
                 && settings.Clients.All(x => Paths.Version(x.Directory) == "1.0.0")
                 && Native.Stat(Path.Combine(layout.Stage("cn"), game.Client("cn").Executable)).Id == original["cn"]);
         }
@@ -89,8 +91,8 @@ internal static class StagingAndPublicationTests
         tests.Check("Pre-existing cross-client links on program files are detached during staging", Native.Stat(Path.Combine(layout.Stage("cn"), "coupled.dll")).Id != Native.Stat(Path.Combine(cn, "coupled.dll")).Id);
         string extra = Path.Combine(root, "extra-plugin.dll");
         Native.Link(stagedPlugin, extra);
-        using (var engine = new Engine(settings, _ => { }, source: new MultiGameOfficial(game, manifests, data))
-        { Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); } } })
+        using (var engine = TestFixtures.CreateIdleEngine(settings, new MultiGameOfficial(game, manifests, data),
+            phase => { if (phase == "backed-up") throw new IOException("fixture switch failure"); }))
             tests.Check("A failed switch restores linked original files and their previous configurations", await Rejected(engine.Update)
                 && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"
                     && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])

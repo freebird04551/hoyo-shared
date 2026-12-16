@@ -4,11 +4,20 @@ using HoYoShared.Core;
 
 internal static class TestFixtures
 {
-    public static Engine AtBoundary(Workspace settings, Official? source, Action<string> onBoundary, CancellationToken token = default) =>
-        new(settings, _ => { }, token, source)
-        {
-            Context = { IdleCheck = () => { }, TransactionBoundary = onBoundary }
-        };
+    public static Engine CreateIdleEngine(Workspace settings, Official? source = null,
+        Action<string>? onBoundary = null, CancellationToken token = default)
+    {
+        var engine = new Engine(settings, _ => { }, token, source) { Context = { IdleCheck = () => { } } };
+        if (onBoundary != null) engine.Context.TransactionBoundary = onBoundary;
+        return engine;
+    }
+
+    public static async Task<bool> CancelAfterPreparation(Workspace settings, Official source)
+    {
+        using var stop = new CancellationTokenSource();
+        using var engine = CreateIdleEngine(settings, source, phase => { if (phase == "prepared") stop.Cancel(); }, stop.Token);
+        return await TestRun.FailsWithAsync(engine.Update, error => stop.IsCancellationRequested && error is OperationCanceledException);
+    }
 
     public static async Task Reconstruct(this Engine engine, Entry entry, string target,
         Dictionary<(string, int), List<LocalChunk>> index,
@@ -19,12 +28,13 @@ internal static class TestFixtures
         finally { engine.Resources.Resolver.Clear(); }
     }
 
+    public static HashSet<(string, int)> ChunkKeys(IEnumerable<Entry> targets) =>
+        targets.SelectMany(file => file.Chunks).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
+
     public static void IndexAll(Dictionary<(string, int), List<LocalChunk>> index, Manifest manifest, string root,
-        CancellationToken token = default, Action<string>? report = null)
-    {
-        var wanted = manifest.Entries.SelectMany(file => file.Chunks).Select(chunk => (chunk.Md5, chunk.Size)).ToHashSet();
-        ResourcePreparation.AddStageIndex(index, manifest, root, wanted, new StageProgress(report ?? (_ => { })), "查找本地资源", token);
-    }
+        CancellationToken token = default, Action<string>? report = null) =>
+        ResourcePreparation.AddStageIndex(index, manifest, root, ChunkKeys(manifest.Entries),
+            new StageProgress(report ?? (_ => { })), "查找本地资源", token);
 
     // Preserve caller order. Some tests deliberately put the global client first.
     public static Workspace Workspace(string root, string game, params string[] regions) =>
@@ -39,6 +49,11 @@ internal static class TestFixtures
         var bytes = "reusable game resource fixture"u8.ToArray();
         return (bytes, FileEntry("GenshinImpact_Data/StreamingAssets/AssetBundles/a.blk", bytes, "", "chunk-id"));
     }
+
+    public static bool WriterBlocked(string path) => TestRun.FailsWith<IOException>(() =>
+    {
+        using var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+    });
 
     public static void InitializeClients(Workspace workspace, string version)
     {

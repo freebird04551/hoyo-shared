@@ -94,7 +94,7 @@ internal static class ManifestSaveTests
         var client = manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" },
             TestFixtures.InstallProgram(settings)] };
         using var source = new MultiGameOfficial(settings.Game, new() { ["cn"] = client }, new() { ["original"] = [1, 2, 3] });
-        using var engine = new Engine(settings, _ => { }, source: source) { Context = { IdleCheck = () => { } } };
+        using var engine = TestFixtures.CreateIdleEngine(settings, source);
         await engine.Update();
         string legacy = Path.Combine(settings.DataDir, "hashes.json");
         File.WriteAllText(legacy, "legacy");
