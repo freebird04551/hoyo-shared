@@ -128,7 +128,8 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
     async Task<Part> Read(RebuildStore.Session session, int at, CancellationToken token)
     {
         var chunk = session.Chunks[at];
-        var lease = await io.Reserve(resolver.Reservation(chunk), token);
+        var plan = windows.GetValueOrDefault((chunk.Md5, chunk.Size));
+        var lease = await io.Reserve(Math.Max(resolver.Reservation(chunk), plan?.Size ?? 0), token);
         try
         {
             if (chunk.Size >= ChunkResolver.StreamThreshold)
@@ -136,7 +137,6 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
                 await resolver.StreamToSession(entry, chunk, session, at, index, providers, token);
                 return new(default, true, lease);
             }
-            var plan = windows.GetValueOrDefault((chunk.Md5, chunk.Size));
             return new(await resolver.Buffered(entry, chunk, index, providers, plan, token), false, lease);
         }
         catch { lease.Dispose(); throw; }

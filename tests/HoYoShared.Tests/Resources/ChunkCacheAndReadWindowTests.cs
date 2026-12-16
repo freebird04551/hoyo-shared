@@ -75,6 +75,20 @@ internal static class ChunkCacheAndReadWindowTests
         tests.Check("Manual cache cleaning handles compressed blocks while preserving unknown names", !File.Exists(current) && File.ReadAllText(unknown) == "keep");
 
         byte[] localBytes = new byte[1024 * 1024]; new Random(95).NextBytes(localBytes);
+        var noisy = TestFixtures.FileEntry("noisy", localBytes[..65536]).Chunks.Single();
+        byte[] oversized = compressor.Wrap(localBytes.AsSpan(0, noisy.Size)).ToArray();
+        Seed(Path.Combine(root, "Cache"), noisy.Md5, oversized, true);
+        tests.Check("Compressed input larger than the raw block decodes without an oversized pool rental",
+            oversized.Length > noisy.InputBytes && (await pooledCache.Read(noisy, default))!.SequenceEqual(localBytes[..noisy.Size])
+            && pool.Rents == rents);
+        using (var stop = new CancellationTokenSource())
+            tests.Check("Cancelling incremental cache decoding releases the input without a rental",
+                await TestRun.FailsWithAsync(() => pooledCache.Read(noisy, stop.Token, (_, _) => stop.Cancel()),
+                    error => error is OperationCanceledException)
+                && CanOpenExclusively(Path.Combine(root, "Cache", "chunks", noisy.Md5 + ".zchunk")) && pool.Rents == rents);
+        Seed(Path.Combine(root, "Cache"), tiny.Md5, new byte[1024 * 1024], true);
+        tests.Check("A large corrupt cache for a tiny block falls back to raw data without a large allocation",
+            (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         string localPath = Path.Combine(root, "source.bin"); File.WriteAllBytes(localPath, localBytes);
         var parts = Enumerable.Range(0, 256).Select(i => new Chunk { Id = "part" + i, Offset = i * 4096, Size = 4096, Md5 = Hashes.DigestMemory(localBytes.AsMemory(i * 4096, 4096)) }).ToList();
         var entry = new Entry { Chunks = parts };

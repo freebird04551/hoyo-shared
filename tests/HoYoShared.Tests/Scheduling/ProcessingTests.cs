@@ -111,8 +111,7 @@ internal static class ProcessingTests
     }
     sealed class StalledStream(TaskCompletionSource? entered = null) : ReadOnlyStream
     {
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override long Position => 0;
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             entered?.TrySetResult();

@@ -29,23 +29,34 @@ public class Official : IDisposable
     }
     public virtual Task<byte[]> Get(string url, int limit, CancellationToken ct) => Transfer(url, limit, async (input, length, token) =>
     {
-        if (length is >= 0)
-        {
-            byte[] result = new byte[checked((int)length.Value)];
-            if (await input.ReadAtLeastAsync(result, result.Length, throwOnEndOfStream: false, cancellationToken: token) != result.Length)
-                throw new InvalidDataException("下载响应不完整。");
-            byte[] tail = new byte[1];
-            if (await input.ReadAsync(tail, token) != 0)
-                throw new InvalidDataException("下载响应大小不一致。");
-            return result;
-        }
+        if (length is >= 0) return await ReadExact(input, checked((int)length.Value), token);
         using var output = new MemoryStream();
         await input.CopyToAsync(output, 64 * 1024, token);
         return output.ToArray();
     }, ct);
-    private protected static (string Url, int Limit) ChunkRequest(Download download, Chunk chunk) =>
-        (download.UrlPrefix.TrimEnd('/') + "/" + chunk.Id + download.UrlSuffix,
+    private protected static (string Url, int Limit) ChunkRequest(Download download, Chunk chunk)
+    {
+        if (!download.Supported || chunk.Size is < 0 or > Chunk.MaxSize)
+            throw new InvalidDataException("官方资源格式变化，已停止。");
+        return (download.UrlPrefix.TrimEnd('/') + "/" + chunk.Id + download.UrlSuffix,
             checked((int)Math.Max(chunk.CompressedSize + 1024, 16 * 1024 * 1024)));
+    }
+
+    internal static async Task<byte[]> ReadExact(Stream input, int size, CancellationToken token, bool compressed = false)
+    {
+        try
+        {
+            using var decoder = compressed ? new DecompressionStream(input, bufferSize: Chunk.DecoderBuffer) : null;
+            decoder?.SetParameter(ZstdSharp.Unsafe.ZSTD_dParameter.ZSTD_d_windowLogMax, 26);
+            Stream source = decoder ?? input;
+            byte[] result = new byte[size];
+            if (await source.ReadAtLeastAsync(result, size, false, token) != size || await source.ReadAsync(new byte[1], token) != 0)
+                throw new InvalidDataException("响应大小不一致。");
+            return result;
+        }
+        catch (Exception error) when (compressed && error is (ZstdException or EndOfStreamException))
+        { throw new InvalidDataException("资源解压失败。", error); }
+    }
 
     internal virtual async Task<byte[]> DownloadChunk(Entry file, Chunk chunk, CancellationToken token)
     {

@@ -16,7 +16,7 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
     internal LocalChunkReader RangeReader { get; } = new() { OpenFile = path => File.OpenHandle(path, FileMode.Open, FileAccess.Read,
         FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess) };
     long bytes;
-    internal IoScheduler Scheduler { get; } = new() { Policy = memoryPolicy ?? new() };
+    internal IoScheduler Scheduler { get; } = memoryPolicy == null ? new() : new() { Policy = memoryPolicy };
 
     public void Plan(Dictionary<(string, int), int> counts)
     {

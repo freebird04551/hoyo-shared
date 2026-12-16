@@ -149,6 +149,21 @@ internal static class RebuildCheckpointTests
         }
         using (await budget.Acquire(8, default))
             tests.Check("A cancelled byte waiter leaves the complete budget available", true);
+        Task<IDisposable> fits;
+        using (await budget.Acquire(6, default))
+        {
+            var tooLarge = budget.Acquire(7, default);
+            fits = budget.Acquire(4, default);
+            budget.Resize(4);
+            tests.Check("Shrinking the byte budget rejects an impossible waiter without overcommitting",
+                await TestRun.FailsWithAsync(() => tooLarge.WaitAsync(TimeSpan.FromSeconds(2)), e => e is IOException)
+                && !fits.IsCompleted && budget.Used == 6);
+        }
+        using (await fits.WaitAsync(TimeSpan.FromSeconds(2)))
+            tests.Check("A smaller waiter can run after the old leases drain", budget.Used == 4);
+        tests.Check("A request above the current limit fails without leaking a lease",
+            await TestRun.FailsWithAsync(() => budget.Acquire(5, default).WaitAsync(TimeSpan.FromSeconds(2)),
+                e => e is ArgumentOutOfRangeException) && budget.Used == 0);
 
         int active = 0, peak = 0;
         var scheduler = new IoScheduler(_ => ("fixture-disk", true));
@@ -182,6 +197,14 @@ internal static class RebuildCheckpointTests
                 () => Download(chunk with { CompressedMd5 = new string('0', 32) }),
                 error => error is InvalidDataException);
             tests.Check("Streaming compressed-checksum failures never return decoded payloads", rejected);
+            tests.Check("Bounded chunk reads decode " + (knownLength ? "known" : "unknown") + " response lengths",
+                (await source.DownloadChunk(file, chunk, default)).SequenceEqual(raw));
+            tests.Check("Bounded chunk reads reject corrupt compressed checksums",
+                await TestRun.FailsWithAsync(() => source.DownloadChunk(file, chunk with { CompressedMd5 = new string('0', 32) }, default),
+                    error => error is InvalidDataException));
+            tests.Check("Bounded reads reject extra bytes in uncompressed responses",
+                await TestRun.FailsWithAsync(() => source.DownloadChunk(file with { Download = file.Download with { Compression = 0 } },
+                    chunk with { Size = encoded.Length - 1, CompressedMd5 = "" }, default), e => e is InvalidDataException));
             rejected = await TestRun.FailsWithAsync(
                 () => Download(chunk with { Size = 4 * 1024 * 1024 }), error => error is InvalidDataException);
             tests.Check("Streaming decompression refuses output larger than the declared resource", rejected);
@@ -219,7 +242,6 @@ internal static class RebuildCheckpointTests
         int position;
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         { cancellationToken.ThrowIfCancellationRequested(); int count = Math.Min(113, Math.Min(buffer.Length, bytes.Length - position)); bytes.AsMemory(position, count).CopyTo(buffer); position += count; return ValueTask.FromResult(count); }
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => position; set => throw new NotSupportedException(); }
+        public override long Position => position;
     }
 }

@@ -24,6 +24,11 @@ public sealed record Chunk
     public int Size { get; init; }
     [JsonPropertyName("7")] public string CompressedMd5 { get; init; } = "";
 
+    // Small compressed reads may rent a power-of-two bucket. Larger inputs decode incrementally.
+    internal const int DecoderBuffer = 16 * 1024;
+    internal int InputBytes => Size >= ChunkResolver.StreamThreshold ? Size
+        : (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(Size, DecoderBuffer));
+
     internal bool CanIndex(long length) => Offset >= 0 && Size >= 0 && Size <= length
         && Offset <= length - Size && Hashes.IsDigest(Md5);
 }

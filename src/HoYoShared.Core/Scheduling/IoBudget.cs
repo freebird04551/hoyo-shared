@@ -8,10 +8,11 @@ internal sealed class IoBudget(int capacity, bool payload = false)
     readonly LinkedList<Waiter> waiting = new();
     int used, limit = capacity;
     internal int Used { get { lock (gate) return used; } }
-    void Granted(int weight)
+    Lease Grant(int weight)
     {
         used += weight;
         if (payload) OperationMetrics.Active.Value?.Payload(used);
+        return new Lease(this, weight);
     }
     sealed record Waiter(int Weight, TaskCompletionSource<IDisposable> Result);
     public IDisposable? TryAcquire(int weight)
@@ -19,23 +20,17 @@ internal sealed class IoBudget(int capacity, bool payload = false)
         if (weight < 0 || weight > maximum)
             throw new ArgumentOutOfRangeException(nameof(weight));
         lock (gate)
-        {
-            if (waiting.Count != 0 || used + weight > limit)
-                return null;
-            Granted(weight);
-            return new Lease(this, weight);
-        }
+            return waiting.Count == 0 && weight <= limit - used ? Grant(weight) : null;
     }
     public async Task<IDisposable> Acquire(int weight, CancellationToken token)
     {
-        if (weight < 0 || weight > maximum)
-            throw new ArgumentOutOfRangeException(nameof(weight));
         token.ThrowIfCancellationRequested();
         LinkedListNode<Waiter> node;
         lock (gate)
         {
-            if (waiting.Count == 0 && used + weight <= limit)
-            { Granted(weight); return new Lease(this, weight); }
+            if (weight < 0 || weight > limit) throw new ArgumentOutOfRangeException(nameof(weight));
+            if (waiting.Count == 0 && weight <= limit - used)
+                return Grant(weight);
             node = waiting.AddLast(new Waiter(weight, new(TaskCreationOptions.RunContinuationsAsynchronously)));
             OperationMetrics.Active.Value?.Queue(waiting.Count);
         }
@@ -65,11 +60,14 @@ internal sealed class IoBudget(int capacity, bool payload = false)
     }
     void Drain()
     {
-        while (waiting.First is { } first && used + first.Value.Weight <= limit)
+        while (waiting.First is { } first)
         {
+            var request = first.Value;
+            if (request.Weight <= limit && request.Weight > limit - used) break;
             waiting.RemoveFirst();
-            Granted(first.Value.Weight);
-            first.Value.Result.SetResult(new Lease(this, first.Value.Weight));
+            // A reduction can make the head permanently too large, even with no leases left.
+            if (request.Weight > limit) request.Result.SetException(new IOException("可用内存不足，无法继续处理资源块。"));
+            else request.Result.SetResult(Grant(request.Weight));
         }
     }
     sealed class Lease(IoBudget owner, int weight) : IDisposable

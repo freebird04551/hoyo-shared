@@ -14,7 +14,7 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
     IoScheduler io => reuse.Scheduler;
 
     internal const int StreamThreshold = 4 * 1024 * 1024;
-    public static int BufferedBytes(Chunk chunk) => checked(chunk.Size * 2);
+    public static int BufferedBytes(Chunk chunk) => checked(chunk.Size + chunk.InputBytes);
     public int Reservation(Chunk chunk) => chunk.Size >= StreamThreshold && official is StreamingOfficial
         ? BlockFlow.ReservedBytes : BufferedBytes(chunk);
 

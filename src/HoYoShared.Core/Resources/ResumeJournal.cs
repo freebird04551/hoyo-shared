@@ -52,7 +52,7 @@ internal sealed class ResumeJournal(string root, string identity, int count)
             uint next = BinaryPrimitives.ReadUInt32LittleEndian(record[4..]);
             chain.CopyTo(signed); record[..8].CopyTo(signed[DigestSize..]);
             if ((uint)index >= count || next != sequence + 1 || !SHA256.HashData(signed).AsSpan(0, DigestSize).SequenceEqual(record[8..])) break;
-            result[index] = value >= 0; sequence = next; chain = record[8..].ToArray(); committed += RecordSize;
+            result[index] = value >= 0; sequence = next; record[8..].CopyTo(chain); committed += RecordSize;
         }
         return result;
     }

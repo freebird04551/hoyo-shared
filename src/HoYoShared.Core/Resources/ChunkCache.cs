@@ -17,7 +17,7 @@ internal sealed class ChunkCache(string directory)
             FileOptions.Asynchronous | FileOptions.SequentialScan) : null;
     }
     static bool ValidLength(Chunk chunk, bool compressed, long length) =>
-        compressed ? length <= 80L * 1024 * 1024 + 1024 : length == chunk.Size;
+        compressed ? length <= Chunk.MaxCompressedSize + 1024 : length == chunk.Size;
 
     public async Task<bool> Stream(Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
     {
@@ -39,16 +39,24 @@ internal sealed class ChunkCache(string directory)
         foreach (bool compressed in formats)
         {
             token.ThrowIfCancellationRequested();
+            byte[]? rented = null;
             try
             {
                 await using var file = Open(chunk, compressed);
                 if (file?.Length is not long length || !ValidLength(chunk, compressed, length)) continue;
                 int size = checked((int)length);
-                byte[] data = compressed ? Buffers.Rent(size) : new byte[size];
-                try
+                if (compressed && size <= chunk.InputBytes) rented = Buffers.Rent(size);
+                progress?.Invoke(0, length);
+                byte[] decoded;
+                if (compressed && rented == null)
                 {
+                    decoded = await Official.ReadExact(file, chunk.Size, token, compressed: true);
+                    progress?.Invoke(length, length);
+                }
+                else
+                {
+                    byte[] data = rented ?? new byte[size];
                     int read = 0;
-                    progress?.Invoke(0, length);
                     while (read < size)
                     {
                         int count = await file.ReadAsync(data.AsMemory(read, Math.Min(BufferSize, size - read)), token).ConfigureAwait(false);
@@ -56,14 +64,14 @@ internal sealed class ChunkCache(string directory)
                         read += count;
                         progress?.Invoke(read, length);
                     }
-                    byte[] decoded = compressed ? Official.DecodeCompressed(data.AsSpan(0, size), chunk.Size) : data;
-                    token.ThrowIfCancellationRequested();
-                    if (Hashes.Digest(decoded) == chunk.Md5) return decoded;
+                    decoded = rented == null ? data : Official.DecodeCompressed(rented.AsSpan(0, size), chunk.Size);
                 }
-                finally { if (compressed) Buffers.Return(data); }
+                token.ThrowIfCancellationRequested();
+                if (Hashes.Digest(decoded) == chunk.Md5) return decoded;
             }
             catch (Exception e) when (e is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
             { /* A damaged disposable block can be downloaded again. */ }
+            finally { if (rented != null) Buffers.Return(rented); }
         }
         return null;
     }

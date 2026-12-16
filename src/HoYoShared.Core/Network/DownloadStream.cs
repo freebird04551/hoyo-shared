@@ -43,6 +43,4 @@ internal sealed class DownloadStream(Stream source, int limit, TimeSpan timeout,
     { while (await ReadAsync(scratch, token).ConfigureAwait(false) != 0) { } }
     public string Digest() => Convert.ToHexStringLower(digest!.GetHashAndReset());
     protected override void Dispose(bool disposing) { if (disposing) { cancellation.Dispose(); digest?.Dispose(); } base.Dispose(disposing); }
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 }
