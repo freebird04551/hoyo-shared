@@ -15,7 +15,7 @@ internal sealed class BenchmarkFixture(string root, string name)
     bool Fresh => name is "install" or "three" or "six" or "cancel" or "stall" || DelayMs > 0 || name.StartsWith("ram");
     bool Changed => name is "delta1" or "delta10" or "patch" or "deltaLarge" or "runtime" or "mixed";
     public bool Soak => name == "soak";
-    static bool CheckOnly(string scenario) => scenario is "check" or "fallback" or "soak";
+    static bool CheckOnly(string scenario) => scenario is "check" or "verify" or "fallback" or "soak";
     static bool LocalOnly(string scenario) => CheckOnly(scenario) || scenario is "unchanged" or "large" or "broken" or "independent" or "private";
     readonly List<(string Original, string Alias)> split = [];
     string? replacementId;
@@ -32,7 +32,7 @@ internal sealed class BenchmarkFixture(string root, string name)
         workspace = Workspace.Create(folder, game, ids.Select(id => new ClientPath(id, Path.Combine(folder, id))));
         int files = name switch
         {
-            "unchanged" or "check" or "fallback" or "soak" => 5000, "catalog" => 100000,
+            "unchanged" => 5000, _ when CheckOnly(name) => 5000, "catalog" => 100000,
             "large" => 25000, "deltaLarge" => 10000, "broken" or "independent" or "private" => 1000,
             "install" => 64, "patch" => 1, "delta1" or "delta10" => 100, _ => 8
         };
@@ -112,6 +112,7 @@ internal sealed class BenchmarkFixture(string root, string name)
 
     public async Task Execute()
     {
+        // This fixture also builds against f98f081, which predates TestFixtures.CreateIdleEngine.
         if (name == "kill")
         {
             using var recovery = new Engine(workspace, _ => { }) { Context = { IdleCheck = () => { } } };
@@ -129,14 +130,13 @@ internal sealed class BenchmarkFixture(string root, string name)
             return;
         }
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-        using var engine = new Engine(workspace, _ => { }, cancellation.Token, source);
-        engine.Context.IdleCheck = () => { };
-        engine.Context.Journal = new Journal(name is "check" or "unchanged" or "large" or "soak");
+        using var engine = new Engine(workspace, _ => { }, cancellation.Token, source) { Context = { IdleCheck = () => { } } };
+        engine.Context.Journal = new Journal(name is "check" or "verify" or "unchanged" or "large" or "soak");
         var io = engine.Resources.Scheduler;
         if (available.HasValue) io.Policy = new MemoryPolicy(() => available.Value);
         if (CheckOnly(name))
         {
-            var result = await engine.CheckAsync();
+            var result = await engine.CheckAsync(full: name == "verify");
             if (result.Clients.Any(c => c.VerifiedFiles != 5001 || c.FailedFiles.Count > 0)) throw new InvalidDataException();
         }
         else if (name is "stall" or "cancel")
@@ -178,6 +178,8 @@ internal sealed class BenchmarkFixture(string root, string name)
                 throw new IOException("Runtime data missing.");
             if (name == "mixed" && (source.Requests != 16 || row["rebuildBytes"] == 0)) throw new IOException("Unexpected mixed reuse.");
             if (name == "deltaLarge" && source.Requests != 100) throw new IOException("Unexpected delta demand.");
+            if (name == "verify" && (row["skipped"] != 0 || row["hashBytes"] != 10002 * 256))
+                throw new InvalidDataException("Full verification did not hash every client file.");
             if (LocalOnly(name) && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
             if (available.HasValue && row["payloadPeak"] > new MemoryPolicy(() => available.Value).PayloadBytes) throw new InvalidOperationException("Budget exceeded");
         }

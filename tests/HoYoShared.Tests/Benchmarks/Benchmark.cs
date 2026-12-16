@@ -8,7 +8,7 @@ internal static class Benchmark
 {
     static readonly string[] Daily = ["unchanged", "check", "fallback", "delta1"];
     static readonly string[] Other = ["delta10", "install", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill", "reorder", "gap"];
-    static readonly string[] Extended = ["large", "deltaLarge", "runtime", "mixed", "broken", "independent", "private", "soak"];
+    static readonly string[] Extended = ["verify", "large", "deltaLarge", "runtime", "mixed", "broken", "independent", "private", "soak"];
     [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(nint process, [Out] ulong[] counters);
     static ulong[] Io()
     {
@@ -46,6 +46,8 @@ internal static class Benchmark
             late?.Sample();
             if (name is "reorder" or "gap" && control != null && !control.ContainsKey("seekPenalty"))
                 throw new InvalidDataException("Both test runners must use the same out-of-order workload.");
+            if (name == "verify" && control != null && control["hashBytes"] != 10002 * 256)
+                throw new InvalidDataException("Both runners must support the full verification workload.");
             if (Extended.Contains(name) && control != null && (!control.ContainsKey("runtimeScans") || name == "private" && !control.ContainsKey("privateReplaced")))
                 throw new InvalidDataException("Extended workloads require the instrumented baseline.");
             for (int i = 1; i <= count; i++)

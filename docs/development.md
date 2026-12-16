@@ -52,6 +52,8 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 `candidate=0` 表示基线，`1` 表示候选版。`ms` 是总耗时，`*Ms` 是阶段耗时。`readBytes` 和 `writeBytes` 为进程逻辑 I/O，`downloadBytes` 为模拟源提供的载荷。`workingSet` 和 `handles` 为开始、结束及间隔约 20 毫秒的采样峰值。`ioPeak` 包含嵌套的调度任务，`queuePeak` 记录单个许可队列的等待峰值，`payloadPeak` 只统计载荷许可。
 `nativeOpens` 统计文件和目录的原生打开尝试，包含非缓冲直接读取，不含卷设备探测。与旧报告对比时，需注意旧版未计入直接读取的打开次数。`metadataQueries` 统计已计量的属性、真实路径、身份和分配查询。`directoryScans` 统计 Paths.Files 实际枚举的目录数，`runtimeScans` 统计运行文件遍历轮数，`sqlReads` 统计已计量的 SQLite 读取命令。这些计数只覆盖应用埋点，不能代表系统调用总量。
 
+单独运行完整校验对照可用 `dotnet $tests --benchmark "$run/paired" verify 10 $baseline`。两版测试程序都需支持 `verify`。该场景使用固定的模拟 USN 游标和已有快照，双服各 5,001 个文件，每个 256 字节。每轮均断言没有跳过文件、实际哈希读取 2,560,512 字节且没有下载。它用于观察大量小文件的校验开销，不能代表真实游戏大文件的读取吞吐。
+
 扩展场景需要较长时间及额外的 NTFS 空间。`large` 为双服共 50,000 个共享资源条目，`deltaLarge` 为每服 10,000 个文件变化 1%，`runtime` 在国服另加一万份用户文件，`mixed` 同时使用小块、4 MiB 流式块和本地复用。`broken` 随机拆开 1% 的共享关系，`independent` 拆开一个，均断言修复。`private` 以同内容文件替换独立客户端程序并断言不被链接或改写。`soak` 禁用基准程序在采样前的主动 GC。
 
 比较脚本只读配对结果。复测时可传入多个相同条件的目录，如 `-Directory "$run/paired","$run/repeat"`，相同场景将合并全部有效样本。`Review` 标记样本不足、载荷未释放、额外请求或下载、日常中位耗时增长超过 3%、其他中位耗时增长超过 5%、P95 增长超过 10% 或采样峰值工作集中位数增长超过 5% 的项目。保留慢样本，并结合各阶段耗时查明原因。
