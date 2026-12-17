@@ -34,6 +34,8 @@ internal static class RebuildCheckpointTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "RebuildCheckpoint");
         var entry = Resource();
+        var reversed = entry with { Chunks = [.. entry.Chunks.AsEnumerable().Reverse()] };
+        TestRun.Assert(ManifestParser.Validate(reversed).SequenceEqual(entry.Chunks) && reversed.Chunks[0] == entry.Chunks[^1]);
         foreach (bool swapData in new[] { true, false })
         {
             var fixture = At(Path.Combine(root, swapData ? "ReplacedPartial" : "ReplacedDestination"));
@@ -59,7 +61,7 @@ internal static class RebuildCheckpointTests
             using (var reuse = new BlockReuse())
             {
                 var store = new RebuildStore(settings, reuse);
-                using var session = store.Open(entry, target);
+                using var session = store.Open(corrupt ? reversed : entry, target);
                 await session.Write(0, blocks[0], default);
                 await session.Write(1, blocks[1], default);
                 session.Checkpoint();

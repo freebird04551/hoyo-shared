@@ -71,13 +71,14 @@ internal static class ManifestParser
             throw new InvalidDataException("官方清单为空。");
         return entries;
     }
-    public static void Validate(Entry e)
+    public static Chunk[] Validate(Entry e)
     {
         _ = Paths.RelativeParts(e.Name);
         if (!Hashes.IsDigest(e.Md5) || e.Size < 0)
             throw new InvalidDataException("无效文件校验字段。");
+        var chunks = e.Chunks.Count < 2 ? e.Chunks.ToArray() : e.Chunks.OrderBy(x => x.Offset).ToArray();
         long next = 0;
-        foreach (var c in e.Chunks.OrderBy(x => x.Offset))
+        foreach (var c in chunks)
         {
             if (c.Offset != next || c.Size is < 0 or > Chunk.MaxSize || c.CompressedSize is < 0 or > Chunk.MaxCompressedSize
                 || !Hashes.IsDigest(c.Md5) || c.CompressedMd5.Length > 0 && !Hashes.IsDigest(c.CompressedMd5)
@@ -87,5 +88,6 @@ internal static class ManifestParser
         }
         if (next != e.Size)
             throw new InvalidDataException("资源块未完整覆盖文件。");
+        return chunks;
     }
 }

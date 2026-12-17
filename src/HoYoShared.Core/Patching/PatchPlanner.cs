@@ -34,12 +34,10 @@ internal static class PatchPlanner
                 || files.Any(item => item.Entry.Md5 != latest.Md5 || item.Entry.Size != latest.Size
                     || previous[item.Client.Id]?.GetValueOrDefault(group.Key) is not { } prior || prior.Md5 != old.Md5 || prior.Size != old.Size))
                 continue;
-            ManifestParser.Validate(old);
-            ManifestParser.Validate(latest);
-            var before = old.Chunks.OrderBy(chunk => chunk.Offset).ToArray();
-            var after = latest.Chunks.OrderBy(chunk => chunk.Offset).ToArray();
-            if (before.Length != after.Length || before.Any(chunk => chunk.Size <= 0)
-                || before.Where((chunk, i) => chunk.Offset != after[i].Offset || chunk.Size != after[i].Size).Any())
+            var before = ManifestParser.Validate(old);
+            var after = ManifestParser.Validate(latest);
+            if (before.Length != after.Length || before.Where((chunk, i) =>
+                chunk.Size <= 0 || chunk.Offset != after[i].Offset || chunk.Size != after[i].Size).Any())
                 continue;
             var ranges = new List<PatchRange>();
             var changes = after.Where((chunk, i) => chunk.Md5 != before[i].Md5).ToArray();

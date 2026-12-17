@@ -6,6 +6,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
     Dictionary<(string, int), LocalReadPlan> windows, int width)
 {
     readonly record struct Part(ReadOnlyMemory<byte> Bytes, bool Stored, IDisposable Lease);
+    readonly Chunk[] chunks = ManifestParser.Validate(entry);
     readonly Dictionary<int, Task<Part>> pending = new(width);
     IoScheduler io => resolver.Reuse.Scheduler;
     StageProgress progress => context.Progress;
@@ -18,7 +19,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
         if (OperationMetrics.Active.Value is { } metrics) Interlocked.Add(ref metrics.RebuildBytes, entry.Size);
         progress.Bytes("重建 " + entry.Name, 0, entry.Size, true);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        using var session = store.Open(entry, target);
+        using var session = store.Open(entry, target, chunks);
         string temp = session.DataPath;
         try
         {
@@ -59,7 +60,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
             while (true)
             {
                 token.ThrowIfCancellationRequested();
-                while (pending.Count < width && next < session.Chunks.Count)
+                while (pending.Count < width && next < chunks.Length)
                 {
                     int at = next++;
                     if (!session.Contains(at)) pending.Add(at, Read(session, at, reads.Token));
@@ -73,7 +74,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
                     context.BeforeWrite();
                     if (!part.Stored)
                         await io.Run(session.DataPath, async () => { await session.Write(completed, part.Bytes, token); return true; }, token, part.Bytes.Length);
-                    var chunk = session.Chunks[completed];
+                    var chunk = chunks[completed];
                     written += chunk.Size;
                     resolver.Reuse.Consumed(chunk);
                     progress.Bytes($"重建 {entry.Name}", written, entry.Size);
@@ -124,7 +125,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
 
     async Task<Part> Read(RebuildStore.Session session, int at, CancellationToken token)
     {
-        var chunk = session.Chunks[at];
+        var chunk = chunks[at];
         var plan = windows.GetValueOrDefault((chunk.Md5, chunk.Size));
         var lease = await io.Reserve(Math.Max(resolver.Reservation(chunk), plan?.Size ?? 0), token);
         try

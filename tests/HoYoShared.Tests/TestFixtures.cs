@@ -26,7 +26,6 @@ internal static class TestFixtures
         var resources = engine.Resources;
         try
         {
-            ManifestParser.Validate(entry);
             var windows = resources.PlanReads(ChunkKeys([entry]), index);
             using var hashes = new Hashes(context.Workspace.DataDir, context.Token,
                 (e, read) => context.Progress.Bytes($"校验重建文件 {e.Name}", read, e.Size));

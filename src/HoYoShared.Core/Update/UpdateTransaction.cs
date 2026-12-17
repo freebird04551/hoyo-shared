@@ -131,7 +131,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         patches.Finish(t?.Id, false, context.IdleCheck, context.TransactionBoundary);
     }
     // A crash may leave any prefix of the prepared manifests already published.
-    IEnumerable<Entry> CheckManifest(SwitchItem item, ClientProof proof, bool read, List<FileStream>? published = null)
+    IEnumerable<Entry> CheckManifest(SwitchItem item, ClientProof proof, ManifestCatalog? catalog = null, List<FileStream>? published = null)
     {
         string pending = c.Layout.PendingManifest(item.Region), installed = c.Layout.Manifest(item.Region);
         using var prepared = Native.TryOpenReadFile(pending);
@@ -141,8 +141,8 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         string id = Native.ConfirmPrivateFile(input.SafeFileHandle, path, null);
         if (Convert.ToHexStringLower(SHA256.HashData(input)) != proof.ManifestDigest)
             throw new IOException("更新清单已变化，已保留恢复记录：" + path);
-        input.Position = 0;
-        var files = read ? Manifest.ReadInstalled(input, c.Game.Client(item.Region)).Files : [];
+        if (catalog == null) input.Position = 0;
+        var files = catalog?.Files(item.Region) ?? Manifest.ReadInstalled(input, c.Game.Client(item.Region)).Files;
         if (published == null) return files;
         if (prepared != null)
         {
@@ -163,7 +163,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         using var guard = Native.HoldDirectory(root, item.StageId);
         using var sourceGuard = item.OriginalId == null ? null : Native.HoldDirectory(original, item.OriginalId);
         var proof = t.Proofs?[item.Region];
-        var files = proof == null || before == null ? null : CheckManifest(item, proof, read: true)
+        var files = proof == null || before == null ? null : CheckManifest(item, proof)
             .ToDictionary(e => e.Name, StringComparer.OrdinalIgnoreCase);
         foreach (string path in Paths.Files(root))
         {
@@ -286,8 +286,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 {
                     context.BeforeWrite(true);
                     progress.Report("保存已安装资源清单：" + c.Game.Client(item.Region).Name, true);
-                    var files = CheckManifest(item, t.Proofs![item.Region], catalog == null, published);
-                    foreach (var entry in catalog?.Files(item.Region) ?? files)
+                    foreach (var entry in CheckManifest(item, t.Proofs![item.Region], catalog, published))
                     {
                         string path = Paths.ReadPath(item.Root, entry.Name);
                         if (Native.TryStamp(path, confirmPath: true) is not { } stamp ||

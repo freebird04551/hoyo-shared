@@ -15,25 +15,26 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
             return owner.Ensure(Root, ".hoyo-rebuild-store.json", create,
                 "重建缓存归属不匹配，请检查资源目录。", "重建缓存包含无法识别的文件，已停止处理。");
     }
-    static string Identity(Entry entry, string target) => CatalogSignatures.Digest(new
+    static string Identity(Entry entry, string target, IEnumerable<Chunk> ordered) => CatalogSignatures.Digest(new
     {
         target = Path.GetFullPath(target).ToUpperInvariant(),
         entry.Size,
         entry.Md5,
-        chunks = entry.Chunks.OrderBy(x => x.Offset).Select(x => new { x.Offset, x.Size, x.Md5 })
+        chunks = ordered.Select(x => new { x.Offset, x.Size, x.Md5 })
     });
     public long AdditionalBytes(Entry entry, string target)
     {
         if (!ValidateRoot(false))
             return entry.Size;
-        string path = Paths.Safe(Root, Identity(entry, target) + ".data");
+        string path = Paths.Safe(Root, Identity(entry, target, entry.Chunks.OrderBy(x => x.Offset)) + ".data");
         var info = Native.TryStat(path);
         return info is { Links: 1 } && info.Length == entry.Size ? Math.Max(0, entry.Size - info.Allocation) : entry.Size;
     }
-    public Session Open(Entry entry, string target)
+    public Session Open(Entry entry, string target, Chunk[]? chunks = null)
     {
         ValidateRoot(true);
-        return new(Root, Identity(entry, target), entry, reuse);
+        chunks ??= entry.Chunks.OrderBy(x => x.Offset).ToArray();
+        return new(Root, Identity(entry, target, chunks), entry, reuse, chunks);
     }
     public long Clear(CancellationToken token, Action<string> report)
     {
@@ -89,12 +90,11 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
         readonly bool sparse;
         public string DataPath { get; }
         public string DataId { get; }
-        public IReadOnlyList<Chunk> Chunks => chunks;
-        public Session(string root, string identity, Entry entry, BlockReuse reuse)
+        public Session(string root, string identity, Entry entry, BlockReuse reuse, Chunk[] chunks)
         {
             this.entry = entry;
             this.reuse = reuse;
-            chunks = entry.Chunks.OrderBy(x => x.Offset).ToArray();
+            this.chunks = chunks;
             journal = new(root, identity, chunks.Length);
             DataPath = Paths.Safe(root, identity + ".data");
             lease = new(Paths.Safe(root, identity + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);

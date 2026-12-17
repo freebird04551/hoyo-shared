@@ -70,7 +70,6 @@ internal sealed class ResourcePreparation : IDisposable
     public async Task Reconstruct(Entry entry, string target, Dictionary<(string, int), List<LocalChunk>> index,
         Dictionary<(string, int), (Entry, Chunk)> providers, Dictionary<(string, int), LocalReadPlan> windows, Hashes hashes, CancellationToken token)
     {
-        ManifestParser.Validate(entry);
         var executor = new RebuildExecutor(context, Resolver, Rebuilds, entry, index, providers, windows, Scheduler.Policy.Files);
         if (!c.Game.CanShare(entry))
         { await executor.Run(target, hashes, token); return; }
