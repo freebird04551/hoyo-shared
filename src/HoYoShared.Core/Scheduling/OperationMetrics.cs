@@ -16,9 +16,24 @@ internal sealed class OperationMetrics
     public void Scan() => Interlocked.Increment(ref DirectoryScans);
     public void Runtime() => Interlocked.Increment(ref RuntimeScans);
     public void Query() => Interlocked.Increment(ref SqlReads);
-    int tasks;
-    public void Next(string name)
+    public long FlushCount, FlushTicks, CheckpointWaitTicks, DurableJsonBytes, SqlCommits;
+    public double TransactionFlushMs;
+    public void Committed() => Interlocked.Increment(ref SqlCommits);
+    public static void Flush(FileStream file)
     {
+        var metrics = Active.Value;
+        long start = metrics == null ? 0 : Stopwatch.GetTimestamp();
+        file.Flush(true);
+        if (metrics == null) return;
+        long elapsed = Stopwatch.GetTimestamp() - start;
+        Interlocked.Increment(ref metrics.FlushCount);
+        Interlocked.Add(ref metrics.FlushTicks, elapsed);
+        if (metrics.stage == "transaction") metrics.TransactionFlushMs += elapsed * 1000d / Stopwatch.Frequency;
+    }
+    int tasks;
+    public void Next(string name, string? from = null)
+    {
+        if (from != null && stage != from) return;
         Stages[stage] = Stages.GetValueOrDefault(stage) + timer.Elapsed.TotalMilliseconds;
         timer.Restart();
         stage = name;

@@ -79,7 +79,7 @@ internal sealed class PatchJournal(string path, string seed)
         file.Write(length);
         file.Write(payload);
         file.Write(next);
-        file.Flush(true);
+        OperationMetrics.Flush(file);
         identity = info.Id;
         chain = next;
         committed = file.Position;

@@ -152,6 +152,7 @@ internal sealed class HashIndex(string directory) : IDisposable
             command.ExecuteNonQuery();
         }
         transaction.Commit();
+        OperationMetrics.Active.Value?.Committed();
         needsSchema = false;
         foreach (var item in pending) CacheLookup(item.Key, item.Value);
         pending.Clear(); retained = null;

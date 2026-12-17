@@ -250,7 +250,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                                 if (targetDigest != plan.Latest.Md5)
                                     throw new InvalidDataException("局部更新文件校验失败。");
                             }
-                            backup.Flush(true);
+                            OperationMetrics.Flush(backup);
                             string digest = Convert.ToHexStringLower(hash.GetHashAndReset());
                             record = new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest);
                         }
@@ -298,7 +298,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                             using var lease = await io.Reserve(ChunkResolver.BufferedBytes(chunk), token);
                             await transfer(plan.Latest, chunk, (offset, bytes, ct) => Write(chunk, offset, bytes, ct), token);
                         }
-                    file.Flush(true);
+                    OperationMetrics.Flush(file);
                     boundary("patch-flushed");
                 }
                 progress.Report("校验更新结果：" + plan.Latest.Name, true);
@@ -408,7 +408,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                         {
                             foreach (var range in record.Ranges)
                             { CopyRange(backup, offset, file, range.Offset, range.Size, buffer); offset += range.Size; }
-                            file.Flush(true);
+                            OperationMetrics.Flush(file);
                             boundary?.Invoke("patch-restored");
                             if (Digest(file) != record.Previous)
                                 throw new IOException("恢复后的共享文件校验失败，请保留恢复数据。");

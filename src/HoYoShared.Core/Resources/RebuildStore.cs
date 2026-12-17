@@ -248,15 +248,18 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
         }
         public void Checkpoint()
         {
+            var metrics = OperationMetrics.Active.Value;
+            long start = metrics == null ? 0 : Stopwatch.GetTimestamp();
             bufferGate.Wait();
             try
             {
                 lock (stateGate)
                 {
+                    if (metrics != null) Interlocked.Add(ref metrics.CheckpointWaitTicks, Stopwatch.GetTimestamp() - start);
                     if (changed.Count == 0)
                         return;
                     if (!closed)
-                    { file.Flush(true); Volatile.Write(ref bufferedDirty, 0); flushed = true; }
+                    { OperationMetrics.Flush(file); Volatile.Write(ref bufferedDirty, 0); flushed = true; }
                     else if (!flushed)
                         throw new IOException("重建数据尚未可靠落盘。");
                     journal.Append(changed, completed);
@@ -279,10 +282,10 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
                 file.Flush();
                 if (!Native.MakeSparse(handle, false))
                     throw new IOException("重建文件无法完成空间分配。");
-                file.Flush(true);
+                OperationMetrics.Flush(file);
             }
             else if (!flushed)
-                file.Flush(true);
+                OperationMetrics.Flush(file);
             flushed = true;
             file.Dispose();
             closed = true;

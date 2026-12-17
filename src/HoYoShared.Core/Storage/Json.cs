@@ -99,10 +99,16 @@ public static class Json
             write(Open);
             token.ThrowIfCancellationRequested();
             if (output == null) return;
-            output.Flush(durable);
+            if (durable)
+            {
+                OperationMetrics.Flush(output);
+                if (OperationMetrics.Active.Value is { } metrics) Interlocked.Add(ref metrics.DurableJsonBytes, output.Position);
+            }
+            else output.Flush();
             output.Dispose();
             token.ThrowIfCancellationRequested();
             File.Move(temp, path, true);
+            output = null;
         }
         finally
         {

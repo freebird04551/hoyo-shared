@@ -101,6 +101,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             command.ExecuteNonQuery();
         }
         transaction.Commit();
+        OperationMetrics.Active.Value?.Committed();
         empty = false;
     }
     public void Add(Dictionary<(string, int), List<LocalChunk>> result, Manifest manifest, string root, IReadOnlyCollection<(string, int)> wanted, CancellationToken token, Action<string>? report = null, string label = "查找本地资源", CatalogSignatures? signatures = null)
@@ -190,6 +191,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             command.ExecuteNonQuery();
             token.ThrowIfCancellationRequested();
             transaction.Commit();
+            OperationMetrics.Active.Value?.Committed();
             empty = false;
         }
         if (wanted.Count == 0)
@@ -266,6 +268,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         command.CommandText = "DELETE FROM scans WHERE " + filter;
         command.ExecuteNonQuery();
         transaction.Commit();
+        OperationMetrics.Active.Value?.Committed();
     }
     public void Prune(IReadOnlyCollection<string> roots)
     {
@@ -287,6 +290,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         if (scans)
         { command.CommandText = "DELETE FROM scans WHERE " + scanFilter; command.ExecuteNonQuery(); }
         transaction.Commit();
+        OperationMetrics.Active.Value?.Committed();
     }
     public void Dispose() => connection?.Dispose();
 }
