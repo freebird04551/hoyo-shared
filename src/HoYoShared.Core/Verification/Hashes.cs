@@ -82,6 +82,18 @@ public sealed class Hashes : IDisposable
         using var opened = handle == null ? Native.TryOpenReadFile(path) : null;
         return (handle ?? opened) is { } file && Native.FileUsn(file)?.Usn == sequence ? value : null;
     }
+    // Rollback may run after cancellation. Only an exclusive patch handle or an
+    // exact, still valid verification record can substitute for reading the file.
+    internal string RecoveryDigest(string path, Native.FileStamp stamp, CancellationToken cancellation = default)
+    {
+        lock (gate)
+        {
+            if (heldPatches.TryGetValue(stamp.Id, out var pin)) return pin.PinnedDigest(stamp);
+            if (ValidateRead(index.Get(stamp.Fingerprint), path) is { } cached && cached.Size == stamp.Length)
+                return cached.Digest;
+        }
+        return Digest(path, cancellation);
+    }
     public bool Matches(string p, Entry e, bool force = false, CancellationToken cancellation = default)
     {
         token.ThrowIfCancellationRequested();
@@ -236,6 +248,9 @@ public sealed class Hashes : IDisposable
                 return verified = parent.verified && entry.Md5 == parent.entryDigest && SizeMatches;
             }
         }
+        internal string PinnedDigest(Native.FileStamp stamp) =>
+            exclusive && verified && stamp.ContentStamp == info.ContentStamp && Native.Stamp(file.SafeFileHandle).ContentStamp == info.ContentStamp
+                ? entry.Md5 : throw new IOException("受保护的补丁文件发生变化：" + entry.Name);
         string entryDigest => entry.Md5;
         bool? CachedMatch()
         {

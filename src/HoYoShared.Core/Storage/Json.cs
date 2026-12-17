@@ -84,7 +84,8 @@ public static class Json
             base.Dispose(disposing);
         }
     }
-    internal static void WriteAtomic(string path, Action<Func<FileStream>> write, bool durable, CancellationToken token = default)
+    internal static void WriteAtomic(string path, Action<Func<FileStream>> write, bool durable, CancellationToken token = default,
+        Action<string>? publish = null)
     {
         token.ThrowIfCancellationRequested();
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -107,7 +108,8 @@ public static class Json
             else output.Flush();
             output.Dispose();
             token.ThrowIfCancellationRequested();
-            File.Move(temp, path, true);
+            if (publish == null) File.Move(temp, path, true);
+            else publish(temp);
             output = null;
         }
         finally

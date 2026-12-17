@@ -44,7 +44,9 @@ internal static class CrashRecoveryTests
                 && File.ReadAllText(personal) == "personal data" && File.ReadAllText(stagedCopy) == "external edit"
                 && Transaction.Read(workspace.Layout)?.Phase == "building");
         }
-        CheckLinkedRuntime(temporaryRoot, tests);
+        await CheckRecoveryGuards(temporaryRoot, tests);
+        CheckLinkedBackups(temporaryRoot, tests, managed: true);
+        CheckLinkedBackups(temporaryRoot, tests, managed: false);
         await CheckResumedMetadata(temporaryRoot, tests);
         var late = Prepare(Path.Combine(temporaryRoot, "LateRuntime"), "genshin");
         string cn = late.ClientDirectory("cn");
@@ -176,41 +178,91 @@ internal static class CrashRecoveryTests
         return tests.Passed;
     }
 
-    static void CheckLinkedRuntime(string root, TestRun tests)
+    static async Task CheckRecoveryGuards(string root, TestRun tests)
     {
-        foreach (string fault in new[] { "none", "edited", "replaced", "live", "unrelated" })
+        foreach (string phase in new[] { "restaged", "restored", "committed" })
         {
-            var settings = Prepare(Path.Combine(root, "LinkedRuntime", fault), "genshin");
+            var settings = Prepare(Path.Combine(root, "JournalSwap", phase), "genshin");
+            string journal = settings.Layout.TransactionFile;
+            string? replacement = null;
+            using var engine = TestFixtures.CreateIdleEngine(settings, Source(settings), step =>
+            {
+                if (phase != "committed" && step == "switched") throw new IOException("force rollback");
+                if (step != phase) return;
+                Json.Write(journal, Transaction.Read(settings.Layout)!, durable: true);
+                replacement = Native.Stat(journal).Id;
+            });
+            tests.Check("A same-content journal replacement stops " + phase,
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && replacement != null
+                && Transaction.Read(settings.Layout) is { } current && current.FileId == replacement
+                && (phase == "committed" ? current.Items.All(x => Directory.Exists(x.Backup)) : current.Phase == "switching")
+                && (phase != "restaged" || Directory.Exists(current.Items[0].Backup)));
+        }
+
+        var edited = Prepare(Path.Combine(root, "RollbackEdit"), "genshin");
+        string resource = Resource(edited, "cn");
+        using var cancel = new CancellationTokenSource();
+        using var update = TestFixtures.CreateIdleEngine(edited, Source(edited), step =>
+        {
+            if (step != "switched") return;
+            var time = File.GetLastWriteTimeUtc(resource);
+            using (var file = File.OpenWrite(resource)) file.WriteByte(42);
+            File.SetLastWriteTimeUtc(resource, time);
+            cancel.Cancel();
+        }, cancel.Token);
+        tests.Check("Cancellation cannot restage a managed resource edited after switching",
+            await TestRun.FailsWithAsync(update.Update, e => e is IOException or OperationCanceledException) && cancel.IsCancellationRequested
+            && Transaction.Read(edited.Layout) is { Phase: "switching" } txn && Directory.Exists(txn.Items[0].Backup)
+            && File.ReadAllBytes(resource)[0] == 42);
+    }
+
+    static void CheckLinkedBackups(string root, TestRun tests, bool managed)
+    {
+        string[] faults = managed ? ["removed", "changed", "edited"] : ["none", "edited", "replaced", "live", "unrelated"];
+        foreach (string fault in faults)
+        {
+            var settings = Prepare(Path.Combine(root, managed ? "ManagedAlias" : "LinkedRuntime", fault), "genshin");
+            string suffix = managed && fault != "removed" ? "/StreamingAssets/test.blk" : "/StreamingAssets/old.blk";
             string pool = Path.Combine(settings.Root, "old.asset");
-            string Name(string id) => settings.Game.Client(id).DataDirectory + "/StreamingAssets/old.blk";
-            var bytes = new byte[131073];
+            byte[] bytes = managed ? "retired data"u8.ToArray() : new byte[131073];
             File.WriteAllBytes(pool, bytes);
-            foreach (var client in settings.Clients)
-                if (fault != "unrelated" || client.Id == "global")
-                    Native.Link(pool, Paths.Safe(client.Directory, Name(client.Id)));
+            foreach (var (client, directory) in settings.ClientsInOrder)
+            {
+                if (fault == "unrelated" && client.Id != "global") continue;
+                Native.Link(pool, Paths.Safe(directory, client.DataDirectory + suffix));
+                if (managed)
+                    Json.Write(settings.Layout.Manifest(client.Id), TestFixtures.ClientManifest(client, "1.0.0", suffix,
+                        bytes, File.ReadAllBytes(Path.Combine(directory, client.Executable)), ""));
+            }
             Interrupt(settings, "backup-removed");
             var transaction = Transaction.Read(settings.Layout)!;
             var last = transaction.Items[1];
-            string backup = Paths.Safe(last.Backup, Name(last.Region)), live = Paths.Safe(last.Root, Name(last.Region));
+            string name = settings.Game.Client(last.Region).DataDirectory + suffix;
+            string backup = Paths.Safe(last.Backup, name), live = Paths.Safe(last.Root, name);
             TestRun.Assert(!Directory.Exists(transaction.Items[0].Backup) && Native.Stat(backup).Id == Native.Stat(pool).Id);
+
             using var engine = TestFixtures.CreateIdleEngine(settings);
-            if (fault == "none")
+            if (fault is "none" or "removed" or "changed")
             {
                 engine.Transactions.Recover();
-                tests.Check("Restart retires a runtime alias after removing its first backup without touching the old pool",
+                tests.Check(managed ? "Restart verifies the remaining managed alias after " + fault
+                    : "Restart retires a runtime alias after removing its first backup without touching the old pool",
                     !File.Exists(settings.Layout.TransactionFile) && !Directory.Exists(last.Backup)
-                    && File.ReadAllBytes(live).SequenceEqual(bytes) && File.ReadAllBytes(pool).SequenceEqual(bytes));
+                    && File.ReadAllBytes(pool).SequenceEqual(bytes) && (managed || File.ReadAllBytes(live).SequenceEqual(bytes)));
                 continue;
             }
+
             string path = fault == "live" ? live : backup;
             var time = File.GetLastWriteTimeUtc(path);
             if (fault is "replaced" or "live") File.Delete(path);
-            if (fault == "edited") bytes[^1]++;
+            if (fault == "edited") bytes[managed ? 0 : bytes.Length - 1]++;
             File.WriteAllBytes(path, bytes);
             File.SetLastWriteTimeUtc(path, time);
-            tests.Check("Runtime alias recovery preserves conflicting evidence after " + fault,
+            tests.Check(managed ? "Restart verifies the remaining managed alias after " + fault
+                : "Runtime alias recovery preserves conflicting evidence after " + fault,
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(settings.Layout.TransactionFile)
-                && File.Exists(backup) && File.ReadAllBytes(path).SequenceEqual(bytes));
+                && File.Exists(backup) && File.ReadAllBytes(path).SequenceEqual(bytes)
+                && (!managed || File.ReadAllBytes(pool).SequenceEqual(bytes)));
         }
     }
 

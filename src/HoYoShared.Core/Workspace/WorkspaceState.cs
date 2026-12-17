@@ -15,6 +15,9 @@ internal sealed record ClientProof(string Version, long ProgramSize, string Prog
     string ConfigDigest, Dictionary<string, string> Originals, Dictionary<string, string> Patches,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ManifestDigest = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Retired { get; set; }
+
     internal static string ConfigHash(string root)
     {
         using var file = File.OpenRead(Paths.ReadPath(root, "config.ini"));

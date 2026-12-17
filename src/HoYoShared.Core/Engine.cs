@@ -161,6 +161,7 @@ public sealed class Engine : IDisposable
         Context.TransactionBoundary("resources-prepared");
         long remaining = plan.Clients.Sum(x => x.RuntimeBytes);
         var proofs = new Dictionary<string, ClientProof>();
+        var managed = new HashSet<string>();
         foreach (var client in plan.Clients)
         {
             var item = client.Item;
@@ -176,6 +177,18 @@ public sealed class Engine : IDisposable
                 proofs.Add(item.Region, new(catalog[item.Region].Version, exe.Size, exe.Md5,
                     Native.DirectoryId(data) ?? throw new IOException("暂存数据目录缺失。"), ClientProof.ConfigHash(item.Stage), originals, [],
                     Json.WriteIfChanged(c.Layout.Manifest(item.Region), catalog[item.Region], ct, c.Layout.PendingManifest(item.Region))));
+            }
+            // Only a later backup of the same physical file can lose its fingerprint
+            // when an earlier backup is unlinked. A surviving live link needs no extra proof.
+            foreach (var (name, original) in proofs[item.Region].Originals)
+            {
+                if (!original.StartsWith("id:", StringComparison.Ordinal) || managed.Add(original)) continue;
+                var target = Native.TryStamp(Paths.ReadPath(item.Stage, name), confirmPath: true);
+                if (target != null && original.StartsWith("id:" + target.Id + ":", StringComparison.Ordinal)) continue;
+                string path = Paths.ReadPath(item.Root, name);
+                var stamp = Native.TryStamp(path, confirmPath: true);
+                if (stamp == null || "id:" + stamp.Fingerprint != original) throw new IOException("原文件已变化：" + path);
+                (proofs[item.Region].Retired ??= [])[original] = hashes.RecoveryDigest(path, stamp, ct);
             }
             Context.TransactionBoundary("prepared");
         }

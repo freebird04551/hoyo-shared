@@ -65,12 +65,12 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             (entry, chunk, write, token) => resources.Resolver.TransferPatch(entry, chunk, write, providers, token),
             () => context.BeforeWrite(true), context.TransactionBoundary, progress, ct);
     }
-    void Validate(Transaction t, string? journalId = null)
+    void Validate(Transaction t, bool checkJournal = false)
     {
-        if (journalId != null)
+        if (checkJournal)
         {
             c.EnsureCurrent();
-            if (Native.TryStat(c.Layout.TransactionFile, confirmPath: true) is not { Links: 1 } file || file.Id != journalId)
+            if (Native.TryStat(c.Layout.TransactionFile, confirmPath: true) is not { Links: 1 } file || file.Id != t.FileId)
                 throw new IOException("更新期间事务记录发生变化，已停止操作。");
         }
         const string invalid = "更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。";
@@ -92,10 +92,11 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 throw new IOException("新安装的客户端不应有备份，已保留现有目录。");
         }
     }
-    void ConfirmTransaction(Transaction expected)
+    void ConfirmTransaction(Transaction expected, FileStream? pin = null)
     {
+        if (pin != null) Native.ConfirmPrivateFile(pin.SafeFileHandle, c.Layout.TransactionFile, expected.FileId);
         if (Read() is not { } current || current.Id != expected.Id || current.Phase != expected.Phase
-            || expected.FileId != null && current.FileId != expected.FileId
+            || current.FileId != expected.FileId
             || current.Schema != expected.Schema || current.ProofDigest != expected.ProofDigest
             || !current.Items.SequenceEqual(expected.Items))
             throw new IOException("更新期间事务记录发生变化，已停止操作。");
@@ -157,7 +158,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         return files;
     }
     void CheckRollback(Transaction t, SwitchItem item, Dictionary<string, Native.FileStamp> verified,
-        (bool Switched, string? BackupId)? before = null)
+        (bool Switched, string? BackupId)? before = null, Hashes? hashes = null)
     {
         string root = before?.Switched == true ? item.Root : item.Stage;
         string original = before?.BackupId != null ? item.Backup : item.Root;
@@ -176,8 +177,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             {
                 var stamp = Native.TryStamp(path, confirmPath: true) ?? throw new IOException("恢复时文件已移走：" + path);
                 verified.Add(name, stamp);
-                // In-process rollback still owns the verified patch handles and may already be cancelled.
-                intact = originalClients.Count != 0 || Hashes.Digest(path, ct) == entry.Md5;
+                intact = stamp.Length == entry.Size && (hashes?.RecoveryDigest(path, stamp) ?? Hashes.Digest(path, ct)) == entry.Md5;
             }
             else if (verified.TryGetValue(name, out var prior))
                 intact = Native.TryStamp(path, confirmPath: true) == prior;
@@ -197,7 +197,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             if (!intact) throw new IOException("恢复时原件或副本发生变化，请先另存并移出此副本：" + path);
         }
     }
-    void RollbackDirectories(Transaction t)
+    void RollbackDirectories(Transaction t, Hashes? hashes = null)
     {
         patches.ValidateJournal(t.Id);
         var plan = t.Items.AsEnumerable().Reverse()
@@ -207,7 +207,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         {
             progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
             if (RollbackState(t, x) != state) throw new IOException("恢复期间目录发生变化，已停止切换。");
-            CheckRollback(t, x, verified, state);
+            CheckRollback(t, x, verified, state, hashes);
         }
         // Check the whole group before any rename, then recheck each client at the move.
         foreach (var (x, state, _) in plan)
@@ -220,6 +220,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             {
                 Native.MoveDirectory(x.Root, x.Stage, x.StageId);
                 context.TransactionBoundary("restaged");
+                ConfirmTransaction(t);
             }
             if (state.BackupId != null)
             {
@@ -229,9 +230,8 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         }
         // Catch late writes before dropping the proofs, without hashing game assets twice.
         foreach (var (x, _, verified) in plan) CheckRollback(t, x, verified);
-        ConfirmTransaction(t);
         ValidateBuilding(t);
-        Json.Write(c.Layout.TransactionFile, t with { Phase = "building", Proofs = null, ProofDigest = null }, durable: true);
+        Publish(t, t with { Phase = "building", Proofs = null, ProofDigest = null });
     }
     bool Prepared(string root, Transaction expected, SwitchItem item, Hashes? hashes)
     {
@@ -254,9 +254,9 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         return hashes == null ? Hashes.Digest(exe, ct) == proof.ProgramMd5
             : hashes.Matches(exe, new Entry { Name = client.Executable, Size = proof.ProgramSize, Md5 = proof.ProgramMd5 });
     }
-    void ValidateCommitted(Transaction t, Dictionary<string, string?> backups, Hashes? hashes, string journalId)
+    void ValidateCommitted(Transaction t, Dictionary<string, string?> backups, Hashes? hashes)
     {
-        Validate(t, journalId);
+        Validate(t, checkJournal: true);
         foreach (var x in t.Items)
         {
             if (Native.DirectoryId(x.Stage) != null || !Prepared(x.Root, t, x, hashes))
@@ -274,10 +274,9 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         context.BeforeWrite(true);
         // Pin the checked journal instead of parsing every original filename again for each client.
         using var journal = Json.OpenExisting(c.Layout.TransactionFile) ?? throw new IOException("更新事务记录丢失。");
-        string journalId = Native.Stamp(journal.SafeFileHandle).Id;
-        ConfirmTransaction(t);
+        ConfirmTransaction(t, journal);
         var backups = new Dictionary<string, string?>();
-        ValidateCommitted(t, backups, hashes, journalId);
+        ValidateCommitted(t, backups, hashes);
         var published = new List<FileStream>();
         var targets = new Dictionary<string, (Entry Entry, Native.FileStamp Stamp)>(StringComparer.OrdinalIgnoreCase);
         try
@@ -296,14 +295,14 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                         targets.Add(path, (entry, stamp));
                     }
                 }
-            RetireBackups(t, hashes, backups, journalId, targets);
+            RetireBackups(t, hashes, backups, targets);
         }
         finally { foreach (var pin in published) pin.Dispose(); }
         journal.Dispose();
-        Native.DeleteName(c.Layout.TransactionFile, journalId);
+        Native.DeleteName(c.Layout.TransactionFile, t.FileId);
         if (t.Schema == Transaction.CurrentSchema) progress.Report("本次更新备份已清理。", true);
     }
-    void RetireBackups(Transaction t, Hashes? hashes, Dictionary<string, string?> backups, string journalId,
+    void RetireBackups(Transaction t, Hashes? hashes, Dictionary<string, string?> backups,
         Dictionary<string, (Entry Entry, Native.FileStamp Stamp)> targets)
     {
         patches.Finish(t.Id, true, () => context.BeforeWrite(true), context.TransactionBoundary);
@@ -311,6 +310,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         bool cleanup = t.Schema == Transaction.CurrentSchema;
         progress.Report(cleanup ? "清理本次更新备份…" : "旧事务缺少清理依据，已保留备份：" + c.BackupDir, true);
         var unlinked = new Dictionary<string, string>();
+        var removed = new HashSet<string>();
         Dictionary<string, (string Root, string Name)>? aliases = null;
         void CheckTarget(string path, (Entry Entry, Native.FileStamp Stamp) target, Native.FileStamp? current)
         {
@@ -326,7 +326,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         void BeforeDelete()
         {
             context.BeforeWrite(true);
-            ValidateCommitted(t, backups, hashes, journalId);
+            ValidateCommitted(t, backups, hashes);
             if (checkedGroup) return;
             foreach (var (path, target) in targets) CheckTarget(path, target, Native.TryStamp(path, confirmPath: true));
             checkedGroup = true;
@@ -335,8 +335,13 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         {
             string backup = item.Backup;
             string? id = backups[backup];
-            if (id == null || !cleanup) continue;
+            if (!cleanup) continue;
             var proof = t.Proofs![item.Region];
+            if (id == null)
+            {
+                if (item.OriginalId != null) removed.UnionWith(proof.Originals.Values);
+                continue;
+            }
             void RetireFile(string path, string fileId, bool shared, SafeFileHandle? inventory)
             {
                 string name = path[(backup.Length + 1)..].Replace('\\', '/');
@@ -354,9 +359,13 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     if (stamp.Id != fileId || !expected.StartsWith($"id:{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal))
                         throw new IOException("备份文件已被替换或修改，请先另存：" + path);
                     // A broken link changes the backup's ChangeTime too. Require a verified surviving copy.
-                    if (!same && expected != "id:" + stamp.Fingerprint && unlinked.GetValueOrDefault(expected) != stamp.Fingerprint
-                        && (!present || Hashes.Digest(path, ct) != asset.Entry.Md5))
-                        throw new IOException("备份内容已变化，请先另存：" + path);
+                    if (!same && expected != "id:" + stamp.Fingerprint && unlinked.GetValueOrDefault(expected) != stamp.Fingerprint)
+                    {
+                        string digest = Hashes.Digest(path, ct);
+                        if ((!present || digest != asset.Entry.Md5)
+                            && (!removed.Contains(expected) || proof.Retired?.GetValueOrDefault(expected) != digest))
+                            throw new IOException("备份内容已变化，请先另存：" + path);
+                    }
                     if (inventory != null) return;
                     using var guard = present ? File.OpenHandle(live, FileMode.Open, FileAccess.Read,
                         same ? FileShare.Read | FileShare.Delete : FileShare.Read) : null;
@@ -486,14 +495,31 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             items[i] = item with { StageId = stageId };
         }
         ValidateBuilding(transaction);
-        Json.WriteAtomic(c.Layout.TransactionFile, open =>
-        {
-            var file = open();
-            transaction = transaction with { FileId = Native.ConfirmPrivateFile(file.SafeFileHandle, file.Name, null) };
-            System.Text.Json.JsonSerializer.Serialize(file, transaction, Json.Options);
-        }, durable: true);
+        transaction = Publish(previous, transaction);
         context.TransactionBoundary("building");
         return transaction;
+    }
+    Transaction Publish(Transaction? previous, Transaction next)
+    {
+        string path = c.Layout.TransactionFile;
+        // Keep the old record pinned through serialization and durable flush.
+        using var pin = previous == null ? null : Json.OpenExisting(path) ?? throw new IOException("更新事务记录丢失。");
+        if (previous != null) ConfirmTransaction(previous, pin);
+        Json.WriteAtomic(path, open =>
+        {
+            var file = open();
+            next = next with { FileId = Native.ConfirmPrivateFile(file.SafeFileHandle, file.Name, null) };
+            System.Text.Json.JsonSerializer.Serialize(file, next, Json.Options);
+        }, durable: true, publish: temp =>
+        {
+            pin?.Dispose();
+            if (previous != null && Native.TryStamp(path, confirmPath: true)?.Id != previous.FileId)
+                throw new IOException("发布前事务记录已被替换，已停止操作。");
+            File.Move(temp, path, previous != null);
+        });
+        if (Native.TryStat(path, confirmPath: true) is not { Links: 1 } current || current.Id != next.FileId)
+            throw new IOException("发布的事务记录已被替换，已停止操作。");
+        return next;
     }
     public void MarkStage(SwitchItem item, Transaction transaction)
     {
@@ -509,26 +535,23 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         foreach (var client in c.ClientsInOrder)
             if (Preflight.ClientIdentity(client) != originalClients[client.Info.Id])
                 throw new IOException("更新期间游戏目录已变化，已停止切换：" + client.Directory);
-        var committed = transaction with { FileId = null, Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
+        var committed = transaction with { Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
         foreach (var item in transaction.Items)
             if (Directory.Exists(item.Backup) || !Prepared(item.Stage, committed, item, hashes))
                 throw new IOException("暂存客户端不完整或归属不符，已停止切换。");
-        var switching = committed with { Phase = "switching" };
         Directory.CreateDirectory(c.BackupDir);
         progress.Report("正在应用已校验的更新，请稍候…", true);
-        ConfirmTransaction(transaction);
-        Json.Write(c.Layout.TransactionFile, switching, durable: true);
+        var switching = Publish(transaction, committed with { Phase = "switching" });
         try
         {
             using var journal = Json.OpenExisting(c.Layout.TransactionFile) ?? throw new IOException("更新事务记录丢失。");
-            string journalId = Native.Stamp(journal.SafeFileHandle).Id;
-            ConfirmTransaction(switching);
+            ConfirmTransaction(switching, journal);
             foreach (var item in switching.Items)
             {
                 context.BeforeWrite(true);
                 var client = c.ClientsInOrder.Single(x => x.Info.Id == item.Region);
                 progress.Report("切换目录：" + client.Info.Name, true);
-                Validate(switching, journalId);
+                Validate(switching, checkJournal: true);
                 if (Preflight.ClientIdentity(client) != originalClients[item.Region] || Directory.Exists(item.Backup)
                     || !Prepared(item.Stage, committed, item, hashes))
                     throw new IOException("切换前游戏目录或暂存目录已变化，已停止操作。");
@@ -542,18 +565,18 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 context.TransactionBoundary("switched");
                 ct.ThrowIfCancellationRequested();
             }
-            Validate(switching, journalId);
+            Validate(switching, checkJournal: true);
             foreach (var item in switching.Items)
                 if (!Prepared(item.Root, committed, item, hashes) || BackupIdentity(item) != item.OriginalId)
                     throw new IOException("提交前目录身份发生变化，已停止操作。");
             journal.Dispose();
-            Json.Write(c.Layout.TransactionFile, committed, durable: true);
+            committed = Publish(switching, committed);
         }
         catch
         {
             // Run handles patch rollback once the directory journal is back in building.
             ConfirmTransaction(switching);
-            RollbackDirectories(switching);
+            RollbackDirectories(switching, hashes);
             throw;
         }
         context.TransactionBoundary("committed");
