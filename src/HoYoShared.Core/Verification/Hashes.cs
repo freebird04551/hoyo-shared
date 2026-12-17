@@ -124,15 +124,10 @@ public sealed class Hashes : IDisposable
     }
     // Hold the surviving name against writers until the removed name closes. Only carry
     // over a digest already verified under the exact pre-unlink fingerprint or USN.
-    internal void RetireBackup(string path, string id, string survivor)
+    internal void RetireBackup(string path, string id, string survivor, SafeFileHandle guard)
     {
-        using var guard = Native.TryOpenReadFile(survivor, optional: true);
-        var before = guard == null ? null : Native.Stamp(guard);
-        if (guard == null || before == null || before.Id != id)
-        {
-            Native.DeleteName(path, id);
-            return;
-        }
+        var before = Native.Stamp(guard);
+        if (before.Id != id) throw new IOException("保留的硬链接身份不符：" + survivor);
         var probe = usn.Probe(guard, survivor);
         var key = probe.Available ? probe.Key : before.Fingerprint;
         VerifiedHash? known;

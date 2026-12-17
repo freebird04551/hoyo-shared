@@ -61,6 +61,16 @@ internal static class CrashRecoveryTests
         var legacy = Prepare(Path.Combine(temporaryRoot, "LegacyCommitted"), "genshin");
         Interrupt(legacy, "committed");
         var prior = Transaction.Read(legacy.Layout)!;
+        foreach (var item in prior.Items)
+        {
+            string exe = legacy.Game.Client(item.Region).Executable;
+            prior.Proofs![item.Region].Originals[exe] = "id:" + Native.Stat(Path.Combine(item.Backup, exe)).Id;
+        }
+        Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 5, ProofDigest = CatalogSignatures.Digest(prior.Proofs!) });
+        using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
+        tests.Check("Schema 5 publishes manifests but cannot authorize deletion with identity alone",
+            !File.Exists(legacy.Layout.TransactionFile) && prior.Items.All(x => Directory.Exists(x.Backup)
+                && File.Exists(legacy.Layout.Manifest(x.Region))));
         var oldProofs = prior.Proofs!.ToDictionary(x => x.Key, x => x.Value with { ManifestDigest = null });
         Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 4, Proofs = oldProofs, ProofDigest = CatalogSignatures.Digest(oldProofs) });
         using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
@@ -190,6 +200,13 @@ internal static class CrashRecoveryTests
         item = Transaction.Read(replaced.Layout)!.Items[0];
         string old = Path.Combine(item.Backup, replaced.Game.Client(item.Region).Executable), replacement = Path.Combine(replaced.Root, "replacement");
         File.Copy(old, replacement);
+        var before = Native.TryStamp(old)!;
+        File.WriteAllText(old, new string('X', (int)before.Length));
+        File.SetLastWriteTimeUtc(old, DateTime.FromFileTimeUtc(before.LastWrite));
+        using (var engine = TestFixtures.CreateIdleEngine(replaced))
+            tests.Check("An in-place backup edit with restored timestamp cannot be discarded",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && Native.TryStamp(old)?.ContentStamp == before.ContentStamp
+                && File.ReadAllText(old).StartsWith('X') && Transaction.Read(replaced.Layout)?.Phase == "committed");
         File.Move(replacement, old, true);
         using (var engine = TestFixtures.CreateIdleEngine(replaced))
             tests.Check("Even an identical replacement of a managed backup has a different owner",
@@ -219,6 +236,15 @@ internal static class CrashRecoveryTests
             await TestRun.FailsWithAsync(recovery.Update, e => e is IOException) && source.Calls == 0
             && pending.Items.All(x => File.ReadAllText(Path.Combine(x.Backup, "unchanged.dll")) == "unchanged binary fixture")
             && File.Exists(offline.Layout.TransactionFile));
+        File.Move(dll, dll + ".bad");
+        File.WriteAllText(dll, "unchanged binary fixture");
+        using (var late = TestFixtures.CreateIdleEngine(offline, report: message =>
+        {
+            if (message.StartsWith("清理本次更新备份")) File.Move(dll + ".bad", dll, true);
+        }))
+            tests.Check("A replacement after offline verification blocks deletion of every backup",
+                TestRun.FailsWith<IOException>(late.Transactions.Recover) && File.ReadAllText(dll).EndsWith('X')
+                && pending.Items.All(x => File.Exists(Path.Combine(x.Backup, "unchanged.dll"))) && File.Exists(offline.Layout.TransactionFile));
         File.WriteAllText(dll, "unchanged binary fixture");
         tests.Check("Offline recovery publishes every target manifest before contacting the network",
             await TestRun.FailsWithAsync(recovery.Update, e => e is InvalidOperationException) && source.Calls == 1

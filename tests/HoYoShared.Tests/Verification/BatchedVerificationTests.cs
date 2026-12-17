@@ -106,7 +106,8 @@ internal static class BatchedVerificationTests
             tests.Check("Publishing a hard link keeps the final journal evidence", CurrentEvidence());
             tests.Check("An unchanged staged file is verified before the original is retired", hashes.Matches(live, entries[0]));
             hashes.Save();
-            hashes.RetireBackup(backup, Native.Stat(backup).Id, live);
+            using (var survivor = Native.TryOpenReadFile(live)!)
+                hashes.RetireBackup(backup, Native.Stat(backup).Id, live, survivor);
             tests.Check("Backup retirement refreshes the surviving file's journal evidence", CurrentEvidence());
         }
         int extraReads = 0;
@@ -119,7 +120,8 @@ internal static class BatchedVerificationTests
             var stamp = File.GetLastWriteTimeUtc(live);
             File.WriteAllBytes(live, new byte[bytes.Length]);
             File.SetLastWriteTimeUtc(live, stamp);
-            hashes.RetireBackup(backup, Native.Stat(backup).Id, live);
+            using (var survivor = Native.TryOpenReadFile(live)!)
+                hashes.RetireBackup(backup, Native.Stat(backup).Id, live, survivor);
             tests.Check("Retiring a modified link never transfers a stale cached digest", !hashes.Matches(live, entries[0]));
         }
         Native.Link(live, backup);
@@ -142,9 +144,13 @@ internal static class BatchedVerificationTests
             string scanned = Native.Stat(backup).Id;
             Native.DeleteName(backup, scanned);
             File.WriteAllBytes(backup, bytes);
+            using var survivor = Native.TryOpenReadFile(live)!;
             tests.Check("A matching survivor cannot authorize deletion of a replaced backup",
-                TestRun.FailsWith<IOException>(() => hashes.RetireBackup(backup, scanned, live))
+                TestRun.FailsWith<IOException>(() => hashes.RetireBackup(backup, scanned, live, survivor))
                 && File.ReadAllBytes(backup).SequenceEqual(bytes) && Native.Stat(live).Id == scanned);
+            tests.Check("An unrelated survivor cannot authorize deletion of the current backup",
+                TestRun.FailsWith<IOException>(() => hashes.RetireBackup(backup, Native.Stat(backup).Id, live, survivor))
+                && File.ReadAllBytes(backup).SequenceEqual(bytes));
         }
         string source = Path.Combine(root, "window"); File.WriteAllBytes(source, bytes);
         ReadOnlyMemory<byte> first, second;

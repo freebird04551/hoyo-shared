@@ -268,7 +268,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 throw new IOException("备份目录在更新期间被替换，已停止清理。");
         }
     }
-    public void Complete(Transaction t, Hashes? hashes = null)
+    public void Complete(Transaction t, Hashes? hashes = null, ManifestCatalog? catalog = null)
     {
         context.BeforeWrite(true);
         // Pin the checked journal instead of parsing every original filename again for each client.
@@ -278,47 +278,120 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         var backups = new Dictionary<string, string?>();
         ValidateCommitted(t, backups, hashes, journalId);
         var published = new List<FileStream>();
+        var targets = new Dictionary<string, (Entry Entry, Native.FileStamp Stamp)>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            if (t.Schema == Transaction.CurrentSchema)
+            if (t.Schema >= 5)
                 foreach (var item in t.Items)
                 {
                     context.BeforeWrite(true);
                     progress.Report("保存已安装资源清单：" + c.Game.Client(item.Region).Name, true);
-                    foreach (var entry in CheckManifest(item, t.Proofs![item.Region], hashes == null, published))
-                        if (Hashes.Digest(Paths.Safe(item.Root, entry.Name), ct) != entry.Md5)
+                    var files = CheckManifest(item, t.Proofs![item.Region], catalog == null, published);
+                    foreach (var entry in catalog?.Files(item.Region) ?? files)
+                    {
+                        string path = Paths.ReadPath(item.Root, entry.Name);
+                        if (Native.TryStamp(path, confirmPath: true) is not { } stamp ||
+                            !(hashes?.Matches(path, entry) ?? (Hashes.Digest(path, ct) == entry.Md5)))
                             throw new IOException("已提交的资源校验失败，备份已保留：" + entry.Name);
+                        targets.Add(path, (entry, stamp));
+                    }
                 }
-            RetireBackups(t, hashes, backups, journalId);
+            RetireBackups(t, hashes, backups, journalId, targets);
         }
         finally { foreach (var pin in published) pin.Dispose(); }
         journal.Dispose();
         Native.DeleteName(c.Layout.TransactionFile, journalId);
         if (t.Schema == Transaction.CurrentSchema) progress.Report("本次更新备份已清理。", true);
     }
-    void RetireBackups(Transaction t, Hashes? hashes, Dictionary<string, string?> backups, string journalId)
+    void RetireBackups(Transaction t, Hashes? hashes, Dictionary<string, string?> backups, string journalId,
+        Dictionary<string, (Entry Entry, Native.FileStamp Stamp)> targets)
     {
         patches.Finish(t.Id, true, () => context.BeforeWrite(true), context.TransactionBoundary);
         context.BeforeWrite(true);
         bool cleanup = t.Schema == Transaction.CurrentSchema;
         progress.Report(cleanup ? "清理本次更新备份…" : "旧事务缺少清理依据，已保留备份：" + c.BackupDir, true);
+        var unlinked = new Dictionary<string, string>();
+        Dictionary<string, (string Root, string Name)>? aliases = null;
+        void CheckTarget(string path, (Entry Entry, Native.FileStamp Stamp) target, Native.FileStamp? current)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (current == target.Stamp) return;
+            // Retiring a pool or backup name can change ChangeTime on every surviving link.
+            if (current == null || current.ContentStamp != target.Stamp.ContentStamp ||
+                !(hashes?.Matches(path, target.Entry) ?? (Hashes.Digest(path, ct) == target.Entry.Md5)))
+                throw new IOException("清理前已提交资源发生变化，已保留备份：" + path);
+            targets[path] = (target.Entry, current);
+        }
+        bool checkedGroup = false;
+        void BeforeDelete()
+        {
+            context.BeforeWrite(true);
+            ValidateCommitted(t, backups, hashes, journalId);
+            if (checkedGroup) return;
+            foreach (var (path, target) in targets) CheckTarget(path, target, Native.TryStamp(path, confirmPath: true));
+            checkedGroup = true;
+        }
         foreach (var item in t.Items)
         {
             string backup = item.Backup;
             string? id = backups[backup];
             if (id == null || !cleanup) continue;
             var proof = t.Proofs![item.Region];
-            bool RetireRuntime(string path, string fileId, bool delete)
+            void RetireFile(string path, string fileId, bool shared, bool delete)
             {
                 string name = path[(backup.Length + 1)..].Replace('\\', '/');
                 if (!proof.Originals.TryGetValue(name, out var expected))
                     throw new IOException("备份中有新增文件，请先另存：" + path);
+                using var held = Native.TryOpenReadFile(path) ?? throw new IOException("备份文件丢失：" + path);
                 if (expected.StartsWith("id:", StringComparison.Ordinal))
                 {
-                    if (!expected.AsSpan(3).SequenceEqual(fileId)) throw new IOException("备份文件已被替换，请先另存：" + path);
-                    return false;
+                    Native.ConfirmPath(held, path);
+                    var stamp = Native.Stamp(held);
+                    string live = Path.Join(item.Root, path.AsSpan(backup.Length));
+                    bool present = targets.TryGetValue(live, out var asset);
+                    bool same = present && asset.Stamp.Id == fileId;
+                    if (stamp.Id != fileId || !expected.StartsWith($"id:{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal))
+                        throw new IOException("备份文件已被替换或修改，请先另存：" + path);
+                    // A broken link changes the backup's ChangeTime too. Require a verified surviving copy.
+                    if (!same && expected != "id:" + stamp.Fingerprint && unlinked.GetValueOrDefault(expected) != stamp.Fingerprint
+                        && (!present || Hashes.Digest(path, ct) != asset.Entry.Md5))
+                        throw new IOException("备份内容已变化，请先另存：" + path);
+                    if (!delete) return;
+                    using var guard = present ? File.OpenHandle(live, FileMode.Open, FileAccess.Read,
+                        same ? FileShare.Read | FileShare.Delete : FileShare.Read) : null;
+                    if (guard != null)
+                    {
+                        Native.ConfirmPath(guard, live);
+                        CheckTarget(live, asset, Native.Stamp(guard));
+                    }
+                    if (same)
+                    {
+                        held.Dispose(); // Close the retiring name before transferring its cache key.
+                        if (hashes != null) hashes.RetireBackup(path, fileId, live, guard!);
+                        else Native.DeleteName(path, fileId);
+                        return;
+                    }
+                    // A second backup may be the only surviving link to an obsolete resource.
+                    if (shared && aliases == null)
+                    {
+                        aliases = [];
+                        foreach (var other in t.Items)
+                            foreach (var pair in t.Proofs![other.Region].Originals)
+                                if (pair.Value.StartsWith("id:", StringComparison.Ordinal))
+                                    aliases[pair.Value] = (other.Backup, pair.Key);
+                    }
+                    string? alias = shared && aliases!.TryGetValue(expected, out var last) ? Paths.ReadPath(last.Root, last.Name) : null;
+                    using var pin = alias == null || Paths.Equal(alias, path) ? null : Native.TryOpenReadFile(alias);
+                    if (pin != null)
+                    {
+                        Native.ConfirmPath(pin, alias!);
+                        if (Native.Stamp(pin).Id != fileId) throw new IOException("备份硬链接已被替换：" + alias);
+                        held.Dispose();
+                    }
+                    Native.DeleteName(path, fileId);
+                    if (pin != null) unlinked[expected] = Native.Stamp(pin).Fingerprint;
+                    return;
                 }
-                using var held = Native.TryOpenReadFile(path) ?? throw new IOException("备份文件丢失：" + path);
                 string copy = Paths.Safe(item.Root, name);
                 using var target = File.OpenHandle(copy, FileMode.Open, FileAccess.Read, FileShare.Read);
                 string current = ClientProof.Stamp(held, path);
@@ -327,16 +400,12 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     : current + "|" + ClientProof.Stamp(target, copy) == expected;
                 if (!intact) throw new IOException("运行文件或配置已变化，请先另存备份：" + path);
                 if (delete) Native.DeleteName(path, fileId);
-                return true;
             }
-            Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id,
-                () => { context.BeforeWrite(true); ValidateCommitted(t, backups, hashes, journalId); },
-                hashes == null ? null : (path, fileId) =>
-                    hashes.RetireBackup(path, fileId, Path.Join(item.Root, path.AsSpan(backup.Length))), RetireRuntime);
+            Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id, BeforeDelete, RetireFile);
             backups[backup] = null;
             context.TransactionBoundary("backup-removed");
         }
-        ValidateCommitted(t, backups, hashes, journalId);
+        BeforeDelete();
     }
     void ValidateStage(SwitchItem item, Transaction transaction)
     {

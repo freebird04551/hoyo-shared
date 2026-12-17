@@ -136,12 +136,7 @@ public static partial class Native
         return (serial, f.ToString());
     }
     public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
-    internal static SafeFileHandle? TryOpenReadFile(string path, bool optional = false)
-    {
-        try { return TryOpen(path, out _, 0x80000000, 0x08200000, share: 5); }
-        // A backup's old relative path may now be a directory or an active runtime file.
-        catch (Win32Exception e) when (optional && e.NativeErrorCode is 5 or 32 or 267) { return null; }
-    }
+    internal static SafeFileHandle? TryOpenReadFile(string path) => TryOpen(path, out _, 0x80000000, 0x08200000, share: 5);
     [StructLayout(LayoutKind.Sequential)]
     struct BasicInfo { public long Creation, Access, Write, Change; public uint Attributes; }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, uint size);

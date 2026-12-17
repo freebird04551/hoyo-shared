@@ -107,7 +107,7 @@ internal static class RecoveryTests
                 var manifest = TestFixtures.ClientManifest(client, "2.0.0", "/asset", "data"u8.ToArray(), "program"u8.ToArray(), "");
                 var program = manifest.Entries.Single(e => e.Name == client.Executable);
                 proofs.Add(item.Region, new(manifest.Version, program.Size, program.Md5, Native.DirectoryId(Path.Combine(item.Root, client.DataDirectory))!,
-                    ClientProof.ConfigHash(item.Root), new() { ["original.dat"] = "id:" + identities[item.Region] }, [],
+                    ClientProof.ConfigHash(item.Root), new() { ["original.dat"] = "id:" + Native.TryStamp(Path.Combine(item.Backup, "original.dat"))!.Fingerprint }, [],
                     Json.WriteIfChanged(layout.Manifest(item.Region), manifest, pending: layout.PendingManifest(item.Region))));
             }
             var committed = transaction with { Schema = Transaction.CurrentSchema, Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };

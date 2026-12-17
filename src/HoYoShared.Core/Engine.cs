@@ -63,7 +63,7 @@ public sealed class Engine : IDisposable
         var result = pool.Share(catalog, hashes, version);
         OperationMetrics.Active.Value?.Next("save");
         maintenance.SaveInstalled(metadata, hashes, transaction);
-        if (transaction != null) Transactions.Complete(transaction, hashes);
+        if (transaction != null) Transactions.Complete(transaction, hashes, catalog);
         // Retiring pool and backup names can change the NTFS cache key after the last handle closes.
         foreach (var patch in applied)
             if (!hashes.Matches(c.Layout.ObjectPath(patch.Latest.Md5), patch.Latest))

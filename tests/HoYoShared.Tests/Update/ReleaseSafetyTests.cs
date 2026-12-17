@@ -51,22 +51,21 @@ internal static class ReleaseSafetyTests
         string single = Path.Combine(backup, "single"), multiple = Path.Combine(backup, "multiple");
         File.WriteAllText(single, "runtime");
         Native.Link(sentinel, multiple);
+        string linkSource = Path.Combine(backup, "original"), late = Path.Combine(outside, "late");
+        File.WriteAllText(linkSource, "before");
         var retired = new List<string>();
-        Paths.DeleteTree(backup, root, default, null, Native.DirectoryId(backup), retireLink: (file, id) =>
-        {
-            retired.Add(file);
-            Native.DeleteName(file, id);
-        });
+        Paths.DeleteTree(backup, root, default, null, Native.DirectoryId(backup), () => Native.Link(linkSource, late),
+            (file, id, shared, delete) =>
+            {
+                if (!delete) return;
+                if (shared) retired.Add(file);
+                Native.DeleteName(file, id);
+            });
         tests.Check("Only a multi-link backup requests digest transfer", retired.SequenceEqual([multiple])
             && !Directory.Exists(backup) && File.ReadAllText(sentinel) == "keep");
-
-        Directory.CreateDirectory(backup);
-        File.WriteAllText(single, "before");
-        string late = Path.Combine(outside, "late");
-        Paths.DeleteTree(backup, root, default, null, Native.DirectoryId(backup),
-            () => Native.Link(single, late), (_, _) => throw new InvalidOperationException());
         tests.Check("A new hard link after inventory survives removal of the original backup name",
             !Directory.Exists(backup) && File.ReadAllText(late) == "before");
+
         var settings = TestFixtures.Workspace(root, "genshin", "cn", "global");
         foreach (var client in settings.Clients) Directory.CreateDirectory(client.Directory);
         foreach (string folder in new[] { settings.CacheDir, settings.DataDir, settings.SharedDir, settings.BackupDir }) Directory.CreateDirectory(folder);

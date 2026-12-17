@@ -111,8 +111,7 @@ public static class Paths
     public static void DeleteTree(string path, string expectedParent, CancellationToken token = default, Action<string>? progress = null)
         => DeleteTree(path, expectedParent, token, progress, null);
     internal static void DeleteTree(string path, string expectedParent, CancellationToken token, Action<string>? progress,
-        string? expectedId, Action? beforeDelete = null, Action<string, string>? retireLink = null,
-        Func<string, string, bool, bool>? retireRuntime = null)
+        string? expectedId, Action? beforeDelete = null, Action<string, string, bool, bool>? retireFile = null)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent))
@@ -132,7 +131,7 @@ public static class Paths
             if (directory) directories.Add((entry, id!));
             else
             {
-                retireRuntime?.Invoke(entry, id!, false); // Check the entire backup before deleting anything.
+                retireFile?.Invoke(entry, id!, shared, false); // Check the entire backup before deleting anything.
                 files.Add((entry, id!, shared));
             }
             progress?.Invoke("检查清理目录：" + entry);
@@ -147,12 +146,8 @@ public static class Paths
         foreach (var (file, id, shared) in files)
         {
             token.ThrowIfCancellationRequested();
-            // Link count only selects cache maintenance. Both paths recheck identity at deletion.
-            if (retireRuntime?.Invoke(file, id, true) != true)
-            {
-                if (shared && retireLink != null) retireLink(file, id);
-                else Native.DeleteName(file, id);
-            }
+            if (retireFile == null) Native.DeleteName(file, id);
+            else retireFile(file, id, shared, true);
             progress?.Invoke("清理文件：" + file);
         }
         directories.Reverse();

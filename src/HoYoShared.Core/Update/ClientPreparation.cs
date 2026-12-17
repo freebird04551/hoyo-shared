@@ -56,7 +56,8 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
             bool managed = tracked.Contains(name);
-            originals?.Add(name, managed ? "id:" + Native.CleanupId(file, out _, out _) : "");
+            originals?.Add(name, managed ? "id:" + (Native.TryStamp(file, confirmPath: true)
+                ?? throw new IOException("原文件已移走：" + file)).Fingerprint : "");
             if (!managed) yield return (file, name);
         }
     }
