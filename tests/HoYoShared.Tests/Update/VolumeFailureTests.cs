@@ -18,9 +18,8 @@ internal static class VolumeFailureTests
         {
             File.WriteAllText(target, "original data"); Native.Link(target, survivor);
             using (var file = File.Create(source)) file.SetLength(256L * 1024 * 1024);
-            bool full = false;
-            try { Native.Copy(source, target); }
-            catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode is 112 or 39) { full = true; }
+            bool full = TestRun.FailsWith(() => Native.Copy(source, target),
+                error => error is System.ComponentModel.Win32Exception { NativeErrorCode: 112 or 39 });
             if (!full || File.ReadAllText(target) != "original data" || File.ReadAllText(survivor) != "original data"
                 || Native.Stat(target).Id != Native.Stat(survivor).Id || Directory.EnumerateFiles(root, "*.copy").Any())
                 throw new IOException("Low-disk copying did not preserve the old data and clear its partial file.");
@@ -28,9 +27,8 @@ internal static class VolumeFailureTests
             var settings = Workspace.Create(Path.Combine(root, "Workspace"), "genshin", [new("cn", Path.Combine(root, "Client"))]);
             using var sourceClient = new CountingSource(settings.Game);
             using var engine = TestFixtures.CreateIdleEngine(settings, sourceClient);
-            bool blocked = false;
-            try { engine.Update().GetAwaiter().GetResult(); }
-            catch (IOException error) when (error.Message.Contains("2 GiB", StringComparison.Ordinal)) { blocked = true; }
+            bool blocked = TestRun.FailsWith(() => engine.Update().GetAwaiter().GetResult(),
+                error => error is IOException && error.Message.Contains("2 GiB", StringComparison.Ordinal));
             if (!blocked || sourceClient.Calls != 0) throw new IOException("Low-space preflight did not stop before networking.");
             Console.WriteLine("PASS Real low-space preflight stops before any metadata or resource request.");
             return 0;

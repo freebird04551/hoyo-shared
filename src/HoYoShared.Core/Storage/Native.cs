@@ -289,14 +289,18 @@ public static partial class Native
         }
         finally { if (File.Exists(tmp)) DeleteName(tmp); }
     }
-    internal static string CleanupId(string path, out FileAttributes attributes, out bool shared)
+    internal static string CleanupId(string path, out FileAttributes attributes, out bool shared,
+        Action<string, string, bool, SafeFileHandle?>? inspect)
     {
-        using var handle = Open(path, flags: 0x02200000);
+        using var handle = inspect == null ? Open(path, flags: 0x02200000) : Open(path, 0x80000000, 0x02200000, share: 5);
         ConfirmPath(handle, path);
         var info = ReadInfo(handle);
         attributes = (FileAttributes)info.Attributes;
         shared = info.Links > 1;
-        return PhysicalId(handle);
+        string id = PhysicalId(handle);
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0)
+            inspect?.Invoke(path, id, shared, handle);
+        return id;
     }
     internal static string? DirectoryId(string path)
     {

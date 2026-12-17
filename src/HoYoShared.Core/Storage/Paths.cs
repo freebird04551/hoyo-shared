@@ -1,3 +1,5 @@
+using Microsoft.Win32.SafeHandles;
+
 namespace HoYoShared.Core;
 
 public static class Paths
@@ -84,7 +86,8 @@ public static class Paths
             if (!directory) yield return path;
         }
     }
-    static IEnumerable<(string Path, bool Directory, string? Id, bool Shared)> Walk(string root, CancellationToken token, bool identify)
+    static IEnumerable<(string Path, bool Directory, string? Id, bool Shared)> Walk(string root, CancellationToken token, bool identify,
+        Action<string, string, bool, SafeFileHandle?>? retireFile = null)
     {
         token.ThrowIfCancellationRequested();
         if (!Directory.Exists(root))
@@ -98,20 +101,20 @@ public static class Paths
             FileAttributes attributes;
             string? id = null;
             bool shared = false;
-            if (identify) id = Native.CleanupId(p, out attributes, out shared);
+            if (identify) id = Native.CleanupId(p, out attributes, out shared, retireFile);
             else attributes = File.GetAttributes(p);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("目录中存在链接，已停止：" + p);
             bool directory = (attributes & FileAttributes.Directory) != 0;
             yield return (p, directory, id, shared);
             if (directory)
-                foreach (var q in Walk(p, token, identify)) yield return q;
+                foreach (var q in Walk(p, token, identify, retireFile)) yield return q;
         }
     }
     public static void DeleteTree(string path, string expectedParent, CancellationToken token = default, Action<string>? progress = null)
         => DeleteTree(path, expectedParent, token, progress, null);
     internal static void DeleteTree(string path, string expectedParent, CancellationToken token, Action<string>? progress,
-        string? expectedId, Action? beforeDelete = null, Action<string, string, bool, bool>? retireFile = null)
+        string? expectedId, Action? beforeDelete = null, Action<string, string, bool, SafeFileHandle?>? retireFile = null)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent))
@@ -126,14 +129,11 @@ public static class Paths
         }
         var directories = new List<(string Path, string Id)> { (path, rootId) };
         var files = new List<(string Path, string Id, bool Shared)>();
-        foreach (var (entry, directory, id, shared) in Walk(path, token, identify: true))
+        // Check every backup under its inventory handle. Reopen each file for the deletion pass.
+        foreach (var (entry, directory, id, shared) in Walk(path, token, identify: true, retireFile))
         {
             if (directory) directories.Add((entry, id!));
-            else
-            {
-                retireFile?.Invoke(entry, id!, shared, false); // Check the entire backup before deleting anything.
-                files.Add((entry, id!, shared));
-            }
+            else files.Add((entry, id!, shared));
             progress?.Invoke("检查清理目录：" + entry);
         }
         beforeDelete?.Invoke();
@@ -147,7 +147,7 @@ public static class Paths
         {
             token.ThrowIfCancellationRequested();
             if (retireFile == null) Native.DeleteName(file, id);
-            else retireFile(file, id, shared, true);
+            else retireFile(file, id, shared, null);
             progress?.Invoke("清理文件：" + file);
         }
         directories.Reverse();

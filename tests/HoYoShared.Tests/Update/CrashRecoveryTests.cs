@@ -23,6 +23,8 @@ internal static class CrashRecoveryTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        CheckLinkedRuntime(temporaryRoot, tests);
+        await CheckResumedMetadata(temporaryRoot, tests);
         var late = Prepare(Path.Combine(temporaryRoot, "LateRuntime"), "genshin");
         string cn = late.ClientDirectory("cn");
         using (var engine = TestFixtures.CreateIdleEngine(late, Source(late), phase =>
@@ -151,6 +153,44 @@ internal static class CrashRecoveryTests
         await CheckInterruptedRecovery(temporaryRoot, tests);
         await CheckWriteFailures(temporaryRoot, tests);
         return tests.Passed;
+    }
+
+    static void CheckLinkedRuntime(string root, TestRun tests)
+    {
+        foreach (string fault in new[] { "none", "edited", "replaced", "live", "unrelated" })
+        {
+            var settings = Prepare(Path.Combine(root, "LinkedRuntime", fault), "genshin");
+            string pool = Path.Combine(settings.Root, "old.asset");
+            string Name(string id) => settings.Game.Client(id).DataDirectory + "/StreamingAssets/old.blk";
+            var bytes = new byte[131073];
+            File.WriteAllBytes(pool, bytes);
+            foreach (var client in settings.Clients)
+                if (fault != "unrelated" || client.Id == "global")
+                    Native.Link(pool, Paths.Safe(client.Directory, Name(client.Id)));
+            Interrupt(settings, "backup-removed");
+            var transaction = Transaction.Read(settings.Layout)!;
+            var last = transaction.Items[1];
+            string backup = Paths.Safe(last.Backup, Name(last.Region)), live = Paths.Safe(last.Root, Name(last.Region));
+            TestRun.Assert(!Directory.Exists(transaction.Items[0].Backup) && Native.Stat(backup).Id == Native.Stat(pool).Id);
+            using var engine = TestFixtures.CreateIdleEngine(settings);
+            if (fault == "none")
+            {
+                engine.Transactions.Recover();
+                tests.Check("Restart retires a runtime alias after removing its first backup without touching the old pool",
+                    !File.Exists(settings.Layout.TransactionFile) && !Directory.Exists(last.Backup)
+                    && File.ReadAllBytes(live).SequenceEqual(bytes) && File.ReadAllBytes(pool).SequenceEqual(bytes));
+                continue;
+            }
+            string path = fault == "live" ? live : backup;
+            var time = File.GetLastWriteTimeUtc(path);
+            if (fault is "replaced" or "live") File.Delete(path);
+            if (fault == "edited") bytes[^1]++;
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, time);
+            tests.Check("Runtime alias recovery preserves conflicting evidence after " + fault,
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(settings.Layout.TransactionFile)
+                && File.Exists(backup) && File.ReadAllBytes(path).SequenceEqual(bytes));
+        }
     }
 
     static async Task CheckRecoveryEvidence(string root, TestRun tests)
@@ -341,6 +381,54 @@ internal static class CrashRecoveryTests
             && pending.Items.Count(x => Directory.Exists(x.Backup)) == 1
             && pending.Items.All(x => Native.Stat(x.Root).Id == x.StageId));
         tests.Check("Update completes after repeated terminations", await Resume(settings));
+    }
+
+    static async Task CheckResumedMetadata(string root, TestRun tests)
+    {
+        var settings = Prepare(Path.Combine(root, "ResumeMetadata"), "genshin");
+        Interrupt(settings, "resources-prepared");
+        string path = settings.Layout.TransactionFile;
+        var prior = Transaction.Read(settings.Layout)!;
+        var hashes = TestDatabase.PhysicalHashes(settings.Layout.VerificationDatabase);
+        tests.Check("Both staged executables are indexed before a preparation crash", prior.Items.All(item =>
+        {
+            string exe = Path.Combine(item.Stage, settings.Game.Client(item.Region).Executable);
+            return hashes.GetValueOrDefault(Native.Stat(exe).Fingerprint) == Hashes.Digest(exe);
+        }));
+        string[] markers = prior.Items.Select(x => Path.Combine(x.Stage, WorkspaceLayout.StageMarker)).ToArray();
+        var ids = markers.ToDictionary(p => p, p => Native.Stat(p).Id);
+        tests.Check("A repeated interruption republishes the same building plan and retains both markers",
+            await TestFixtures.CancelAfterPreparation(settings, Source(settings)) && ids.All(x => Native.Stat(x.Key).Id == x.Value)
+            && Transaction.Read(settings.Layout) is { Phase: "building" } resumed && resumed.FileId != prior.FileId
+            && resumed.Id == prior.Id && resumed.Items.SequenceEqual(prior.Items));
+
+        string alias = Path.Combine(settings.Root, "foreign");
+        using (var engine = TestFixtures.CreateIdleEngine(settings, Source(settings), phase =>
+            { if (phase == "building") Native.Link(markers[0], alias); }))
+            tests.Check("A stage marker linked after planning stops preparation without replacing either name",
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                && Native.Stat(alias).Id == ids[markers[0]] && Native.Stat(markers[0]).Id == ids[markers[0]]);
+        File.Delete(alias);
+        prior = Transaction.Read(settings.Layout)!;
+        Json.Write(path, prior, durable: true);
+        using (var engine = TestFixtures.CreateIdleEngine(settings))
+            tests.Check("A same-content replacement cannot reuse the previous transaction identity",
+                TestRun.FailsWith<IOException>(() => engine.Transactions.Begin(new Dictionary<string, bool>(), prior)));
+        using (var engine = TestFixtures.CreateIdleEngine(settings, Source(settings), phase =>
+            { if (phase == "prepared") Json.Write(path, prior, durable: true); }))
+            tests.Check("A same-content swap after building blocks the directory switch",
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                && prior.Items.All(x => Native.DirectoryId(x.Root) == x.OriginalId && !Directory.Exists(x.Backup)));
+        foreach (var changed in new[] { prior with { Schema = 5 }, prior with { Items = [prior.Items[0]] } })
+        {
+            Json.Write(path, changed, durable: true);
+            string id = Native.Stat(path).Id;
+            tests.Check("A changed schema or client list requires a new durable building record " + changed.Schema,
+                await TestFixtures.CancelAfterPreparation(settings, Source(settings))
+                && Transaction.Read(settings.Layout) is { Schema: Transaction.CurrentSchema } current
+                && current.FileId != id && current.Items.SequenceEqual(prior.Items));
+        }
+        tests.Check("The interrupted clients still commit and retain personal data", await Resume(settings));
     }
 
     static async Task CheckWriteFailures(string root, TestRun tests)

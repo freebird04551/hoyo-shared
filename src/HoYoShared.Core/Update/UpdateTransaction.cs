@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 
 namespace HoYoShared.Core;
@@ -95,6 +96,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     void ConfirmTransaction(Transaction expected)
     {
         if (Read() is not { } current || current.Id != expected.Id || current.Phase != expected.Phase
+            || expected.FileId != null && current.FileId != expected.FileId
             || current.Schema != expected.Schema || current.ProofDigest != expected.ProofDigest
             || !current.Items.SequenceEqual(expected.Items))
             throw new IOException("更新期间事务记录发生变化，已停止操作。");
@@ -336,12 +338,13 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             string? id = backups[backup];
             if (id == null || !cleanup) continue;
             var proof = t.Proofs![item.Region];
-            void RetireFile(string path, string fileId, bool shared, bool delete)
+            void RetireFile(string path, string fileId, bool shared, SafeFileHandle? inventory)
             {
                 string name = path[(backup.Length + 1)..].Replace('\\', '/');
                 if (!proof.Originals.TryGetValue(name, out var expected))
                     throw new IOException("备份中有新增文件，请先另存：" + path);
-                using var held = Native.TryOpenReadFile(path) ?? throw new IOException("备份文件丢失：" + path);
+                using var opened = inventory == null ? Native.TryOpenReadFile(path) : null;
+                var held = inventory ?? opened ?? throw new IOException("备份文件丢失：" + path);
                 if (expected.StartsWith("id:", StringComparison.Ordinal))
                 {
                     Native.ConfirmPath(held, path);
@@ -355,7 +358,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     if (!same && expected != "id:" + stamp.Fingerprint && unlinked.GetValueOrDefault(expected) != stamp.Fingerprint
                         && (!present || Hashes.Digest(path, ct) != asset.Entry.Md5))
                         throw new IOException("备份内容已变化，请先另存：" + path);
-                    if (!delete) return;
+                    if (inventory != null) return;
                     using var guard = present ? File.OpenHandle(live, FileMode.Open, FileAccess.Read,
                         same ? FileShare.Read | FileShare.Delete : FileShare.Read) : null;
                     if (guard != null)
@@ -394,11 +397,23 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 string copy = Paths.Safe(item.Root, name);
                 using var target = File.OpenHandle(copy, FileMode.Open, FileAccess.Read, FileShare.Read);
                 string current = ClientProof.Stamp(held, path);
-                bool intact = name.Equals("config.ini", StringComparison.OrdinalIgnoreCase)
-                    ? current == expected && ClientProof.ConfigHash(item.Root) == proof.ConfigDigest
-                    : current + "|" + ClientProof.Stamp(target, copy) == expected;
+                bool config = name.Equals("config.ini", StringComparison.OrdinalIgnoreCase);
+                int split = expected.IndexOf('|');
+                bool copyIntact = !config && split > 0 && expected.AsSpan(split + 1).SequenceEqual(ClientProof.Stamp(target, copy));
+                bool intact = config ? current == expected && ClientProof.ConfigHash(item.Root) == proof.ConfigDigest
+                    : copyIntact && expected.AsSpan(0, split).SequenceEqual(current);
+                // Unlinking an earlier backup can advance ChangeTime and USN on the same original.
+                if (copyIntact && !intact)
+                {
+                    var stamp = Native.Stamp(held);
+                    string original = expected[..(split + 1)];
+                    intact = stamp.Id == fileId && original.StartsWith($"{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal)
+                        && t.Items.TakeWhile(other => other != item).Any(other => other.OriginalId != null && backups[other.Backup] == null
+                            && t.Proofs![other.Region].Originals.Values.Any(value => value.StartsWith(original, StringComparison.Ordinal)))
+                        && SameBytes(held, target, stamp.Length, ct);
+                }
                 if (!intact) throw new IOException("运行文件或配置已变化，请先另存备份：" + path);
-                if (delete) Native.DeleteName(path, fileId);
+                if (inventory == null) Native.DeleteName(path, fileId);
             }
             Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id, BeforeDelete, RetireFile);
             backups[backup] = null;
@@ -406,11 +421,27 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         }
         BeforeDelete();
     }
-    void ValidateStage(SwitchItem item, Transaction transaction)
+    static bool SameBytes(SafeFileHandle original, SafeFileHandle copy, long length, CancellationToken token)
     {
-        if (Native.DirectoryId(item.Stage) != item.StageId ||
-            Directory.EnumerateFileSystemEntries(item.Stage).Any() && !transaction.OwnsStage(item.Stage, item.Region, c.GameId))
-            throw new IOException("暂存目录已被替换或包含无法识别的文件，已停止操作。");
+        if (RandomAccess.GetLength(copy) != length) return false;
+        Span<byte> a = stackalloc byte[32768], b = stackalloc byte[32768];
+        for (long offset = 0; offset < length; offset += a.Length)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = (int)Math.Min(a.Length, length - offset);
+            if (RandomAccess.Read(original, a[..count], offset) != count || RandomAccess.Read(copy, b[..count], offset) != count
+                || !a[..count].SequenceEqual(b[..count])) return false;
+        }
+        return true;
+    }
+    bool ValidateStage(SwitchItem item, Transaction transaction)
+    {
+        if (Native.DirectoryId(item.Stage) == item.StageId)
+        {
+            if (!Directory.EnumerateFileSystemEntries(item.Stage).Any()) return false;
+            if (transaction.OwnsStage(item.Stage, item.Region, c.GameId)) return true;
+        }
+        throw new IOException("暂存目录已被替换或包含无法识别的文件，已停止操作。");
     }
     void ValidateBuilding(Transaction transaction)
     {
@@ -430,7 +461,6 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
     }
     public Transaction Begin(IReadOnlyDictionary<string, bool> readiness, Transaction? previous)
     {
-        if (previous != null) ConfirmTransaction(previous);
         string id = previous?.Id ?? Guid.NewGuid().ToString("N");
         var items = new List<SwitchItem>();
         foreach (var client in c.ClientsInOrder)
@@ -445,6 +475,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     { OriginalId = original });
             }
         }
+        if (previous != null) ConfirmTransaction(previous);
         var transaction = new Transaction(id, "building", items);
         Validate(transaction);
         for (int i = 0; i < items.Count; i++)
@@ -456,13 +487,18 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             items[i] = item with { StageId = stageId };
         }
         ValidateBuilding(transaction);
-        Json.Write(c.Layout.TransactionFile, transaction, durable: true);
+        Json.WriteAtomic(c.Layout.TransactionFile, open =>
+        {
+            var file = open();
+            transaction = transaction with { FileId = Native.ConfirmPrivateFile(file.SafeFileHandle, file.Name, null) };
+            System.Text.Json.JsonSerializer.Serialize(file, transaction, Json.Options);
+        }, durable: true);
         context.TransactionBoundary("building");
         return transaction;
     }
     public void MarkStage(SwitchItem item, Transaction transaction)
     {
-        ValidateStage(item, transaction);
+        if (ValidateStage(item, transaction)) return;
         Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker),
             new StageMarker(WorkspaceLayout.MarkerTool, transaction.Id, item.Region, c.GameId), durable: true);
     }
@@ -474,7 +510,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         foreach (var client in c.ClientsInOrder)
             if (Preflight.ClientIdentity(client) != originalClients[client.Info.Id])
                 throw new IOException("更新期间游戏目录已变化，已停止切换：" + client.Directory);
-        var committed = transaction with { Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
+        var committed = transaction with { FileId = null, Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
         foreach (var item in transaction.Items)
             if (Directory.Exists(item.Backup) || !Prepared(item.Stage, committed, item, hashes))
                 throw new IOException("暂存客户端不完整或归属不符，已停止切换。");

@@ -32,25 +32,32 @@ internal sealed record ClientProof(string Version, long ProgramSize, string Prog
 public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items)
 {
     internal const int CurrentSchema = 6;
+    [JsonIgnore] internal string? FileId { get; init; }
     [JsonRequired] public int Schema { get; init; } = CurrentSchema;
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal Dictionary<string, ClientProof>? Proofs { get; init; }
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal string? ProofDigest { get; init; }
 
-    internal bool OwnsStage(string directory, string region, string gameId) =>
-        Json.Read<StageMarker>(Paths.Safe(directory, WorkspaceLayout.StageMarker)) is { Tool: WorkspaceLayout.MarkerTool } marker
-        && marker.Transaction == Id && marker.Region == region && marker.GameId == gameId;
+    internal bool OwnsStage(string directory, string region, string gameId)
+    {
+        string path = Paths.Safe(directory, WorkspaceLayout.StageMarker);
+        using var input = Json.OpenExisting(path);
+        if (input == null) return false;
+        Native.ConfirmPrivateFile(input.SafeFileHandle, path, null);
+        return JsonSerializer.Deserialize<StageMarker>(input, Json.Options) is { Tool: WorkspaceLayout.MarkerTool } marker
+            && marker.Transaction == Id && marker.Region == region && marker.GameId == gameId;
+    }
 
     internal static Transaction? Read(WorkspaceLayout layout)
     {
         string file = layout.TransactionFile;
         using var input = Json.OpenExisting(file);
         if (input == null) return null;
-        Native.ConfirmPath(input.SafeFileHandle, file);
+        string id = Native.ConfirmPrivateFile(input.SafeFileHandle, file, null);
         try
         {
-            if (Native.Stat(input.SafeFileHandle).Links != 1 || JsonSerializer.Deserialize<Transaction>(input, Json.Options) is not
+            if (JsonSerializer.Deserialize<Transaction>(input, Json.Options) is not
                 { Schema: >= 3 and <= CurrentSchema, Phase: "building" or "switching" or "committed", Items: { Count: > 0 } } transaction
                 || transaction.Items.Any(x => x == null || string.IsNullOrWhiteSpace(x.StageId)
                     || x.Existed != (x.OriginalId != null) || x.Existed && string.IsNullOrWhiteSpace(x.OriginalId)
@@ -69,7 +76,7 @@ public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items
             }
             else if (transaction.Proofs != null || transaction.ProofDigest != null)
                 throw new IOException("更新阶段与提交记录不符，已保留备份。");
-            return transaction;
+            return transaction with { FileId = id };
         }
         catch (JsonException e) { throw new IOException("更新事务格式无效，请保留备份并使用原版本恢复。", e); }
     }

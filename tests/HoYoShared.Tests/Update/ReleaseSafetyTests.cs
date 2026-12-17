@@ -55,9 +55,15 @@ internal static class ReleaseSafetyTests
         File.WriteAllText(linkSource, "before");
         var retired = new List<string>();
         Paths.DeleteTree(backup, root, default, null, Native.DirectoryId(backup), () => Native.Link(linkSource, late),
-            (file, id, shared, delete) =>
+            (file, id, shared, inventory) =>
             {
-                if (!delete) return;
+                if (inventory != null)
+                {
+                    if (file == single)
+                        tests.Check("Backup inventory holds the identified file against writes",
+                            Native.Stamp(inventory).Id == id && TestFixtures.WriterBlocked(file));
+                    return;
+                }
                 if (shared) retired.Add(file);
                 Native.DeleteName(file, id);
             });

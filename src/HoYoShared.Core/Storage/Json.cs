@@ -84,7 +84,7 @@ public static class Json
             base.Dispose(disposing);
         }
     }
-    static void WriteAtomic(string path, Action<Func<FileStream>> write, bool durable, CancellationToken token = default)
+    internal static void WriteAtomic(string path, Action<Func<FileStream>> write, bool durable, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
