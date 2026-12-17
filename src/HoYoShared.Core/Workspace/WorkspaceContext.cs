@@ -37,17 +37,18 @@ internal sealed class WorkspaceContext(Workspace settings, Action<string> report
     }
     static void EnsureIdle(GameDefinition game)
     {
-        var names = game.Clients.Select(x => Path.GetFileNameWithoutExtension(x.Executable)).Concat(["launcher", "HYP"]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var names = game.Clients.Select(x => Path.GetFileNameWithoutExtension(x.Executable))
+            .Concat(["launcher", "HYP"]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         List<string> active = [];
         foreach (var process in Process.GetProcesses())
-        {
             using (process)
             {
-                try { if (names.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase)) active.Add(process.ProcessName); }
-                catch (InvalidOperationException) { }
+                string name;
+                try { name = process.ProcessName; }
+                catch (InvalidOperationException) { continue; }
+                if (names.Remove(name)) active.Add(name);
             }
-        }
         if (active.Count > 0)
-            throw new IOException("请先退出各服游戏和官方启动器（包括托盘）：" + string.Join("、", active.Distinct()));
+            throw new IOException("请先退出各服游戏和官方启动器（包括托盘）：" + string.Join("、", active));
     }
 }

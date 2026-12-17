@@ -35,7 +35,7 @@ internal sealed class WorkspaceLease : IDisposable
 
     public void Dispose()
     {
-        foreach (var handle in handles.AsEnumerable().Reverse()) handle.Dispose();
+        for (int i = handles.Count - 1; i >= 0; i--) handles[i].Dispose();
         handles.Clear();
     }
 }

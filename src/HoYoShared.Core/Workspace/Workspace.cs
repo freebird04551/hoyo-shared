@@ -68,14 +68,6 @@ public sealed class Workspace
             if (WorkspaceLayout.HasPreviousSettings(directory))
                 throw new IOException("发现旧版资源目录，请保留原文件并在其外选择新的空目录。旧版未完成的更新须先用原版本恢复。");
         if (!WorkspaceLayout.HasSettings(root)) return null;
-        return Read(root);
-    }
-
-    public static Workspace Load(string root) => OpenIfConfigured(root)
-        ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。");
-
-    static Workspace Read(string root)
-    {
         try
         {
             string file = Paths.Safe(root, WorkspaceLayout.SettingsName);
@@ -86,6 +78,9 @@ public sealed class Workspace
         }
         catch (JsonException error) { throw new IOException("无法读取第 4 版配置，请保留原文件并检查资源目录。", error); }
     }
+
+    public static Workspace Load(string root) => OpenIfConfigured(root)
+        ?? throw new IOException("此资源目录尚未设置，请先选择游戏目录并保存。");
 
     public void EnsureCurrent()
     {
