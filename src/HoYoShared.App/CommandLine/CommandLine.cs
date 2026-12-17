@@ -12,10 +12,10 @@ internal static class CommandLine
     public static int Run(AppOptions options)
     {
         AttachConsole(uint.MaxValue);
-        var settings = options.Detect || options.Root == null
-            ? Workspace.OpenIfConfigured(options.Root) : Workspace.Load(options.Root);
+        bool discover = options.Detect || options.Root == null;
+        var settings = discover ? Workspace.OpenIfConfigured(options.Root) : Workspace.Load(options.Root!);
         bool mismatch = settings != null && options.Game != null && settings.GameId != options.Game;
-        var found = !mismatch && (options.Detect || options.Root == null) ? Discovery.FindFrom(settings, options.Game) : null;
+        var found = discover && !mismatch ? Discovery.FindFrom(settings, options.Game) : null;
         settings ??= found?.Workspace;
         string? output = options.Output;
         List<string> protectedPaths = [];
