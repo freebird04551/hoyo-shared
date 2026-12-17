@@ -107,7 +107,7 @@ internal sealed class LocalChunkReader : IDisposable
     public void Clear()
     {
         lock (gate)
-            foreach (var source in sources.Values.ToArray())
+            foreach (var source in sources.Values)
             {
                 source.Retired = true;
                 source.Recent = source.Previous = null;

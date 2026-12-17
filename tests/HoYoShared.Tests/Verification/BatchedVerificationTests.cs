@@ -8,7 +8,8 @@ internal static class BatchedVerificationTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "BatchedVerification"); Directory.CreateDirectory(root);
         byte[] bytes = new byte[65536]; new Random(919).NextBytes(bytes);
-        var entries = Enumerable.Range(0, 8).Select(i => new Entry { Name = "file" + i, Size = bytes.Length, Md5 = Hashes.Digest(bytes) }).ToArray();
+        string digest = Hashes.Digest(bytes);
+        var entries = Enumerable.Range(0, 8).Select(i => new Entry { Name = "file" + i, Size = bytes.Length, Md5 = digest }).ToArray();
         foreach (var entry in entries) File.WriteAllBytes(Path.Combine(root, entry.Name), bytes);
         foreach (bool seeks in new[] { true, false })
         {
@@ -193,7 +194,7 @@ internal static class BatchedVerificationTests
             tests.Check("Slices of one window count its backing storage once without evicting useful blocks", reuse.Hot(firstChunk!, promote: true)!.Value.Span[0] == 128);
         }
         string indexData = Path.Combine(root, "Targeted");
-        string special = "quoted' OR 1=1 --", digest = Hashes.Digest(bytes);
+        string special = "quoted' OR 1=1 --";
         using (var index = new HashIndex(indexData)) { index.Put(special, digest, bytes.Length); index.Put("other", digest, 1); index.Save(); }
         using (var index = new HashIndex(indexData))
         {

@@ -22,7 +22,8 @@ internal static class LocalChunkReaderTests
         } };
         var offsets = Enumerable.Range(0, 64).Select(i => i * 701).ToArray();
         var results = await Task.WhenAll(offsets.Select(offset => reader.Read(path, offset, 1024, default)));
-        tests.Check("Concurrent block reads use independent offsets on a single shared file handle", handles.Count == 1 && results.Select((bytes, i) => bytes.Span.SequenceEqual(content.AsSpan(offsets[i], 1024).ToArray())).All(x => x));
+        tests.Check("Concurrent block reads use independent offsets on a single shared file handle", handles.Count == 1
+            && results.Index().All(x => x.Item.Span.SequenceEqual(content.AsSpan(offsets[x.Index], 1024))));
         reader.Clear();
         using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             tests.Check("Ending a read phase closes idle handles before source files are changed", handles.All(x => x.IsClosed) && exclusive.Length == content.Length);
@@ -31,7 +32,7 @@ internal static class LocalChunkReaderTests
         var preserved = await Task.WhenAll(pending);
         reader.Clear();
         tests.Check("Clearing retained handles does not interrupt active or queued readers", handles.All(x => x.IsClosed)
-            && preserved.Select((bytes, i) => bytes.Span.SequenceEqual(content.AsSpan(offsets[i], 1024).ToArray())).All(x => x));
+            && preserved.Index().All(x => x.Item.Span.SequenceEqual(content.AsSpan(offsets[x.Index], 1024))));
         for (int i = 0; i < 40; i++)
         {
             string file = Path.Combine(root, "other-" + i); File.WriteAllBytes(file, [(byte)i]);
@@ -49,7 +50,7 @@ internal static class LocalChunkReaderTests
             error => error is OperationCanceledException);
         reader.Clear(); cancelOnOpen = false;
         tests.Check("Cancellation after opening a source releases its lease and handle", stopped && handles.All(x => x.IsClosed));
-        tests.Check("The source reader remains usable after cancelled or failed reads", (await reader.Read(path, 0, 3, default)).Span.SequenceEqual(content[..3]));
+        tests.Check("The source reader remains usable after cancelled or failed reads", (await reader.Read(path, 0, 3, default)).Span.SequenceEqual(content.AsSpan(0, 3)));
         reader.Clear();
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");

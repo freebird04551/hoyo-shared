@@ -58,9 +58,7 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
             if (memory.ContainsKey(key)) return;
             long Additional() => owner != null && owners.ContainsKey(owner) ? 0 : charge;
             while (order.Last != null && (bytes + Additional() > Limit || memory.Count >= 8192))
-            {
                 Evict();
-            }
             bytes += Additional();
             if (owner != null) owners[owner] = owners.GetValueOrDefault(owner) + 1;
             memory.Add(key, (data, owner, charge, order.AddFirst(key)));
@@ -89,7 +87,7 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
         {
             var location = new LocalChunk(path, chunk.Offset);
             ranges.AddOrUpdate((chunk.Md5, chunk.Size), _ => [location], (_, old) =>
-                new[] { location }.Concat(old.Where(x => x != location)).Take(4).ToArray());
+                old.Where(x => x != location).Prepend(location).Take(4).ToArray());
         }
     }
     public void Dispose()

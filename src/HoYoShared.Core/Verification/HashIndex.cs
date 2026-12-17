@@ -111,13 +111,13 @@ internal sealed class HashIndex(string directory) : IDisposable
     public void Keep(HashSet<string> keys)
     {
         retained = keys;
-        foreach (string key in pending.Keys.Where(key => !keys.Contains(key)).ToArray()) pending.Remove(key);
+        foreach (string key in pending.Keys)
+            if (!keys.Contains(key)) pending.Remove(key);
         lookups.Clear(); lookupOrder.Clear();
     }
     public void Save()
     {
-        if (pending.Count == 0 && retained == null) return;
-        if (pending.Count == 0 && !File.Exists(files.FilePath)) { retained = null; return; }
+        if (pending.Count == 0 && (retained == null || !File.Exists(files.FilePath))) { retained = null; return; }
         files.ValidateFiles();
         var database = Open();
         using var transaction = database.BeginTransaction();
