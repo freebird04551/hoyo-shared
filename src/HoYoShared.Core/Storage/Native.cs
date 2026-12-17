@@ -267,7 +267,7 @@ public static partial class Native
             }, IntPtr.Zero, ref cancel, 1);
             int code = Marshal.GetLastWin32Error();
             if (callbackError != null)
-                ExceptionDispatchInfo.Capture(callbackError).Throw();
+                ExceptionDispatchInfo.Throw(callbackError);
             token.ThrowIfCancellationRequested();
             if (!copied)
                 throw new Win32Exception(code);

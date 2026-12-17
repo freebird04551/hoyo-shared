@@ -74,11 +74,7 @@ internal sealed class ResourcePreparation : IDisposable
         if (!c.Game.CanShare(entry))
         { await executor.Run(target, hashes, token); return; }
         var key = (entry.Md5, entry.Size);
-        var job = fileJobs.GetOrAdd(key, _ => new(async () =>
-        {
-            await executor.Run(target, hashes, token);
-            return target;
-        }));
+        var job = fileJobs.GetOrAdd(key, _ => new(() => executor.Run(target, hashes, token)));
         // The producer owns the session. A cancelled waiter cannot release its
         // workspace, hashes or payload budget while the producer is still writing.
         string ready;

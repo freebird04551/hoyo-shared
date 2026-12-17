@@ -74,11 +74,10 @@ internal sealed class BlockReuse(MemoryPolicy? memoryPolicy = null) : IDisposabl
             for (var candidate = last.Previous; candidate != null && examined++ < 64; candidate = candidate.Previous)
             { int remaining = future.GetValueOrDefault(candidate.Value); if (remaining < lowest) { last = candidate; lowest = remaining; } if (lowest == 0) break; }
         }
-        var old = memory[last.Value];
+        if (!memory.Remove(last.Value, out var old)) throw new KeyNotFoundException();
         if (old.Owner == null) bytes -= old.Charge;
         else if (owners[old.Owner] == 1) { owners.Remove(old.Owner); bytes -= old.Charge; }
         else owners[old.Owner]--;
-        memory.Remove(last.Value);
         order.Remove(last);
     }
     public void Register(string path, IEnumerable<Chunk> chunks)

@@ -12,7 +12,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
     StageProgress progress => context.Progress;
     const int CoalesceMilliseconds = 2;
 
-    public async Task Run(string target, Hashes hashes, CancellationToken token)
+    public async Task<string> Run(string target, Hashes hashes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var original = Native.TryStamp(target, confirmPath: true);
@@ -40,6 +40,7 @@ internal sealed class RebuildExecutor(WorkspaceContext context, ChunkResolver re
             verified.Publish(target, link: false, replace: original != null);
             session.Published(target);
             progress.Bytes("重建完成 " + entry.Name, entry.Size, entry.Size, true);
+            return target;
         }
         catch
         {

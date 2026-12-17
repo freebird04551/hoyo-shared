@@ -157,7 +157,7 @@ internal static class BlockFlow
         }
         await Task.WhenAll(Start(Read, encoded.Writer), Start(Decode, ready.Writer), Start(Write)).ConfigureAwait(false);
         if ((destinationFailure ?? failure) is { } error)
-            ExceptionDispatchInfo.Capture(error).Throw();
+            ExceptionDispatchInfo.Throw(error);
         token.ThrowIfCancellationRequested();
     }
 

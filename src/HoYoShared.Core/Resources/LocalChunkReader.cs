@@ -91,8 +91,9 @@ internal sealed class LocalChunkReader : IDisposable
         int read = 0;
         while (read < bytes.Length)
         {
-            ReadIssued?.Invoke(checked(offset + read), bytes.Length - read);
-            int count = await RandomAccess.ReadAsync(source.Handle, bytes.AsMemory(read), checked(offset + read), token);
+            long position = checked(offset + read);
+            ReadIssued?.Invoke(position, bytes.Length - read);
+            int count = await RandomAccess.ReadAsync(source.Handle, bytes.AsMemory(read), position, token);
             if (count == 0)
             {
                 if (exact) throw new EndOfStreamException("本地资源块不完整：" + source.Path);
