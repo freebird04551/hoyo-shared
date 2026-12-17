@@ -18,9 +18,11 @@ internal sealed record ClientProof(string Version, long ProgramSize, string Prog
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? Retired { get; set; }
 
-    internal static string ConfigHash(string root)
+    internal static string ConfigHash(string root, string? expectedId = null)
     {
         using var file = File.OpenRead(Paths.ReadPath(root, "config.ini"));
+        if (expectedId != null && Native.Stamp(file.SafeFileHandle).Id != expectedId)
+            throw new IOException("备份配置文件已被替换：" + file.Name);
         return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
     }
 

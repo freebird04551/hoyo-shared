@@ -311,7 +311,6 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         bool cleanup = t.Schema == Transaction.CurrentSchema;
         progress.Report(cleanup ? "清理本次更新备份…" : "旧事务缺少清理依据，已保留备份：" + c.BackupDir, true);
         var unlinked = new Dictionary<string, string>();
-        var removed = new HashSet<string>();
         Dictionary<string, (string Root, string Name)>? aliases = null;
         void CheckTarget(string path, (Entry Entry, Native.FileStamp Stamp) target, Native.FileStamp? current)
         {
@@ -336,12 +335,25 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         {
             string backup = item.Backup;
             string? id = backups[backup];
-            if (!cleanup) continue;
+            if (id == null || !cleanup) continue;
             var proof = t.Proofs![item.Region];
-            if (id == null)
+            // Include backups completed on this pass, even if a crash had already removed some files.
+            HashSet<string>? removed = null;
+            ILookup<string, string>? local = null;
+            static string Original(string value)
             {
-                if (item.OriginalId != null) removed.UnionWith(proof.Originals.Values);
-                continue;
+                int split = value.IndexOf('|');
+                return split < 0 ? value : value[..split];
+            }
+            bool LostAlias(string original)
+            {
+                removed ??= t.Items.TakeWhile(x => x != item).Where(x => x.OriginalId != null && backups[x.Backup] == null)
+                    .SelectMany(x => t.Proofs[x.Region].Originals.Values).Select(Original).ToHashSet();
+                if (removed.Contains(original)) return true;
+                if (original.StartsWith("id:", StringComparison.Ordinal)) return false;
+                local ??= proof.Originals.Where(p => !p.Value.StartsWith("id:", StringComparison.Ordinal))
+                    .ToLookup(p => Original(p.Value), p => p.Key);
+                return local[original].Any(key => !Native.IsReparsePoint(Paths.ReadPath(backup, key), out bool exists) && !exists);
             }
             void RetireFile(string path, string fileId, bool shared, SafeFileHandle? inventory)
             {
@@ -364,7 +376,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     {
                         string digest = Hashes.Digest(path, ct);
                         if ((!present || digest != asset.Entry.Md5)
-                            && (!removed.Contains(expected) || proof.Retired?.GetValueOrDefault(expected) != digest))
+                            && (proof.Retired?.GetValueOrDefault(expected) != digest || !LostAlias(expected)))
                             throw new IOException("备份内容已变化，请先另存：" + path);
                     }
                     if (inventory != null) return;
@@ -408,18 +420,17 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 string current = ClientProof.Stamp(held, path);
                 bool config = name.Equals("config.ini", StringComparison.OrdinalIgnoreCase);
                 int split = expected.IndexOf('|');
-                bool copyIntact = !config && split > 0 && expected.AsSpan(split + 1).SequenceEqual(ClientProof.Stamp(target, copy));
-                bool intact = config ? current == expected && ClientProof.ConfigHash(item.Root) == proof.ConfigDigest
-                    : copyIntact && expected.AsSpan(0, split).SequenceEqual(current);
-                // Unlinking an earlier backup can advance ChangeTime and USN on the same original.
+                bool copyIntact = config ? ClientProof.ConfigHash(item.Root) == proof.ConfigDigest
+                    : split > 0 && expected.AsSpan(split + 1).SequenceEqual(ClientProof.Stamp(target, copy));
+                bool intact = copyIntact && (config ? current == expected : expected.AsSpan(0, split).SequenceEqual(current));
                 if (copyIntact && !intact)
                 {
                     var stamp = Native.Stamp(held);
-                    string original = expected[..(split + 1)];
+                    string original = Original(expected);
                     intact = stamp.Id == fileId && original.StartsWith($"{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal)
-                        && t.Items.TakeWhile(other => other != item).Any(other => other.OriginalId != null && backups[other.Backup] == null
-                            && t.Proofs![other.Region].Originals.Values.Any(value => value.StartsWith(original, StringComparison.Ordinal)))
-                        && SameBytes(held, target, stamp.Length, ct);
+                        && LostAlias(original)
+                        && (config ? proof.Retired?.GetValueOrDefault(original) == ClientProof.ConfigHash(backup, fileId)
+                            : SameBytes(held, target, stamp.Length, ct));
                 }
                 if (!intact) throw new IOException("运行文件或配置已变化，请先另存备份：" + path);
                 if (inventory == null) Native.DeleteName(path, fileId);

@@ -170,13 +170,14 @@ public sealed class Engine : IDisposable
             {
                 if (!transaction.OwnsStage(item.Stage, item.Region, c.GameId))
                     throw new IOException("暂存客户端归属发生变化。");
-                var originals = clients.CopyRuntime(client, catalog, bytes => Transactions.CheckSpace(checked(remaining + bytes)));
+                var (originals, configHash) = clients.CopyRuntime(client, catalog, bytes => Transactions.CheckSpace(checked(remaining + bytes)));
                 var info = c.Game.Client(item.Region);
                 var exe = catalog.ByName(item.Region)[c.Game.Normalize(info.Executable)];
                 string data = Paths.ReadPath(item.Stage, info.DataDirectory);
                 proofs.Add(item.Region, new(catalog[item.Region].Version, exe.Size, exe.Md5,
                     Native.DirectoryId(data) ?? throw new IOException("暂存数据目录缺失。"), ClientProof.ConfigHash(item.Stage), originals, [],
                     Json.WriteIfChanged(c.Layout.Manifest(item.Region), catalog[item.Region], ct, c.Layout.PendingManifest(item.Region))));
+                if (configHash != null) proofs[item.Region].Retired = new() { [originals["config.ini"]] = configHash };
             }
             // Only a later backup of the same physical file can lose its fingerprint
             // when an earlier backup is unlinked. A surviving live link needs no extra proof.

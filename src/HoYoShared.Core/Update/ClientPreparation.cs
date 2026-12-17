@@ -155,7 +155,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             progress.EndStage();
         }
     }
-    public Dictionary<string, string> CopyRuntime(PlannedClient client, ManifestCatalog catalog, Action<long> checkSpace)
+    public (Dictionary<string, string> Originals, string? LinkedConfigHash) CopyRuntime(PlannedClient client, ManifestCatalog catalog, Action<long> checkSpace)
     {
         var item = client.Item;
         var info = c.Game.Client(item.Region);
@@ -180,7 +180,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         }
         progress.Report("写入客户端版本配置：" + info.Name, true);
         string config = Paths.ReadPath(item.Root, "config.ini");
-        using var input = Native.TryOpenReadFile(config);
+        using var input = Native.TryOpenReadFile(config, allowRename: false);
         if (input != null) originals["config.ini"] = ClientProof.Stamp(input, config);
         else originals.Remove("config.ini");
         WriteConfig(item, info, catalog[item.Region]);
@@ -190,7 +190,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         foreach (var file in current)
             if (!originals[file.Name].EndsWith("|" + CopyStamp(file.Name), StringComparison.Ordinal))
                 throw new IOException("暂存运行文件在复制后发生变化：" + file.Name);
-        return originals;
+        return (originals, input != null && Native.Stat(input).Links > 1 ? ClientProof.ConfigHash(item.Root) : null);
 
         string CopyStamp(string name)
         {

@@ -64,6 +64,34 @@ internal static class CrashRecoveryTests
         await CheckRecoveryGuards(temporaryRoot, tests);
         CheckLinkedBackups(temporaryRoot, tests, managed: true);
         CheckLinkedBackups(temporaryRoot, tests, managed: false);
+        foreach (bool config in new[] { false, true })
+        foreach (string fault in new[] { "normal", "partial", "edited" })
+        {
+            var settings = Prepare(Path.Combine(temporaryRoot, "Aliases" + config, fault), "genshin");
+            string name = config ? "config.ini" : "keep.txt", alias = config ? name : "alias.txt";
+            string region = config ? "global" : "cn";
+            Native.Link(Path.Combine(settings.ClientDirectory("cn"), name), Path.Combine(settings.ClientDirectory(region), alias));
+            Interrupt(settings, "committed");
+            var items = Transaction.Read(settings.Layout)!.Items;
+            string remaining = Path.Combine(items.Single(x => x.Region == region).Backup, alias);
+            if (fault != "normal") File.Delete(Path.Combine(items[0].Backup, name));
+            using var engine = TestFixtures.CreateIdleEngine(settings);
+            if (fault == "edited")
+            {
+                var time = File.GetLastWriteTimeUtc(remaining);
+                using (var file = File.OpenWrite(remaining)) file.WriteByte(42);
+                File.SetLastWriteTimeUtc(remaining, time);
+                tests.Check("An edited backup alias survives cleanup of " + name,
+                    TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllBytes(remaining)[0] == 42
+                    && File.Exists(settings.Layout.TransactionFile));
+                continue;
+            }
+            engine.Transactions.Recover();
+            tests.Check("Linked backup cleanup completes in one pass for " + name + " after " + fault,
+                !File.Exists(settings.Layout.TransactionFile) && items.All(x => !Directory.Exists(x.Backup))
+                && (config ? items.All(x => Paths.Version(x.Root) == "2.0.0")
+                    : File.ReadAllText(Path.Combine(settings.ClientDirectory(region), alias)) == "personal data"));
+        }
         await CheckResumedMetadata(temporaryRoot, tests);
         var late = Prepare(Path.Combine(temporaryRoot, "LateRuntime"), "genshin");
         string cn = late.ClientDirectory("cn");
@@ -235,11 +263,11 @@ internal static class CrashRecoveryTests
 
     static void CheckLinkedBackups(string root, TestRun tests, bool managed)
     {
-        string[] faults = managed ? ["removed", "changed", "edited"] : ["none", "edited", "replaced", "live", "unrelated"];
+        string[] faults = managed ? ["removed", "changed", "edited", "partial", "partial-edit"] : ["none", "edited", "replaced", "live", "unrelated"];
         foreach (string fault in faults)
         {
             var settings = Prepare(Path.Combine(root, managed ? "ManagedAlias" : "LinkedRuntime", fault), "genshin");
-            string suffix = managed && fault != "removed" ? "/StreamingAssets/test.blk" : "/StreamingAssets/old.blk";
+            string suffix = managed && fault is "changed" or "edited" ? "/StreamingAssets/test.blk" : "/StreamingAssets/old.blk";
             string pool = Path.Combine(settings.Root, "old.asset");
             byte[] bytes = managed ? "retired data"u8.ToArray() : new byte[131073];
             File.WriteAllBytes(pool, bytes);
@@ -251,15 +279,18 @@ internal static class CrashRecoveryTests
                     Json.Write(settings.Layout.Manifest(client.Id), TestFixtures.ClientManifest(client, "1.0.0", suffix,
                         bytes, File.ReadAllBytes(Path.Combine(directory, client.Executable)), ""));
             }
-            Interrupt(settings, "backup-removed");
+            bool partial = fault is "partial" or "partial-edit";
+            Interrupt(settings, partial ? "committed" : "backup-removed");
             var transaction = Transaction.Read(settings.Layout)!;
+            var first = transaction.Items[0];
+            if (partial) File.Delete(Paths.Safe(first.Backup, settings.Game.Client(first.Region).DataDirectory + suffix));
             var last = transaction.Items[1];
             string name = settings.Game.Client(last.Region).DataDirectory + suffix;
             string backup = Paths.Safe(last.Backup, name), live = Paths.Safe(last.Root, name);
-            TestRun.Assert(!Directory.Exists(transaction.Items[0].Backup) && Native.Stat(backup).Id == Native.Stat(pool).Id);
+            TestRun.Assert(Directory.Exists(first.Backup) == partial && Native.Stat(backup).Id == Native.Stat(pool).Id);
 
             using var engine = TestFixtures.CreateIdleEngine(settings);
-            if (fault is "none" or "removed" or "changed")
+            if (fault is "none" or "removed" or "changed" or "partial")
             {
                 engine.Transactions.Recover();
                 tests.Check(managed ? "Restart verifies the remaining managed alias after " + fault
@@ -272,7 +303,7 @@ internal static class CrashRecoveryTests
             string path = fault == "live" ? live : backup;
             var time = File.GetLastWriteTimeUtc(path);
             if (fault is "replaced" or "live") File.Delete(path);
-            if (fault == "edited") bytes[managed ? 0 : bytes.Length - 1]++;
+            if (fault is "edited" or "partial-edit") bytes[managed ? 0 : bytes.Length - 1]++;
             File.WriteAllBytes(path, bytes);
             File.SetLastWriteTimeUtc(path, time);
             tests.Check(managed ? "Restart verifies the remaining managed alias after " + fault
