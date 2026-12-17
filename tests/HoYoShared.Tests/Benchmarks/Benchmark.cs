@@ -8,7 +8,7 @@ internal static class Benchmark
 {
     static readonly string[] Daily = ["unchanged", "check", "fallback", "delta1"];
     static readonly string[] Other = ["delta10", "install", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill", "reorder", "gap"];
-    static readonly string[] Extended = ["verify", "large", "deltaLarge", "runtime", "mixed", "broken", "independent", "private", "soak"];
+    static readonly string[] Extended = ["verify", "large", "deltaLarge", "runtime", "mixed", "broken", "independent", "private", "soak", "adopt", "resume"];
     [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(nint process, [Out] ulong[] counters);
     static ulong[] Io()
     {
@@ -152,6 +152,9 @@ internal static class Benchmark
                 ["writeOps"] = after[1] - before[1], ["ms"] = watch.Elapsed.TotalMilliseconds, ["readBytes"] = after[3] - before[3], ["writeBytes"] = after[4] - before[4],
                 ["nativeOpens"] = metrics.NativeOpens, ["metadataQueries"] = metrics.MetadataQueries,
                 ["directoryScans"] = metrics.DirectoryScans, ["runtimeScans"] = metrics.RuntimeScans, ["sqlReads"] = metrics.SqlReads,
+                ["flushCount"] = metrics.FlushCount, ["flushMs"] = metrics.FlushTicks * 1000d / Stopwatch.Frequency,
+                ["transactionFlushMs"] = metrics.TransactionFlushMs, ["sqlCommits"] = metrics.SqlCommits,
+                ["checkpointWaitMs"] = metrics.CheckpointWaitTicks * 1000d / Stopwatch.Frequency, ["durableJsonBytes"] = metrics.DurableJsonBytes,
                 ["hashBytes"] = metrics.HashBytes, ["skipped"] = metrics.Skipped, ["lookups"] = metrics.Lookups,
                 ["rebuildBytes"] = metrics.RebuildBytes, ["undoBytes"] = metrics.UndoBytes,
                 ["allocated"] = GC.GetTotalAllocatedBytes(true) - allocated, ["workingSet"] = working, ["handles"] = handles,
@@ -159,6 +162,8 @@ internal static class Benchmark
             };
             for (int i = 0; i < 3; i++) result["gc" + i] = GC.CollectionCount(i) - gc[i];
             foreach (var stage in metrics.Stages) result[stage.Key + "Ms"] = stage.Value;
+            if (result.TryGetValue("spaceCheckMs", out double spaceCheck))
+                result["planMs"] = result["transactionMs"] + result["patchPlanMs"] + result["runtimeScanMs"] + result["estimateMs"] + spaceCheck;
             return result;
         }
         finally { OperationMetrics.Active.Value = null; stop.Set(); monitor.Join(); }

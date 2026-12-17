@@ -1,15 +1,12 @@
 # Read paired --benchmark output. Pool individual runs (including slow runs), never averages of medians.
 param([Parameter(Mandatory)][string[]]$Directory)
 $ErrorActionPreference = 'Stop'
-function Get-MedianValue([double[]]$Values) {
+function Get-SampleStatistics([double[]]$Values) {
     [Array]::Sort($Values)
     $middle = [int][Math]::Floor($Values.Length / 2)
-    if ($Values.Length % 2) { return $Values[$middle] }
-    return ($Values[$middle - 1] + $Values[$middle]) / 2
-}
-function Get-TailValue([double[]]$Values) {
-    [Array]::Sort($Values)
-    return $Values[[int][Math]::Ceiling(0.95 * $Values.Length) - 1]
+    $median = if ($Values.Length % 2) { $Values[$middle] }
+              else { ($Values[$middle - 1] + $Values[$middle]) / 2 }
+    return $median, $Values[[int][Math]::Ceiling(0.95 * $Values.Length) - 1]
 }
 function Get-ChangePercent([double]$Before, [double]$After) {
     return [Math]::Round(100 * ($After / $Before - 1), 2)
@@ -42,12 +39,10 @@ foreach ($group in ($files | Group-Object BaseName)) {
     }
     $before = @($runs | Where-Object candidate -EQ 0)
     $after = @($runs | Where-Object candidate -EQ 1)
-    $m0 = Get-MedianValue $before.ms
-    $m1 = Get-MedianValue $after.ms
-    $p0 = Get-TailValue $before.ms
-    $p1 = Get-TailValue $after.ms
-    $w0 = Get-MedianValue $before.workingSet
-    $w1 = Get-MedianValue $after.workingSet
+    $m0, $p0 = Get-SampleStatistics $before.ms
+    $m1, $p1 = Get-SampleStatistics $after.ms
+    $w0, $null = Get-SampleStatistics $before.workingSet
+    $w1, $null = Get-SampleStatistics $after.workingSet
     if ($after.Count -lt $required) { [void]$flags.Add('samples') }
     if ($m1 -gt $limit * $m0) { [void]$flags.Add('median') }
     if ($p1 -gt 1.10 * $p0) { [void]$flags.Add('P95') }

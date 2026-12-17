@@ -12,7 +12,7 @@ internal sealed class BenchmarkFixture(string root, string name)
     readonly string folder = Path.Combine(root, "fixture");
     readonly string game = name is "three" or "six" ? "honkai3" : "genshin";
     int DelayMs => name switch { "reorder" => 1, "gap" => 20, _ => 0 };
-    bool Fresh => name is "install" or "three" or "six" or "cancel" or "stall" || DelayMs > 0 || name.StartsWith("ram");
+    bool Fresh => name is "install" or "adopt" or "resume" or "three" or "six" or "cancel" or "stall" || DelayMs > 0 || name.StartsWith("ram");
     bool Changed => name is "delta1" or "delta10" or "patch" or "deltaLarge" or "runtime" or "mixed";
     public bool Soak => name == "soak";
     static bool CheckOnly(string scenario) => scenario is "check" or "verify" or "fallback" or "soak";
@@ -34,7 +34,7 @@ internal sealed class BenchmarkFixture(string root, string name)
         {
             "unchanged" => 5000, _ when CheckOnly(name) => 5000, "catalog" => 100000,
             "large" => 25000, "deltaLarge" => 10000, "broken" or "independent" or "private" => 1000,
-            "install" => 64, "patch" => 1, "delta1" or "delta10" => 100, _ => 8
+            "install" => 64, "adopt" => 16, "patch" => 1, "delta1" or "delta10" => 100, _ => 8
         };
         data = new Dataset(workspace, files, name, false);
         if (name == "catalog" || Fresh) return;
@@ -74,8 +74,9 @@ internal sealed class BenchmarkFixture(string root, string name)
                     stream.Write(Dataset.Generate(seed, size));
                 }
             }
-            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version=1.0.0\nchannel={client.Info.Channel}\n");
-            Json.Write(workspace.Layout.Manifest(client.Info.Id), manifest);
+            string version = name == "adopt" ? "0.9.0" : "1.0.0";
+            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version={version}\nchannel={client.Info.Channel}\n");
+            if (name != "adopt") Json.Write(workspace.Layout.Manifest(client.Info.Id), manifest);
         }
     }
 
@@ -89,6 +90,17 @@ internal sealed class BenchmarkFixture(string root, string name)
             return;
         }
         foreach (var client in workspace.Clients) Directory.CreateDirectory(client.Directory);
+        if (name == "adopt") SeedClients();
+        if (name == "resume")
+        {
+            using var stop = new CancellationTokenSource();
+            using var seed = new Engine(workspace, _ => { }, stop.Token, new Source(workspace.Game, data))
+            {
+                Context = { IdleCheck = () => { }, TransactionBoundary = phase => { if (phase == "resources-prepared") stop.Cancel(); } }
+            };
+            try { seed.Update().GetAwaiter().GetResult(); throw new InvalidDataException("Expected interrupted preparation"); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
         if (name == "private")
         {
             string path = PrivatePath("global");
@@ -180,7 +192,9 @@ internal sealed class BenchmarkFixture(string root, string name)
             if (name == "deltaLarge" && source.Requests != 100) throw new IOException("Unexpected delta demand.");
             if (name == "verify" && (row["skipped"] != 0 || row["hashBytes"] != 10002 * 256))
                 throw new InvalidDataException("Full verification did not hash every client file.");
-            if (LocalOnly(name) && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
+            if ((LocalOnly(name) || name is "adopt" or "resume") && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
+            if (name is "adopt" or "resume" && (!row.ContainsKey("planMs") || row["rebuildBytes"] != 0))
+                throw new InvalidDataException("Expected local adoption without reconstruction.");
             if (available.HasValue && row["payloadPeak"] > new MemoryPolicy(() => available.Value).PayloadBytes) throw new InvalidOperationException("Budget exceeded");
         }
         if (DelayMs > 0)
@@ -235,9 +249,9 @@ internal sealed class BenchmarkFixture(string root, string name)
             }
             (int parts, int size) = name switch
             {
-                "install" => (4, 4 * MiB), "patch" => (64, 4 * MiB),
+                "install" => (4, 4 * MiB), "adopt" => (2, 4 * MiB), "patch" => (64, 4 * MiB),
                 "reorder" or "gap" => (64, 16384),
-                "delta1" or "delta10" => (4, 16384), "catalog" => (1, 16),
+                "delta1" or "delta10" or "resume" => (4, 16384), "catalog" => (1, 16),
                 "mixed" => (4, 4 * MiB), "deltaLarge" => (4, 256),
                 _ when LocalOnly(name) => (1, 256), _ => (8, MiB / 2)
             };
