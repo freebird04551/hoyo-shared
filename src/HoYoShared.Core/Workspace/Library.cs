@@ -21,17 +21,22 @@ public static class Library
     static string PreviousIndex => Path.Combine(DirectoryPath, "library.json");
     public static string FilePath => Path.Combine(DirectoryPath, "library-v4.json");
     public static GameLibrary Load() => Load(FilePath);
-    public static bool Manages(string path)
+    public static bool Manages(string path) => Paths.Inside(path, DirectoryPath) ||
+        Read(FilePath).Workspaces.Any(entry => OwnedPaths(entry).Any(root => Paths.Inside(path, root)));
+
+    static IEnumerable<string> OwnedPaths(WorkspaceReference entry)
     {
-        if (Paths.Inside(path, DirectoryPath)) return true;
-        foreach (var entry in Read(FilePath).Workspaces)
+        yield return entry.Root;
+        if (WorkspaceLayout.HasSettings(entry.Root))
         {
-            if (Paths.Inside(path, entry.Root)) return true;
-            if (WorkspaceLayout.HasSettings(entry.Root) &&
-                Workspace.Load(entry.Root).Clients.Any(client => Paths.Inside(path, client.Directory)))
-                return true;
+            foreach (var client in Workspace.Load(entry.Root).Clients) yield return client.Directory;
+            yield break;
         }
-        return false;
+        // Without settings even external clients cannot safely be ruled out.
+        var layout = new WorkspaceLayout(entry.Root, GameCatalog.Get(entry.GameId));
+        Native.IsReparsePoint(layout.TransactionFile, out bool pending);
+        if (pending || Native.DirectoryId(layout.Patches) != null && Directory.EnumerateFileSystemEntries(layout.Patches).Any())
+            throw new IOException("已登记的工作区缺少配置且有待恢复记录，请先恢复设置：" + entry.Root);
     }
     internal static GameLibrary Load(string file)
     {
@@ -145,11 +150,7 @@ public static class Library
         var requested = settings.Clients.Select(x => x.Directory).Append(settings.Root).ToArray();
         foreach (var entry in workspaces.Where(x => !Paths.Equal(x.Root, settings.Root)))
         {
-            if (!WorkspaceLayout.HasSettings(entry.Root))
-                continue;
-            var other = Workspace.Load(entry.Root);
-            var owned = other.Clients.Select(x => x.Directory).Append(other.Root).ToArray();
-            if (requested.Any(path => owned.Any(existing => Paths.Inside(path, existing) || Paths.Inside(existing, path))))
+            if (OwnedPaths(entry).Any(existing => requested.Any(path => Paths.Inside(path, existing) || Paths.Inside(existing, path))))
                 throw new IOException("目录已经由另一游戏工作区管理，请选择独立目录。");
         }
     }

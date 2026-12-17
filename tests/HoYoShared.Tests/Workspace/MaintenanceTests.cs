@@ -85,7 +85,7 @@ internal static class MaintenanceTests
 
         string index = Path.Combine(root, "Index", "library.json");
         Json.Write(index, new GameLibrary());
-        var first = SettingsAt("FirstSave");
+        var first = Workspace.Create(Path.Combine(root, "FirstSave"), "genshin", [new("cn", Path.Combine(root, "ExternalCN"))]);
         File.SetAttributes(index, FileAttributes.ReadOnly);
         try
         {
@@ -105,6 +105,16 @@ internal static class MaintenanceTests
         var competing = new Workspace(Path.Combine(root, "Competing"), first.Config);
         tests.Check("A second workspace cannot register clients already owned by another workspace", Rejected(() => Library.Save(competing, index))
             && !File.Exists(competing.Layout.ConfigFile));
+        File.Move(config, config + ".saved");
+        foreach (string pending in new[] { first.Layout.TransactionFile, first.Layout.PatchJournal, first.Layout.PatchRecords })
+        {
+            Write(pending, "pending");
+            tests.Check("A missing configuration cannot release clients with " + Path.GetFileName(pending),
+                Rejected(() => Library.Save(competing, index)) && File.ReadAllText(index) == savedIndex
+                && !File.Exists(competing.Layout.ConfigFile) && File.ReadAllText(pending) == "pending");
+            File.Delete(pending);
+        }
+        File.Move(config + ".saved", config);
 
         var nested = TestFixtures.Workspace(Path.Combine(first.Root, "Nested"), first.GameId, "cn");
         tests.Check("A separate workspace cannot be created inside another registered root", Rejected(() => Library.Save(nested, index)) && !File.Exists(nested.Layout.ConfigFile) && File.ReadAllText(index) == savedIndex);
