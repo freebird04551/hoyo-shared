@@ -24,7 +24,24 @@ internal static class PublicationJournalTests
         File.Delete(next);
         journal.Read(); completed[3] = true; journal.Append([3], completed);
         byte[] snapshot = File.ReadAllBytes(path);
-        File.Move(path, next);
+        File.Delete(path);
+        foreach (int length in new[] { 0, 5, 48, snapshot.Length - 1 })
+        {
+            byte[] torn = snapshot[..length];
+            File.WriteAllBytes(next, torn);
+            string id = Native.Stat(next).Id;
+            journal = new(root, identity, completed.Length);
+            var flags = journal.Read();
+            flags[7] = true;
+            journal.Append([7], flags);
+            var retry = new ResumeJournal(root, identity, completed.Length);
+            tests.Check("A torn snapshot cannot block or supply a new checkpoint at " + length,
+                retry.Read().SequenceEqual(flags) && !flags[3]);
+            retry.Delete();
+            tests.Check("Journal cleanup preserves the torn snapshot at " + length,
+                !File.Exists(path) && Native.Stat(next).Id == id && File.ReadAllBytes(next).SequenceEqual(torn));
+        }
+        File.WriteAllBytes(next, snapshot);
         journal = new(root, identity, completed.Length);
         journal.Read();
         journal.Append([3], completed);
@@ -84,7 +101,11 @@ internal static class PublicationJournalTests
         foreach (int i in batch) completed[i] = true;
         journal.Append(batch, completed);
         foreach (int i in batch) completed[i] = false;
+        File.WriteAllBytes(next, snapshot[..48]);
         journal.Append(batch, completed);
+        tests.Check("Compaction bypasses an interrupted snapshot without overwriting it",
+            File.ReadAllBytes(next).SequenceEqual(snapshot[..48]) && Directory.EnumerateFiles(root, "*.next").Single() == next);
+        File.Delete(next);
         tests.Check("Resume deltas compact at a bounded size and retain the latest state", new FileInfo(path).Length <= snapshot.Length + 65536 && new ResumeJournal(root, identity, completed.Length).Read().SequenceEqual(completed));
         string alias = Path.Combine(root, "journal-alias"); Native.Link(path, alias);
         bool rejected = TestRun.FailsWith<IOException>(() => new ResumeJournal(root, identity, completed.Length).Read());

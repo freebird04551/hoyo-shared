@@ -9,10 +9,11 @@ internal sealed class ResumeJournal(string root, string identity, int count)
 {
     const int FixedHeader = 48, DigestSize = 16, RecordSize = 24;
     readonly string path = Paths.Safe(root, identity + ".journal");
-    readonly string temporary = Paths.Safe(root, identity + ".next");
-    int BitmapSize => checked((int)(((long)count + 7) / 8));
-    long BaseSize => FixedHeader + (long)BitmapSize + DigestSize;
-    long Limit => BaseSize + Math.Max(64 * 1024, (long)BitmapSize * 16);
+    readonly string fixedSnapshot = Paths.Safe(root, identity + ".next");
+    static int BitmapBytes(int chunks) => (int)((chunks + 7L) / 8);
+    readonly int bitmapSize = BitmapBytes(count);
+    long BaseSize => FixedHeader + (long)bitmapSize + DigestSize;
+    long Limit => BaseSize + Math.Max(64 * 1024, (long)bitmapSize * 16);
     long committed;
     Native.FileStamp? observed;
     long? usn;
@@ -27,7 +28,7 @@ internal sealed class ResumeJournal(string root, string identity, int count)
         int chunks = BinaryPrimitives.ReadInt32LittleEndian(header[40..]);
         int size = BinaryPrimitives.ReadInt32LittleEndian(header[44..]);
         if (!header[..8].SequenceEqual("HYRSM001"u8) || !header[8..40].SequenceEqual(Convert.FromHexString(identity))
-            || chunks < 0 || count != null && chunks != count || size != (chunks + 7L) / 8
+            || chunks < 0 || count != null && chunks != count || size != BitmapBytes(chunks)
             || input.Length < FixedHeader + (long)size + DigestSize) return null;
         byte[] bytes = new byte[FixedHeader + size + DigestSize];
         header.CopyTo(bytes);
@@ -102,14 +103,20 @@ internal sealed class ResumeJournal(string root, string identity, int count)
         (observed, usn) = Inspect(input, id);
         if (observed.Length != committed) throw new IOException("续做记录长度发生变化。");
     }
+    static void WriteHeader(Span<byte> header, string identity, int chunks)
+    {
+        "HYRSM001"u8.CopyTo(header);
+        Convert.FromHexString(identity).CopyTo(header[8..]);
+        BinaryPrimitives.WriteInt32LittleEndian(header[40..], chunks);
+        BinaryPrimitives.WriteInt32LittleEndian(header[44..], BitmapBytes(chunks));
+    }
     void Snapshot(bool[] completed)
     {
-        if (File.Exists(temporary)) DeleteSnapshot(temporary, identity, count);
+        if (File.Exists(fixedSnapshot)) DeleteSnapshot(fixedSnapshot, identity, count);
+        string temporary = Path.ChangeExtension(path, $"{Guid.NewGuid():N}.next");
         string id;
-        byte[] header = new byte[checked(FixedHeader + BitmapSize)];
-        "HYRSM001"u8.CopyTo(header); Convert.FromHexString(identity).CopyTo(header, 8);
-        BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(40), count);
-        BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(44), BitmapSize);
+        byte[] header = new byte[FixedHeader + bitmapSize];
+        WriteHeader(header, identity, count);
         for (int i = 0; i < count; i++) if (completed[i]) header[FixedHeader + i / 8] |= (byte)(1 << (i % 8));
         byte[] digest = SHA256.HashData(header).AsSpan(0, DigestSize).ToArray();
         using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -130,14 +137,25 @@ internal sealed class ResumeJournal(string root, string identity, int count)
     {
         using var input = new FileStream(Native.OpenForDeletion(path), FileAccess.Read);
         string id = Native.ConfirmPrivateFile(input.SafeFileHandle, path, null);
-        if (ReadSnapshot(input, identity, count) == null || input.Position != input.Length)
-            throw new IOException("无法确认续做临时文件的归属，已保留：" + path);
-        Native.DeleteName(path, id, input.SafeFileHandle);
-        return input.Length;
+        // A matching prefix can be left alone on retry, never used as evidence for deletion.
+        if (count is int chunks && input.Length < FixedHeader + BitmapBytes(chunks) + DigestSize)
+        {
+            Span<byte> header = stackalloc byte[FixedHeader];
+            Span<byte> prefix = stackalloc byte[(int)Math.Min(input.Length, FixedHeader)];
+            WriteHeader(header, identity, chunks);
+            input.ReadExactly(prefix);
+            if (prefix.SequenceEqual(header[..prefix.Length])) return 0;
+        }
+        else if (ReadSnapshot(input, identity, count) != null && input.Position == input.Length)
+        {
+            Native.DeleteName(path, id, input.SafeFileHandle);
+            return input.Length;
+        }
+        throw new IOException("无法确认续做临时文件的归属，已保留：" + path);
     }
     public void Delete()
     {
-        if (File.Exists(temporary)) DeleteSnapshot(temporary, identity, count);
+        if (File.Exists(fixedSnapshot)) DeleteSnapshot(fixedSnapshot, identity, count);
         if (observed == null || Native.TryStamp(path) != observed) return;
         using var file = new FileStream(Native.OpenForDeletion(path), FileAccess.Read);
         CheckOriginal(file);

@@ -74,6 +74,13 @@ internal static class RebuildCheckpointTests
                     chunks = entry.Chunks.OrderBy(x => x.Offset).Select(x => new { x.Offset, x.Size, x.Md5 })
                 })));
             tests.Check("Streaming identity finds existing checkpoints", Path.GetFileNameWithoutExtension(partial) == identity);
+            string next = Path.ChangeExtension(partial, ".next");
+            string orphan = Path.ChangeExtension(partial, $"{Guid.NewGuid():N}.next");
+            File.Copy(Path.ChangeExtension(partial, ".journal"), orphan);
+            byte[] torn = File.ReadAllBytes(orphan)[..48];
+            File.WriteAllBytes(next, torn);
+            string damaged = Path.ChangeExtension(partial, $"{Guid.NewGuid():N}.next");
+            File.WriteAllBytes(damaged, torn);
             string untouched = Path.ChangeExtension(partial, ".json");
             File.WriteAllText(untouched, "legacy");
             File.WriteAllText(target, "original target");
@@ -87,6 +94,9 @@ internal static class RebuildCheckpointTests
                 && !File.GetAttributes(target).HasFlag(FileAttributes.SparseFile));
             using (var reuse = new BlockReuse())
                 new RebuildStore(settings, reuse).Clear(default, _ => { });
+            tests.Check("Cleanup removes only the complete orphan after " + (corrupt ? "repair" : "resume"),
+                !File.Exists(orphan) && File.ReadAllBytes(next).SequenceEqual(torn) && File.ReadAllBytes(damaged).SequenceEqual(torn)
+                && !File.Exists(Path.ChangeExtension(partial, ".journal")));
             tests.Check("Resume and cache cleanup leave legacy JSON untouched", File.ReadAllText(untouched) == "legacy");
             tests.Check("A completed resumed reconstruction creates no duplicate downloaded block files", !Directory.Exists(Path.Combine(settings.CacheDir, "chunks")));
         }

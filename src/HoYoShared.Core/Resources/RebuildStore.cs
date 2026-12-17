@@ -46,6 +46,8 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
         {
             token.ThrowIfCancellationRequested();
             string name = Path.GetFileNameWithoutExtension(path), extension = Path.GetExtension(path);
+            if (extension == ".next" && name.Length == 97 && name[64] == '.' && Guid.TryParseExact(name.AsSpan(65), "N", out _))
+                name = name[..64];
             if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || extension is not (".data" or ".journal" or ".next"))
                 continue;
             string safe = Paths.Safe(Root, Path.GetFileName(path));
