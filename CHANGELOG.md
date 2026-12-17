@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Directory transactions now use schema 6 to detect in-place edits to backups. Committed schema 5 transactions still publish verified manifests and retain backups. Workspace configuration remains at v4.
+- Recheck client resources before retiring backups and block conflicting ownership when a registered workspace loses its settings during recovery.
+
 ## 0.15.0
 
 - Batch shared-object verification, validate resolved paths on read handles and avoid allocation queries for ordinary identity checks.
