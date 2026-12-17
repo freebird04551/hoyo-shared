@@ -66,9 +66,9 @@ internal static class ChunkRequestTests
         using var stop = new CancellationTokenSource();
         using var pendingEngine = new Engine(settings, _ => { }, stop.Token, blocked);
         using var hashes = new Hashes(settings.DataDir);
-        var entry = TestFixtures.FileEntry(settings.Game.Client("cn").DataDirectory + "/StreamingAssets/drain.blk",
-            [8, 9, 10], "https://fixture.mihoyo.com");
-        var pending = pendingEngine.Resources.Reconstruct(entry, Path.Combine(root, "cancel.bin"), [], [], [], hashes, stop.Token);
+        var entry = TestFixtures.FileEntry(settings.Game.Client("cn").DataDirectory + "/StreamingAssets/drain.blk", [8, 9, 10]);
+        string target = Path.Combine(root, "cancel.bin");
+        var pending = pendingEngine.Resources.Reconstruct(entry, target, [], [], [], hashes, stop.Token);
         await blocked.Started.Task.WaitAsync(timeout.Token);
         stop.Cancel();
         try
@@ -80,7 +80,7 @@ internal static class ChunkRequestTests
         finally { blocked.Release.TrySetResult(); }
         try { await pending.WaitAsync(timeout.Token); } catch (OperationCanceledException) { }
         tests.Check("Cancelled file publication drains all payloads before returning",
-            pending.IsCanceled && pendingEngine.Resources.Scheduler.ReservedBytes == 0 && !File.Exists(Path.Combine(root, "cancel.bin")));
+            pending.IsCanceled && pendingEngine.Resources.Scheduler.ReservedBytes == 0 && !File.Exists(target));
         return tests.Passed;
     }
 

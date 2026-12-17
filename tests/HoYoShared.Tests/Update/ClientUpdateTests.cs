@@ -19,11 +19,7 @@ internal static class ClientUpdateTests
         File.AppendAllText(ini, "GAME_VERSION=stale\nsub_channel=7\nSub_Channel=8\n; note\n[Local]\ngame_version=custom\n[GENERAL]\ngame_version=stale\n");
         string[] personal = ["chunk/notes.txt", "staging/backup.zip", "untouched.hoyo-part"];
         foreach (string name in personal)
-        {
-            string path = Paths.Safe(cnRoot, name);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, name);
-        }
+            FixtureBytes.Write(Paths.Safe(cnRoot, name), name);
         File.WriteAllText(screenshot, "personal runtime");
         string readonlyRuntime = Path.Combine(globalRoot, "readonly-runtime.dat");
         File.WriteAllText(readonlyRuntime, "read-only runtime fixture");
@@ -119,8 +115,7 @@ internal static class ClientUpdateTests
         TestFixtures.InitializeClients(mixed, "1.0.0");
         string assetName = @"YuanShen_Data\Plugins\client.dll";
         string asset = Paths.Safe(mixed.ClientDirectory("cn"), assetName);
-        Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
-        File.WriteAllText(asset, "old");
+        FixtureBytes.Write(asset, "old");
         var mixedManifest = cnFiles with { Entries = [cnFiles.Entries[1], TestFixtures.FileEntry(assetName, bytes)] };
         using (var updater = TestFixtures.CreateIdleEngine(mixed, new MultiGameOfficial(genshin, new() { ["cn"] = mixedManifest }, data)))
         {

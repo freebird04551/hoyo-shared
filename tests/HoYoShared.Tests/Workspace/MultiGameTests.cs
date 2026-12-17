@@ -63,8 +63,7 @@ internal static class MultiGameTests
         tests.Check("Deletion records cannot omit the game's executable", Reject(() => ResourceSelection.Apply(zzz, zzzCn, selectionRoot, selection)));
         var rail = GameCatalog.Get("starrail");
         string railBlacklist = Paths.Safe(selectionRoot, "StarRail_Data/Persistent/DownloadBlacklist.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(railBlacklist)!);
-        File.WriteAllText(railBlacklist, """{"fileName":"StarRail_Data/StreamingAssets/story.usm"}""");
+        FixtureBytes.Write(railBlacklist, """{"fileName":"StarRail_Data/StreamingAssets/story.usm"}""");
         var railSelection = new Manifest { Entries = [new() { Name = "StarRail.exe" }, new() { Name = "StarRail_Data/StreamingAssets/story.usm" }] };
         tests.Check("Star Rail respects deleted story-resource records", ResourceSelection.Apply(rail, rail.Client("cn"), selectionRoot, railSelection).Files.Single().Name == "StarRail.exe");
         File.WriteAllText(railBlacklist, """{"fileName":"../outside"}""");

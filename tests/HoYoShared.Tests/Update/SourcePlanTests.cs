@@ -3,8 +3,8 @@ using static FixtureBytes;
 
 internal static class SourcePlanTests
 {
-    static Entry[] RebuildTargets(this UpdatePlan plan) => plan.Clients.SelectMany(client => client.Files)
-        .Where(file => file.Preparation != FilePreparation.Reuse).Select(file => file.Entry).ToArray();
+    static IEnumerable<Entry> RebuildTargets(this UpdatePlan plan) => plan.Clients.SelectMany(client => client.Files)
+        .Where(file => file.Preparation != FilePreparation.Reuse).Select(file => file.Entry);
 
     public static async Task<int> RunAsync(string temporaryRoot)
     {
@@ -55,13 +55,13 @@ internal static class SourcePlanTests
         tests.Check("Execution source lookups leave estimated rebuild targets unchanged", plan.RebuildTargets().Contains(global));
         var reused = clients.CreatePlan(transaction, sources, []);
         tests.Check("Re-estimation returns a new reuse plan and still budgets independent SDK copies",
-            reused.RebuildTargets().Length == 0 && reused.RequiredBytes == login.Size
+            !reused.RebuildTargets().Any() && reused.RequiredBytes == login.Size
             && plan.RebuildTargets().SequenceEqual([cn, global]) && plan.RequiredBytes == cn.Size + login.Size);
         Write(national, [4, 5, 6]); File.SetLastWriteTimeUtc(national, DateTime.UtcNow.AddSeconds(1));
         tests.Check("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
         var fallback = clients.CreatePlan(transaction, sources, []);
         tests.Check("Fallback re-estimation restores missing targets without changing the verified plan",
-            fallback.RebuildTargets().SequenceEqual([cn, global]) && reused.RebuildTargets().Length == 0
+            fallback.RebuildTargets().SequenceEqual([cn, global]) && !reused.RebuildTargets().Any()
             && fallback.RequiredBytes == cn.Size + login.Size && reused.RequiredBytes == login.Size);
         var pendingPatch = clients.CreatePlan(transaction, sources, [("cn", cn.Name), ("global", global.Name)]);
         var otherClient = clients.CreatePlan(transaction, sources, [("cn", global.Name)]);

@@ -8,13 +8,12 @@ internal static class CatalogDeltaAndTransferTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "CatalogDeltaAndTransfer");
         Directory.CreateDirectory(root);
-        Entry Entry(string name, byte value, int size = 32) => new()
+        Entry Entry(string name, byte value, int size = 32)
         {
-            Name = name,
-            Size = size,
-            Md5 = Hashes.Digest(Enumerable.Repeat(value, size).ToArray()),
-            Chunks = size == 0 ? [] : [new() { Size = size, Md5 = Hashes.Digest(Enumerable.Repeat(value, size).ToArray()) }]
-        };
+            string digest = Hashes.Digest(Enumerable.Repeat(value, size).ToArray());
+            return new() { Name = name, Size = size, Md5 = digest,
+                Chunks = size == 0 ? [] : [new() { Size = size, Md5 = digest }] };
+        }
         var first = new Manifest { Entries = [Entry("a", 1), Entry("b", 2), Entry("removed", 3), Entry("empty", 0, 0)] };
         var next = first with { Entries = [first.Entries[0], Entry("b", 8, 48), Entry("new", 4), first.Entries[3]] };
         foreach (var entry in first.Entries.Concat(next.Entries))
@@ -118,7 +117,7 @@ internal static class CatalogDeltaAndTransferTests
         foreach (bool cancelRead in new[] { false, true })
         {
             using var cancel = new CancellationTokenSource();
-            using var source = new Late();
+            using var source = new LateReadStream();
             using var stream = new DownloadStream(source, 1024, TimeSpan.FromSeconds(5), _ => { }, false, cancelRead ? default : cancel.Token);
             byte[] caller = Enumerable.Repeat((byte)0xa5, 16).ToArray();
             var read = stream.ReadAsync(caller, cancelRead ? cancel.Token : default).AsTask();
@@ -130,7 +129,7 @@ internal static class CatalogDeltaAndTransferTests
             await source.Finished.Task;
             tests.Check("Uncooperative reads remain isolated after " + (cancelRead ? "per-read" : "lifetime") + " cancellation", stopped && caller.All(value => value == 0xa5));
         }
-        using (var source = new Late())
+        using (var source = new LateReadStream())
         using (var stream = new DownloadStream(source, 1024, TimeSpan.FromMilliseconds(100), _ => { }, false))
         {
             byte[] caller = Enumerable.Repeat((byte)0xa5, 16).ToArray();
@@ -183,20 +182,6 @@ internal static class CatalogDeltaAndTransferTests
             tests.Check("Mixed-write checkpoints remain durable and fully reusable after reopening", await session.Verify(default, (_, _) => { }) == bytes.Length && chunks.Select((_, i) => session.Contains(i)).All(value => value));
         }
         return tests.Passed;
-    }
-    sealed class Late : MemoryStream
-    {
-        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously), Release = new(TaskCreationOptions.RunContinuationsAsynchronously), Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int Calls;
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
-        {
-            Calls++;
-            Entered.TrySetResult();
-            await Release.Task;
-            buffer.Span.Fill(0x3c);
-            Finished.TrySetResult();
-            return buffer.Length;
-        }
     }
     sealed class Delayed(byte[] content) : MemoryStream(content, false)
     {

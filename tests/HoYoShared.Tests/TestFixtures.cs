@@ -178,8 +178,27 @@ internal sealed class TestJournal(Action<string>? onCapture = null) : IChangeJou
         Lost || previous.Id != current.Id || previous.Next < current.First ? null : Changes;
 }
 
+internal sealed class LateReadStream : MemoryStream
+{
+    public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public int Calls;
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+    {
+        Calls++;
+        Entered.TrySetResult();
+        await Release.Task;
+        buffer.Span.Fill(0x3c);
+        Finished.TrySetResult();
+        return buffer.Length;
+    }
+}
+
 internal static class FixtureBytes
 {
+    public static void Write(string path, string text) => Write(path, System.Text.Encoding.UTF8.GetBytes(text));
+
     public static void Write(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

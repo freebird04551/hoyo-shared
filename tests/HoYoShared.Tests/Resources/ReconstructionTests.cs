@@ -33,10 +33,10 @@ internal static class ReconstructionTests
             string runtime = Path.Combine(settings.ClientDirectory("cn"), "keep.txt"), identity = Native.Stat(runtime).Id;
             using var source = new Source(game, 4, mode);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            bool rejected = false;
+            bool rejected;
             using (var engine = TestFixtures.CreateIdleEngine(settings, source, token: timeout.Token))
-                try { await engine.Update(); }
-                catch (InvalidDataException error) { rejected = mode == Mode.Failure ? error.Message == "fixture read failed" : error.Message.Contains("资源块校验失败"); }
+                rejected = await TestRun.FailsWithAsync(engine.Update, error => error is InvalidDataException &&
+                    (mode == Mode.Failure ? error.Message == "fixture read failed" : error.Message.Contains("资源块校验失败")));
             tests.Check(mode + " preserves the first error while cancelling and draining sibling chunk reads", rejected && source.ActiveRequests == 0 && source.Cancelled > 0 && !timeout.IsCancellationRequested);
             tests.Check(mode + " leaves the live client intact and removes every partial reconstructed output", Paths.Version(settings.ClientDirectory("cn")) == "0.0.0"
                 && Native.Stat(runtime).Id == identity && File.ReadAllText(runtime) == "original runtime data"
@@ -63,10 +63,7 @@ internal static class ReconstructionTests
         foreach (string file in files) File.WriteAllBytes(file, [1, 2, 3]);
         using (var hashes = new Hashes(data))
         {
-            await Task.WhenAll(files.Select(file => Task.Run(() =>
-            {
-                if (!hashes.Matches(file, fileEntry)) throw new Exception("Concurrent verification failed");
-            })));
+            await Task.WhenAll(files.Select(file => Task.Run(() => TestRun.Assert(hashes.Matches(file, fileEntry)))));
             hashes.Save();
             tests.Check("Concurrent cache checkpoints retain all verified files", TestDatabase.PhysicalHashes(Path.Combine(data, "verification.db")).Count == files.Length);
         }

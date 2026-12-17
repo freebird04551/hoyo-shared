@@ -44,7 +44,7 @@ internal static class RebuildCheckpointTests
             using var engine = new Engine(fixture, message =>
             {
                 if (inserted != null || !message.StartsWith("校验重建文件：")) return;
-                inserted = swapData ? Directory.GetFiles(fixture.Layout.Rebuild, "*.data").Single() : destination;
+                inserted = swapData ? Directory.EnumerateFiles(fixture.Layout.Rebuild, "*.data").Single() : destination;
                 if (swapData) File.Move(inserted, inserted + ".saved");
                 File.WriteAllBytes(inserted, blocks.SelectMany(x => x).ToArray());
                 insertedId = Native.Stat(inserted).Id;
@@ -195,21 +195,18 @@ internal static class RebuildCheckpointTests
                 return output.ToArray();
             }
             tests.Check("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await Download(chunk)).SequenceEqual(raw));
-            bool rejected = await TestRun.FailsWithAsync(
-                () => Download(chunk with { CompressedMd5 = new string('0', 32) }),
-                error => error is InvalidDataException);
-            tests.Check("Streaming compressed-checksum failures never return decoded payloads", rejected);
+            var corrupt = chunk with { CompressedMd5 = new string('0', 32) };
+            tests.Check("Streaming compressed-checksum failures never return decoded payloads",
+                await TestRun.FailsWithAsync(() => Download(corrupt), error => error is InvalidDataException));
             tests.Check("Bounded chunk reads decode " + (knownLength ? "known" : "unknown") + " response lengths",
                 (await source.DownloadChunk(file, chunk, default)).SequenceEqual(raw));
             tests.Check("Bounded chunk reads reject corrupt compressed checksums",
-                await TestRun.FailsWithAsync(() => source.DownloadChunk(file, chunk with { CompressedMd5 = new string('0', 32) }, default),
-                    error => error is InvalidDataException));
+                await TestRun.FailsWithAsync(() => source.DownloadChunk(file, corrupt, default), error => error is InvalidDataException));
             tests.Check("Bounded reads reject extra bytes in uncompressed responses",
                 await TestRun.FailsWithAsync(() => source.DownloadChunk(file with { Download = file.Download with { Compression = 0 } },
                     chunk with { Size = encoded.Length - 1, CompressedMd5 = "" }, default), e => e is InvalidDataException));
-            rejected = await TestRun.FailsWithAsync(
-                () => Download(chunk with { Size = 4 * 1024 * 1024 }), error => error is InvalidDataException);
-            tests.Check("Streaming decompression refuses output larger than the declared resource", rejected);
+            tests.Check("Streaming decompression refuses output larger than the declared resource",
+                await TestRun.FailsWithAsync(() => Download(chunk with { Size = 4 * 1024 * 1024 }), error => error is InvalidDataException));
         }
         foreach (bool removeRecord in new[] { false, true })
         {

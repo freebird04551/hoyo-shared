@@ -113,13 +113,15 @@ internal static class CatalogBatchAndStreamTests
                 await BlockPipeline.Decode(source, true, new() { Md5 = Hashes.Digest([]) }, (_, _, _) => { writes++; return Task.CompletedTask; }, io, default);
                 tests.Check("An empty compressed frame is validated without destination writes", writes == 0);
             }
-            byte[] frames = compressor.Wrap(bytes.AsSpan(0, BlockPipeline.PageSize)).ToArray()
-                .Concat(compressor.Wrap(bytes.AsSpan(BlockPipeline.PageSize, BlockPipeline.PageSize)).ToArray()).ToArray();
+            byte[] frames = [.. compressor.Wrap(bytes.AsSpan(0, BlockPipeline.PageSize)),
+                .. compressor.Wrap(bytes.AsSpan(BlockPipeline.PageSize, BlockPipeline.PageSize))];
             using (var source = new MemoryStream(frames, false))
             using (var output = new MemoryStream())
             {
-                await BlockPipeline.Decode(source, true, new() { Size = 2 * BlockPipeline.PageSize, Md5 = Hashes.Digest(bytes[..(2 * BlockPipeline.PageSize)]) }, (_, page, token) => output.WriteAsync(page, token).AsTask(), io, default);
-                tests.Check("Streaming decode retains concatenated compressed frames", output.ToArray().SequenceEqual(bytes[..(2 * BlockPipeline.PageSize)]));
+                var expected = bytes.AsMemory(0, 2 * BlockPipeline.PageSize);
+                await BlockPipeline.Decode(source, true, new() { Size = expected.Length, Md5 = Hashes.DigestMemory(expected) },
+                    (_, page, token) => output.WriteAsync(page, token).AsTask(), io, default);
+                tests.Check("Streaming decode retains concatenated compressed frames", output.TryGetBuffer(out var written) && written.AsSpan().SequenceEqual(expected.Span));
             }
             int lanes = Math.Clamp(Environment.ProcessorCount, 1, 8);
             var entered = Enumerable.Range(0, lanes).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
@@ -140,7 +142,7 @@ internal static class CatalogBatchAndStreamTests
             tests.Check("Blocked compressed input never holds CPU decode permits", independent);
         }
         using (var cancel = new CancellationTokenSource())
-        using (var source = new LateSource())
+        using (var source = new LateReadStream())
         {
             int writes = 0;
             var flow = BlockPipeline.Copy(source, chunk, (_, _, _) => { writes++; return Task.CompletedTask; }, io, cancel.Token);
@@ -153,7 +155,7 @@ internal static class CatalogBatchAndStreamTests
                 () => flow.WaitAsync(TimeSpan.FromSeconds(5)), error => error is OperationCanceledException);
             tests.Check("Cancellation retains page ownership until an uncooperative input has stopped", waiting && stopped && writes == 0);
         }
-        using (var source = new EndGateSource(bytes[..BlockPipeline.PageSize]))
+        using (var source = new OverlapSource(bytes[..BlockPipeline.PageSize]))
         {
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var failure = new IOException("fixture destination failure");
@@ -161,12 +163,10 @@ internal static class CatalogBatchAndStreamTests
             { source.Writing.TrySetResult(); await release.Task; throw failure; }, io, default);
             bool drained;
             try
-            { await source.Ended.Task.WaitAsync(TimeSpan.FromSeconds(5)); await Task.Delay(30); drained = !flow.IsCompleted; }
+            { await source.SecondRead.Task.WaitAsync(TimeSpan.FromSeconds(5)); await Task.Delay(30); drained = !flow.IsCompleted; }
             finally { release.TrySetResult(); }
-            bool terminal = false;
-            try
-            { await flow.WaitAsync(TimeSpan.FromSeconds(5)); }
-            catch (BlockWriteFailure error) { terminal = ReferenceEquals(error.InnerException, failure); }
+            bool terminal = await TestRun.FailsWithAsync(() => flow.WaitAsync(TimeSpan.FromSeconds(5)),
+                error => error is BlockWriteFailure && ReferenceEquals(error.InnerException, failure));
             tests.Check("Destination failures remain terminal and drain the writer even when an upstream digest also fails", drained && terminal);
         }
         return tests.Passed;
@@ -181,17 +181,5 @@ internal static class CatalogBatchAndStreamTests
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         { entered.TrySetResult(); await release.Task.WaitAsync(token); return await base.ReadAsync(buffer, token); }
-    }
-    sealed class LateSource : MemoryStream
-    {
-        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously), Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
-        { Entered.TrySetResult(); await Release.Task; buffer.Span.Fill(7); return buffer.Length; }
-    }
-    sealed class EndGateSource(byte[] bytes) : MemoryStream(bytes, false)
-    {
-        public readonly TaskCompletionSource Writing = new(TaskCreationOptions.RunContinuationsAsynchronously), Ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
-        { if (Position == Length) { await Writing.Task.WaitAsync(token); Ended.TrySetResult(); } return await base.ReadAsync(buffer, token); }
     }
 }

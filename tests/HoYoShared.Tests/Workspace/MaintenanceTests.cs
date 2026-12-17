@@ -1,5 +1,6 @@
 using System.Text;
 using HoYoShared.Core;
+using static FixtureBytes;
 
 internal static class MaintenanceTests
 {
@@ -309,7 +310,6 @@ internal static class MaintenanceTests
         return tests.Passed;
     }
 
-    static void Write(string path, string text) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); }
     sealed class Source : Official
     {
         readonly Dictionary<string, Manifest> manifests = [];
@@ -329,7 +329,7 @@ internal static class MaintenanceTests
         {
             string root = settings.ClientDirectory(region);
             foreach (var entry in manifests[region].Entries)
-                FixtureBytes.Write(Paths.Safe(root, entry.Name), Data[entry.Md5]);
+                Write(Paths.Safe(root, entry.Name), Data[entry.Md5]);
             Write(Path.Combine(root, "config.ini"), "[General]\ngame_version=" + manifests[region].Version + "\nchannel=" + settings.Game.Client(region).Channel + "\n");
         }
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifests[region]);
