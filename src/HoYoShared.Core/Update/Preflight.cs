@@ -4,11 +4,12 @@ internal static class Preflight
 {
     internal const long Reserve = 2L * 1024 * 1024 * 1024;
 
-    internal static (string? Id, bool Empty) ClientIdentity(ClientInstall client)
+    internal static (string? Id, bool Empty) ClientIdentity(ClientInstall client, string gameId)
     {
         string path = client.Directory;
         if (Native.DirectoryId(path) is not { } id) return default;
         if (!Directory.EnumerateFileSystemEntries(path).Any()) return (id, true);
+        Transaction.StageOwner(path, client.Info.Id, gameId);
         if (!Discovery.IsChannel(path, client.Info, partial: true))
             throw new IOException("现有游戏目录与所选游戏或渠道不匹配，请重新识别：" + path);
         return (id, false);

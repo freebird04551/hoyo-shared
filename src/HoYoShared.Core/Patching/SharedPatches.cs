@@ -43,6 +43,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             if (Path.GetExtension(path).ToLowerInvariant() is ".pending" or ".undo" && backups?.ContainsKey(path) != true)
                 throw new IOException("发现未登记的补丁备份，已保留：" + path);
     }
+    // An unfinished backup has a known file ID but no proof of its contents.
+    static void PreservePending(string path, string id) =>
+        Native.MovePrivateFile(path, path + $".{Guid.NewGuid():N}.kept", id, replace: false);
     void ClearFinished(Recovery state)
     {
         CheckNames(state.Backups);
@@ -56,9 +59,14 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         foreach (var (path, (id, digest)) in state.Backups)
         {
             if (!File.Exists(path)) continue;
+            if (digest == null)
+            {
+                PreservePending(path, id ?? throw new IOException("临时补丁备份缺少文件身份。"));
+                continue;
+            }
             using var file = new FileStream(Native.OpenForDeletion(path), FileAccess.Read);
             string actual = Native.ConfirmPrivateFile(file.SafeFileHandle, path, id);
-            if (digest != null && verifiedBackups.GetValueOrDefault(actual) != Native.Stamp(file.SafeFileHandle)
+            if (verifiedBackups.GetValueOrDefault(actual) != Native.Stamp(file.SafeFileHandle)
                 && Convert.ToHexStringLower(SHA256.HashData(file)) != digest)
                 throw new IOException("补丁备份内容发生变化，已保留：" + path);
             Native.DeleteName(path, actual, file.SafeFileHandle);
@@ -348,7 +356,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 }
                 if (record == null)
                 {
-                    Native.DeleteName(undoPath, undoId);
+                    PreservePending(undoPath, undoId);
                     continue;
                 }
                 string undo = Undo(transaction, applied.Count);
@@ -418,11 +426,11 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         var state = Load(transaction);
         if (state == null) return;
         beforeWrite();
-        if (state.Finished) { ClearFinished(state); return; }
         var protectedFiles = new List<FileStream>();
         var rollback = new List<(FileStream File, FileStream Backup, bool Restore)>();
         // Verification needs two pages. Once the group passes, reuse the same buffer for rollback.
-        byte[] buffer = committed || state.Records.Count == 0 ? [] : ArrayPool<byte>.Shared.Rent(PatchPayloads.ScanBytes);
+        bool verifyOnly = committed || state.Finished;
+        byte[] buffer = verifyOnly || state.Records.Count == 0 ? [] : ArrayPool<byte>.Shared.Rent(PatchPayloads.ScanBytes);
         try
         {
             // Verify every undo payload and file identity before restoring any bytes.
@@ -434,6 +442,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     throw new IOException("待恢复的共享文件身份发生变化，请保留恢复数据。");
                 if (info != null)
                     KnownLinks(record, info, state.Transaction);
+                if (state.Finished && (committed ? info != null : Native.TryStamp(next, confirmPath: true) != null))
+                    throw new IOException("补丁完成标记与共享文件状态不符，请保留恢复数据。");
                 if (committed && verifiedFiles.TryGetValue(record.Identity, out var pin))
                 {
                     if (!pin.HasLinks(record.References.Select(ClientPath).Append(next).ToArray()))
@@ -444,7 +454,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
 
                 // After commit the old pool name may already have been retired.
                 string source = committed && Native.TryStamp(next, confirmPath: true) != null ? next : path;
-                var file = committed
+                var file = verifyOnly
                     ? new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.Asynchronous)
                     : new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.RandomAccess);
                 protectedFiles.Add(file);
@@ -453,11 +463,11 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 if (current.Id != record.Identity || current.Length != record.Size)
                     throw new IOException("恢复前共享文件身份发生变化。");
                 KnownLinks(record, current, state.Transaction);
-                if (committed)
+                if (verifyOnly)
                 {
                     if (record.References.Any(r => Native.TryStamp(ClientPath(r), confirmPath: true)?.Id != record.Identity)
-                        || Digest(file) != record.Latest)
-                        throw new IOException("共享更新尚未完整提交，请保留恢复数据。");
+                        || Digest(file) != (committed ? record.Latest : record.Previous))
+                        throw new IOException("共享文件与事务结果不符，请保留恢复数据。");
                     continue;
                 }
 
@@ -475,6 +485,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     throw new IOException("共享更新目标被其他文件占用，请保留恢复数据。");
                 rollback.Add((file, backup, NeedsRestore(file, backup, record, buffer)));
             }
+            if (state.Finished) { ClearFinished(state); return; }
             for (int index = state.Records.Count - 1; index >= 0; index--)
             {
                 var record = state.Records[index];

@@ -42,14 +42,22 @@ public sealed record Transaction(string Id, string Phase, List<SwitchItem> Items
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal string? ProofDigest { get; init; }
 
-    internal bool OwnsStage(string directory, string region, string gameId)
+    internal bool OwnsStage(string directory, string region, string gameId) => StageOwner(directory, region, gameId) == Id;
+
+    internal static string? StageOwner(string directory, string region, string gameId)
     {
         string path = Paths.Safe(directory, WorkspaceLayout.StageMarker);
         using var input = Json.OpenExisting(path);
-        if (input == null) return false;
+        if (input == null) return null;
         Native.ConfirmPrivateFile(input.SafeFileHandle, path, null);
-        return JsonSerializer.Deserialize<StageMarker>(input, Json.Options) is { Tool: WorkspaceLayout.MarkerTool } marker
-            && marker.Transaction == Id && marker.Region == region && marker.GameId == gameId;
+        try
+        {
+            if (JsonSerializer.Deserialize<StageMarker>(input, Json.Options) is { Tool: WorkspaceLayout.MarkerTool } marker
+                && marker.Region == region && marker.GameId == gameId && Guid.TryParseExact(marker.Transaction, "N", out _))
+                return marker.Transaction;
+        }
+        catch (JsonException error) { throw new IOException("无法识别目录标记，请先另存：" + path, error); }
+        throw new IOException("目录标记归属不符，请先另存：" + path);
     }
 
     internal static Transaction? Read(WorkspaceLayout layout)
@@ -102,5 +110,6 @@ public sealed record PoolMarker(string Tool, int Schema, string GameId)
         return true;
     }
 }
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StageMarker(string Tool, string Transaction, string Region, string GameId);
 public sealed record LocalChunk(string Path, long Offset);

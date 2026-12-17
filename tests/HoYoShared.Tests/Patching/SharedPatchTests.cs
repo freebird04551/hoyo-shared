@@ -103,6 +103,32 @@ internal static class SharedPatchTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        foreach (string phase in new[] { "patch-written", "committed" })
+        {
+            var fixture = await Prepare(Path.Combine(temporaryRoot, "FalseFinish", phase));
+            Interrupt(fixture, phase);
+            string dir = fixture.Layout.Patches, marker = Path.Combine(dir, "journal.finished");
+            string undo = Directory.EnumerateFiles(dir, "*.undo").Single();
+            string digest = Hashes.Digest(undo), current = Hashes.Digest(Resource(fixture, "cn"));
+            File.Move(fixture.Layout.PatchJournal, marker);
+            tests.Check("A renamed header cannot certify patch completion at " + phase,
+                TestRun.FailsWith<IOException>(() => Recover(fixture)) && File.Exists(marker) && File.Exists(fixture.Layout.PatchRecords)
+                && Hashes.Digest(undo) == digest && Hashes.Digest(Resource(fixture, "cn")) == current);
+            File.Move(marker, fixture.Layout.PatchJournal);
+            Interrupt(fixture, "patch-journal-cleared");
+            Recover(fixture);
+            tests.Check("The original journal still recovers after a false finish at " + phase,
+                !File.Exists(undo) && Hashes.Digest(Resource(fixture, "cn")) == (phase == "committed" ? NewDigest : OldDigest));
+        }
+        var pending = await Prepare(Path.Combine(temporaryRoot, "UnprovenPending"));
+        Interrupt(pending, "patch-pending");
+        string scratch = Directory.EnumerateFiles(pending.Layout.Patches, "*.pending").Single();
+        File.WriteAllText(scratch, "external edit");
+        Recover(pending);
+        tests.Check("An unfinished pending backup is isolated without deleting external edits",
+            !File.Exists(scratch) && File.ReadAllText(Directory.EnumerateFiles(pending.Layout.Patches, "*.kept").Single()) == "external edit"
+            && Hashes.Digest(Resource(pending, "cn")) == OldDigest);
+
         foreach (string step in new[] { "patch-recorded", "patch-backed-up" })
         {
             var guarded = await Prepare(Path.Combine(temporaryRoot, "UndoGuard", step));

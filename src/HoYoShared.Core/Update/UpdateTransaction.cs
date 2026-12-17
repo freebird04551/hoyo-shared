@@ -26,7 +26,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             Recover();
             recovered = true;
             foreach (var client in c.ClientsInOrder)
-                originalClients[client.Info.Id] = Preflight.ClientIdentity(client);
+                originalClients[client.Info.Id] = Preflight.ClientIdentity(client, c.GameId);
             Preflight.Check(c, ct, message => progress.Report(message));
             return await execute();
         }
@@ -262,6 +262,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             if (Native.DirectoryId(x.Stage) != null || !Prepared(x.Root, t, x, hashes))
                 throw new IOException("无法确认更新后的游戏目录，备份已保留。请提供错误日志。");
             string? id = BackupIdentity(x);
+            if (id != null && !backups.ContainsKey(x.Backup)) Transaction.StageOwner(x.Backup, x.Region, c.GameId);
             // A previous process may already have removed some committed backups.
             if (!backups.ContainsKey(x.Backup) && originalClients.ContainsKey(x.Region) && id != x.OriginalId)
                 throw new IOException("更新备份在提交后丢失，已停止清理。");
@@ -533,7 +534,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         c.EnsureCurrent();
         ConfirmTransaction(transaction);
         foreach (var client in c.ClientsInOrder)
-            if (Preflight.ClientIdentity(client) != originalClients[client.Info.Id])
+            if (Preflight.ClientIdentity(client, c.GameId) != originalClients[client.Info.Id])
                 throw new IOException("更新期间游戏目录已变化，已停止切换：" + client.Directory);
         var committed = transaction with { Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
         foreach (var item in transaction.Items)
@@ -552,7 +553,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 var client = c.ClientsInOrder.Single(x => x.Info.Id == item.Region);
                 progress.Report("切换目录：" + client.Info.Name, true);
                 Validate(switching, checkJournal: true);
-                if (Preflight.ClientIdentity(client) != originalClients[item.Region] || Directory.Exists(item.Backup)
+                if (Preflight.ClientIdentity(client, c.GameId) != originalClients[item.Region] || Directory.Exists(item.Backup)
                     || !Prepared(item.Stage, committed, item, hashes))
                     throw new IOException("切换前游戏目录或暂存目录已变化，已停止操作。");
                 Directory.CreateDirectory(Path.GetDirectoryName(item.Root)!);

@@ -23,6 +23,23 @@ internal static class CrashRecoveryTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        var adoption = Prepare(Path.Combine(temporaryRoot, "MarkerCollision"), "genshin");
+        string marker = Path.Combine(adoption.ClientDirectory("cn"), WorkspaceLayout.StageMarker);
+        var owner = new StageMarker(WorkspaceLayout.MarkerTool, Guid.NewGuid().ToString("N"), "cn", adoption.GameId);
+        foreach (var (fault, foreign) in new (string, StageMarker?)[]
+        {
+            ("plain text", null), ("tool", owner with { Tool = "other" }), ("game", owner with { GameId = "zzz" }),
+            ("region", owner with { Region = "global" }), ("transaction", owner with { Transaction = "invalid" })
+        })
+        {
+            if (foreign == null) File.WriteAllText(marker, "personal");
+            else Json.Write(marker, foreign);
+            string original = Hashes.Digest(marker);
+            using var engine = TestFixtures.CreateIdleEngine(adoption, Source(adoption));
+            tests.Check("Adoption preserves a conflicting client marker " + fault,
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && Hashes.Digest(marker) == original
+                && !File.Exists(adoption.Layout.TransactionFile));
+        }
         foreach (bool replace in new[] { false, true })
         {
             var workspace = Prepare(Path.Combine(temporaryRoot, "RuntimeProof" + replace), "genshin");
