@@ -5,7 +5,12 @@
 - Batch shared-object verification, validate resolved paths on read handles and avoid allocation queries for ordinary identity checks.
 - Reuse the runtime inventory for staging cleanup, rescan before copying and check remaining disk space on growth.
 - Stream installed-manifest comparisons and rebuild identities. Leave historical JSON files untouched.
-- Use synchronous reads and writes during patch recovery. Preserve v4 settings, storage formats, device scheduling and CLI output.
+- Finish any pending update with the original executable before upgrading. Completed v4 workspaces, download checkpoints and patch logs remain usable. Directory transactions now use schema 5.
+- Protect personal files during interrupted directory switches. Verify backup file identities and recover installed manifests offline before retiring backups. Committed schema 3 and 4 transactions retain their backups. A nonempty interrupted switch from those versions may require the original executable.
+- Stop on unexpected hard links or changed directory ownership. Keep existing release packages intact if a publication path is occupied.
+- Prefer the most recently saved valid workspace for the selected game. An explicit configured root takes priority. Detection now rejects a conflicting `--game` just like other commands.
+- Breaking CLI change for `check` and `verify`. Exit codes are 0 for a clean result, 1 for an execution error, 2 for file failures and 3 for an incomplete check. Incomplete checks take precedence over file failures. JSON fields are unchanged.
+- Use synchronous reads and writes during patch recovery. Keep the existing SSD and HDD scheduling policies.
 - Extend offline NTFS benchmarks with filesystem counters, large workloads, alias repair and repeated checks.
 
 ## 0.14.0
