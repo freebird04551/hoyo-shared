@@ -182,6 +182,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 string? targetDigest = null;
                 progress.Bytes("校验局部更新来源 " + plan.Latest.Name, 0, plan.Previous.Size, true);
                 bool trusted = plan.SourceKey != null && tracker.Probe(file.SafeFileHandle, path).Key == plan.SourceKey;
+                bool scan = fast || !trusted;
                 string undoPath = Pending(transaction);
                 string undoId;
                 Record? record = null;
@@ -197,7 +198,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     {
                         // When a full source check is necessary, capture undo during that
                         // same pass instead of reading the dirty regions a second time.
-                        foreach (var range in fast || !trusted ? [new PatchRange(0, plan.Previous.Size)] : plan.Ranges)
+                        foreach (var range in scan ? [new PatchRange(0, plan.Previous.Size)] : plan.Ranges)
                         {
                             long position = range.Offset, end = range.Offset + range.Size;
                             while (position < end)
@@ -206,7 +207,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                                 int count = await RandomAccess.ReadAsync(file.SafeFileHandle, buffer.AsMemory(0, wanted), position, token);
                                 if (count == 0)
                                     throw new InvalidDataException("局部更新来源不完整。");
-                                if (OperationMetrics.Active.Value is { } sample && (original != null || fast))
+                                if (scan && OperationMetrics.Active.Value is { } sample)
                                     sample.HashBytes += count;
                                 Task? oldHash = fast && original != null && plan.Previous.Size >= PatchPayloads.ParallelHashMinimumBytes && Environment.ProcessorCount > 1
                                     ? Task.Run(() => original.AppendData(buffer, 0, count)) : null;
@@ -231,7 +232,6 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                                 }
                                 finally { if (oldHash != null) await oldHash.ConfigureAwait(false); }
                                 position += count;
-                                bool scan = fast || !trusted;
                                 progress.Bytes(scan ? "校验并保存恢复数据 " + plan.Latest.Name : "保存恢复数据 " + plan.Latest.Name,
                                     scan ? position : offset, scan ? plan.Previous.Size : undoBytes);
                             }
@@ -342,7 +342,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         try
         {
             // Verify every undo payload and file identity before restoring any bytes.
-            foreach (var (record, index) in state.Records.Select((record, index) => (record, index)))
+            foreach (var (index, record) in state.Records.Index())
             {
                 string path = layout.ObjectPath(record.Previous), next = layout.ObjectPath(record.Latest);
                 var info = Native.TryStat(path);
@@ -388,8 +388,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                         throw new IOException("共享更新目标被其他文件占用，请保留恢复数据。");
                 }
             }
-            foreach (var (record, index) in state.Records.Select((record, index) => (record, index)).Reverse())
+            for (int index = state.Records.Count - 1; index >= 0; index--)
             {
+                var record = state.Records[index];
                 beforeWrite();
                 string path = layout.ObjectPath(record.Previous), next = layout.ObjectPath(record.Latest);
                 if (!committed)

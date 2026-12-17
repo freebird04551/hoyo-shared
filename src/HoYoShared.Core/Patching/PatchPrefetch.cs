@@ -12,33 +12,28 @@ internal sealed class PatchPrefetch(IReadOnlyList<PatchPlan> plans, IoScheduler 
     public async Task<PatchPayloads?> Next()
     {
         cancellation.Token.ThrowIfCancellationRequested();
-        var task = pending;
+        var task = pending ?? PatchPayloads.TryRead(plans[index], io, transfer, cancellation.Token);
         pending = null;
-        task ??= PatchPayloads.TryRead(plans[index], io, transfer, cancellation.Token);
         index++;
-        var payloads = task == null ? null : await task.ConfigureAwait(false);
+        if (task == null) return null;
+        var payloads = await task.ConfigureAwait(false);
         try
         {
-            if (payloads != null && index < plans.Count)
+            if (index < plans.Count)
                 pending = PatchPayloads.TryRead(plans[index], io, transfer, cancellation.Token);
             return payloads;
         }
-        catch { payloads?.Dispose(); throw; }
+        catch { payloads.Dispose(); throw; }
     }
     public async ValueTask DisposeAsync()
     {
-        try
+        using (cancellation)
         {
-            try
-            { cancellation.Cancel(); }
+            try { cancellation.Cancel(); }
             catch (Exception) { /* Preserve the update failure while providers drain. */ }
-            if (pending != null)
-            {
-                try
-                { (await pending.ConfigureAwait(false)).Dispose(); }
-                catch (Exception) { /* A speculative failure matters only if consumed. */ }
-            }
+            if (pending == null) return;
+            try { (await pending.ConfigureAwait(false)).Dispose(); }
+            catch (Exception) { /* A speculative failure matters only if consumed. */ }
         }
-        finally { cancellation.Dispose(); }
     }
 }
