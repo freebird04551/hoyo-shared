@@ -26,7 +26,7 @@ internal static class RecoveryTests
             var first = items[0];
             var last = items[1];
             Directory.Move(last.Stage, last.Root);
-            using var engine = new Engine(settings, _ => { });
+            using var engine = TestFixtures.CreateIdleEngine(settings);
 
             var legacy = items.Select(x => new { x.Region, x.Root, x.Stage, x.Backup, x.Existed }).ToArray();
             foreach (object invalid in new object[] { new { id, phase = "switching", items },

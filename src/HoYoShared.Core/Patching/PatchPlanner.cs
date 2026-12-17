@@ -1,7 +1,7 @@
 namespace HoYoShared.Core;
 
 internal sealed record PatchReference(string Client, string Name);
-internal sealed record PatchRange(long Offset, long Size);
+internal sealed record PatchRange(long Offset, long Size, string? Md5 = null);
 internal sealed record PatchPlan(Entry Previous, Entry Latest, PatchReference[] References, string Identity,
     string Fingerprint, string? SourceKey, uint Links, Chunk[] Changes, PatchRange[] Ranges)
 {

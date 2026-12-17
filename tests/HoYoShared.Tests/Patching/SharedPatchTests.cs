@@ -124,6 +124,27 @@ internal static class SharedPatchTests
                 && attempted && !wrote && Old(guarded, prior) && !File.Exists(guarded.Layout.PatchJournal));
         }
 
+        foreach (string phase in new[] { "patch-recorded", "patch-written" })
+        {
+            var conflict = await Prepare(Path.Combine(temporaryRoot, "ExternalPatch", phase));
+            Interrupt(conflict, phase);
+            string path = Resource(conflict, "cn");
+            var time = File.GetLastWriteTimeUtc(path);
+            var bytes = File.ReadAllBytes(path);
+            bytes[2 * BlockSize] ^= 1;
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, time);
+            tests.Check("Recovery preserves an external edit in the undo range after " + phase,
+                TestRun.FailsWith<IOException>(() => Recover(conflict)) && File.ReadAllBytes(path).SequenceEqual(bytes)
+                && File.Exists(conflict.Layout.PatchJournal) && File.Exists(conflict.Layout.PatchRecords)
+                && Directory.EnumerateFiles(conflict.Layout.Patches, phase == "patch-recorded" ? "*.pending" : "*.undo").Any());
+            if (phase == "patch-recorded")
+            {
+                File.WriteAllBytes(path, Source.Bytes(true));
+                tests.Check("A pending backup cannot authorize any live write, even for target content",
+                    TestRun.FailsWith<IOException>(() => Recover(conflict)) && Hashes.Digest(path) == NewDigest);
+            }
+        }
         var collision = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "RollbackCollision"));
         string originalId = Native.Stat(Resource(collision, "cn")).Id;
         Interrupt(collision, "patch-written");
@@ -259,7 +280,11 @@ internal static class SharedPatchTests
             var fixture = await Prepare(Path.Combine(temporaryRoot, "SharedPatchCrash", phase));
             string original = Native.Stat(Resource(fixture, "cn")).Id;
             Interrupt(fixture, phase);
+            var stamp = Native.TryStamp(Resource(fixture, "cn"));
             Recover(fixture);
+            if (phase is "patch-recorded" or "patch-backed-up")
+                tests.Check("Recovery leaves untouched shared bytes unwritten after " + phase,
+                    stamp != null && Native.TryStamp(Resource(fixture, "cn")) == stamp);
             bool committed = phase is "committed" or "patch-retired" or "patch-journal-cleared";
             tests.Check("A real process kill at " + phase + " recovers the appropriate shared version", committed
                 ? fixture.Clients.All(client => Paths.Version(client.Directory) == "2.0.0" && Hashes.Digest(Resource(fixture, client.Id)) == NewDigest)
@@ -380,6 +405,16 @@ internal static class SharedPatchTests
         tests.Check("All undo payloads are checked before restoring any file in a multi-file patch", recoveryStopped && verified == 2
             && Hashes.Digest(Resource(multiple, "cn")) == NewDigest);
         File.WriteAllBytes(damagedUndo!, savedUndo!);
+        string first = Resource(multiple, "cn");
+        string secondPath = Paths.Safe(multiple.ClientDirectory("cn"), "YuanShen_Data/StreamingAssets/second.blk");
+        var secondBefore = Hashes.Digest(secondPath);
+        var editedBytes = Source.Bytes(true);
+        editedBytes[0] ^= 1;
+        File.WriteAllBytes(first, editedBytes);
+        tests.Check("A change outside patch ranges stops the whole group before the first restore",
+            TestRun.FailsWith<IOException>(() => Recover(multiple)) && File.ReadAllBytes(first).SequenceEqual(editedBytes)
+            && Hashes.Digest(secondPath) == secondBefore && File.Exists(damagedUndo));
+        File.WriteAllBytes(first, Source.Bytes(true));
         Recover(multiple);
         byte[] secondOld = Source.Bytes(false);
         secondOld[0] ^= 71;
@@ -432,6 +467,16 @@ internal static class SharedPatchTests
             tests.Check("A constrained aggregate budget retains the full-read patch fallback", Hashes.Digest(Resource(limited, "cn")) == NewDigest);
             patches.Finish(transaction.Id, false, () => { });
             tests.Check("The full-read fallback still restores the original shared bytes", Old(limited, limitedIdentity));
+            plans = PatchPlanner.Create(limited, new(limited, limited.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id))), hashes, transaction, default);
+            tests.Check("An interrupted streamed patch leaves a verified prefix", await TestRun.FailsWithAsync(() =>
+                patches.Apply(plans, transaction.Id, hashes, io, async (_, chunk, write, token) =>
+                {
+                    await write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, 4096), token);
+                    throw new IOException("partial transfer");
+                }, () => { }, _ => { }, new StageProgress(_ => { }), default), e => e.Message == "partial transfer"));
+            using var restart = new SharedPatches(limited);
+            restart.Finish(transaction.Id, false, () => { });
+            tests.Check("A partial streamed write rolls back after reopening the journal", Old(limited, limitedIdentity));
         }
         var coldBad = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ColdDamagedSource"));
         byte[] badBytes = Source.Bytes(false);

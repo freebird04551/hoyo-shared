@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace HoYoShared.Core;
 
@@ -15,7 +16,10 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     string Journal => layout.PatchJournal;
     string Finished => Paths.Safe(Root, "journal.finished");
     string Records => layout.PatchRecords;
-    sealed record Record(string Previous, string Latest, long Size, string Identity, PatchReference[] References, PatchRange[] Ranges, string UndoDigest);
+    sealed record Record(string Previous, string Latest, long Size, string Identity, PatchReference[] References, PatchRange[] Ranges, string UndoDigest)
+    {
+        [System.Text.Json.Serialization.JsonIgnore] public Dictionary<long, PatchRange> Pages { get; } = [];
+    }
     [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
     sealed record Header(string Tool, int Schema, string Game, string Transaction);
     sealed record Recovery(string Transaction, IReadOnlyList<Record> Records);
@@ -92,7 +96,19 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             || header.Transaction != transaction || !Guid.TryParseExact(header.Transaction, "N", out _))
             throw new IOException("局部更新记录与当前事务不匹配，请保留恢复文件。");
         if (finished) return null;
-        var records = new PatchJournal(Records, envelope.Digest).Read<Record>();
+        var records = new List<Record>();
+        foreach (var entry in new PatchJournal(Records, envelope.Digest).Read<JsonElement>())
+        {
+            if (!entry.TryGetProperty("page", out var page))
+            {
+                records.Add(entry.Deserialize<Record>(Json.Options) ?? throw new IOException("局部更新记录为空。"));
+                continue;
+            }
+            var part = page.Deserialize<PatchRange>(Json.Options);
+            if (records.Count == 0 || part == null || part.Size is <= 0 or > BlockPipeline.PageSize || !Hashes.IsDigest(part.Md5))
+                throw new IOException("局部更新写入记录无效。");
+            records[^1].Pages[part.Offset] = part;
+        }
         // A torn append can only have a pending backup. Every published undo needs a record.
         var expected = Enumerable.Range(0, records.Count).Select(i => Undo(header.Transaction, i)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (Directory.EnumerateFiles(Root, "*.undo").Any(file => !expected.Contains(file)))
@@ -100,7 +116,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         var identities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var record in records)
         {
-            if (record == null || !Hashes.IsDigest(record.Previous) || !Hashes.IsDigest(record.Latest) || record.Previous == record.Latest
+            if (!Hashes.IsDigest(record.Previous) || !Hashes.IsDigest(record.Latest) || record.Previous == record.Latest
                 || record.Size <= 0 || string.IsNullOrEmpty(record.Identity) || !identities.Add(record.Identity)
                 || record.UndoDigest is not { Length: 64 } || record.UndoDigest.Any(c => !char.IsAsciiHexDigitLower(c))
                 || record.References is not { Length: >= 2 } || record.References.Any(r => r == null)
@@ -115,7 +131,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             long end = 0;
             foreach (var range in record.Ranges)
             {
-                if (range == null || range.Offset < end || range.Size <= 0 || range.Offset > record.Size - range.Size)
+                if (range == null || range.Offset < end || range.Size <= 0 || range.Offset > record.Size - range.Size
+                    || range.Md5 != null && !Hashes.IsDigest(range.Md5))
                     throw new IOException("局部更新恢复范围无效。");
                 end = range.Offset + range.Size;
             }
@@ -127,18 +144,51 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         file.Position = 0;
         return Convert.ToHexStringLower(MD5.HashData(file));
     }
-    static void CopyRange(FileStream source, long offset, FileStream destination, long target, long size, byte[] buffer)
+    // Prove the entire old image without touching live bytes. Every differing part
+    // must be a complete target chunk or a page logged before a streamed write.
+    static bool NeedsRestore(FileStream live, FileStream undo, Record record, byte[] buffer)
     {
-        long done = 0;
-        while (done < size)
+        string digest = Digest(live);
+        if (digest == record.Previous) return false;
+        if (undo.Name.EndsWith(".pending", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("补丁写入前共享文件已改变，已停止恢复。");
+        if (digest == record.Latest) return true;
+        using var original = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        using var current = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        live.Position = undo.Position = 0;
+        void Unchanged(long end)
         {
-            int wanted = (int)Math.Min(buffer.Length, size - done);
-            int count = RandomAccess.Read(source.SafeFileHandle, buffer.AsSpan(0, wanted), offset + done);
-            if (count == 0)
-                throw new InvalidDataException("局部更新备份数据不完整。");
-            RandomAccess.Write(destination.SafeFileHandle, buffer.AsSpan(0, count), target + done);
-            done += count;
+            while (live.Position < end)
+            {
+                var bytes = buffer.AsSpan(0, (int)Math.Min(buffer.Length, end - live.Position));
+                live.ReadExactly(bytes);
+                original.AppendData(bytes);
+            }
         }
+        foreach (var range in record.Ranges)
+        {
+            Unchanged(range.Offset);
+            long end = range.Offset + range.Size;
+            bool known = true;
+            while (live.Position < end)
+            {
+                var page = record.Pages.GetValueOrDefault(live.Position);
+                int count = (int)Math.Min(page?.Size ?? BlockPipeline.PageSize, end - live.Position);
+                var data = buffer.AsMemory(0, count);
+                var saved = buffer.AsSpan(count, count);
+                live.ReadExactly(data.Span);
+                undo.ReadExactly(saved);
+                original.AppendData(saved);
+                current.AppendData(data.Span);
+                known &= data.Span.SequenceEqual(saved) || page?.Size == count && Hashes.DigestMemory(data) == page.Md5;
+            }
+            string actual = Convert.ToHexStringLower(current.GetHashAndReset());
+            if (!known && actual != range.Md5) throw new IOException("补丁范围存在未知修改，已保留原文件和恢复数据。");
+        }
+        Unchanged(record.Size);
+        if (Convert.ToHexStringLower(original.GetHashAndReset()) != record.Previous)
+            throw new IOException("补丁范围外存在修改，已停止恢复。");
+        return true;
     }
     public async Task<IReadOnlyList<PatchPlan>> Apply(IReadOnlyList<PatchPlan> plans, string transaction, Hashes hashes, IoScheduler io,
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer,
@@ -252,7 +302,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                             }
                             OperationMetrics.Flush(backup);
                             string digest = Convert.ToHexStringLower(hash.GetHashAndReset());
-                            record = new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, plan.Ranges, digest);
+                            var ranges = payloads?.RecoveryRanges() ?? plan.Changes.Select(chunk => new PatchRange(chunk.Offset, chunk.Size, chunk.Md5)).ToArray();
+                            record = new(plan.Previous.Md5, plan.Latest.Md5, plan.Latest.Size, plan.Identity, plan.References, ranges, digest);
                         }
                     }
                     finally { ArrayPool<byte>.Shared.Return(buffer); }
@@ -285,6 +336,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                         if (offset < 0 || offset > chunk.Size - bytes.Length || current.Links != plan.Links)
                             throw new IOException("局部更新写入范围或共享引用发生变化。");
                         KnownLinks(record, current, transaction);
+                        // A streamed transfer can stop before the manifest chunk is complete.
+                        if (bytes.Length != chunk.Size)
+                            journal.Append(new { Page = new PatchRange(chunk.Offset + offset, bytes.Length, Hashes.DigestMemory(bytes)) });
                         await RandomAccess.WriteAsync(file.SafeFileHandle, bytes, chunk.Offset + offset, ct);
                         written += bytes.Length;
                         progress.Bytes($"更新共享资源 {plan.Latest.Name}", written, undoBytes);
@@ -339,6 +393,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         }
         beforeWrite();
         var protectedFiles = new List<FileStream>();
+        var rollback = new List<(FileStream File, FileStream Backup, bool Restore)>();
+        // Verification needs two pages. Once the group passes, reuse the same buffer for rollback.
+        byte[] buffer = committed || state.Records.Count == 0 ? [] : ArrayPool<byte>.Shared.Rent(PatchPayloads.ScanBytes);
         try
         {
             // Verify every undo payload and file identity before restoring any bytes.
@@ -350,43 +407,45 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                     throw new IOException("待恢复的共享文件身份发生变化，请保留恢复数据。");
                 if (info != null)
                     KnownLinks(record, info, state.Transaction);
+                if (committed && verifiedFiles.TryGetValue(record.Identity, out var pin))
+                {
+                    if (!pin.HasLinks(record.References.Select(ClientPath).Append(next).ToArray()))
+                        throw new IOException("共享更新目标在提交期间发生变化。");
+                    KnownLinks(record, Native.Stat(next), state.Transaction);
+                    continue;
+                }
+
+                // After commit the old pool name may already have been retired.
+                string source = committed && Native.TryStamp(next, confirmPath: true) != null ? next : path;
+                var file = committed
+                    ? new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.Asynchronous)
+                    : new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.RandomAccess);
+                protectedFiles.Add(file);
+                Native.ConfirmPath(file.SafeFileHandle, source);
+                var current = Native.Stat(file.SafeFileHandle);
+                if (current.Id != record.Identity || current.Length != record.Size)
+                    throw new IOException("恢复前共享文件身份发生变化。");
+                KnownLinks(record, current, state.Transaction);
                 if (committed)
                 {
-                    if (verifiedFiles.TryGetValue(record.Identity, out var pin))
-                    {
-                        if (!pin.HasLinks(record.References.Select(ClientPath).Append(next).ToArray()))
-                            throw new IOException("共享更新目标在提交期间发生变化。");
-                        KnownLinks(record, Native.Stat(next), state.Transaction);
-                    }
-                    else
-                    {
-                        // A resumed stage could already contain every link when the old updater committed.
-                        string source = Native.TryStamp(next, confirmPath: true) == null ? path : next;
-                        var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.Asynchronous);
-                        protectedFiles.Add(file);
-                        Native.ConfirmPath(file.SafeFileHandle, source);
-                        var current = Native.Stat(file.SafeFileHandle);
-                        if (current.Id != record.Identity || current.Length != record.Size
-                            || record.References.Any(r => Native.TryStamp(ClientPath(r), confirmPath: true)?.Id != record.Identity)
-                            || Digest(file) != record.Latest)
-                            throw new IOException("共享更新尚未完整提交，请保留恢复数据。");
-                        KnownLinks(record, current, state.Transaction);
-                    }
+                    if (record.References.Any(r => Native.TryStamp(ClientPath(r), confirmPath: true)?.Id != record.Identity)
+                        || Digest(file) != record.Latest)
+                        throw new IOException("共享更新尚未完整提交，请保留恢复数据。");
+                    continue;
                 }
-                else
-                {
-                    string undo = Undo(state.Transaction, index);
-                    if (index == state.Records.Count - 1 && !File.Exists(undo))
-                        undo = Pending(state.Transaction);
-                    Independent(undo);
-                    var backup = new FileStream(undo, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous);
-                    protectedFiles.Add(backup);
-                    if (Native.Stat(backup.SafeFileHandle).Links != 1 || backup.Length != record.Ranges.Sum(range => range.Size)
-                        || Convert.ToHexStringLower(SHA256.HashData(backup)) != record.UndoDigest)
-                        throw new IOException("局部更新恢复数据校验失败，请保留现有文件。");
-                    if (File.Exists(next) && Native.Stat(next).Id != record.Identity)
-                        throw new IOException("共享更新目标被其他文件占用，请保留恢复数据。");
-                }
+
+                string undo = Undo(state.Transaction, index);
+                if (index == state.Records.Count - 1 && !File.Exists(undo))
+                    undo = Pending(state.Transaction);
+                Independent(undo);
+                var backup = new FileStream(undo, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous);
+                protectedFiles.Add(backup);
+                if (Native.Stat(backup.SafeFileHandle).Links != 1 || backup.Length != record.Ranges.Sum(range => range.Size)
+                    || Convert.ToHexStringLower(SHA256.HashData(backup)) != record.UndoDigest)
+                    throw new IOException("局部更新恢复数据校验失败，请保留现有文件。");
+                if (File.Exists(next) && Native.Stat(next).Id != record.Identity)
+                    throw new IOException("共享更新目标被其他文件占用，请保留恢复数据。");
+                rollback.Add((file, backup, NeedsRestore(file, backup, record, buffer)));
             }
             for (int index = state.Records.Count - 1; index >= 0; index--)
             {
@@ -395,26 +454,28 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 string path = layout.ObjectPath(record.Previous), next = layout.ObjectPath(record.Latest);
                 if (!committed)
                 {
-                    var backup = protectedFiles[index];
-                    using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous | FileOptions.RandomAccess))
+                    var (file, backup, restore) = rollback[index];
+                    if (restore)
                     {
-                        var current = Native.Stat(file.SafeFileHandle);
-                        if (current.Id != record.Identity || current.Length != record.Size)
-                            throw new IOException("恢复前共享文件身份发生变化。");
-                        KnownLinks(record, current, state.Transaction);
-                        byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockPipeline.PageSize);
-                        long offset = 0;
-                        try
+                        KnownLinks(record, Native.Stat(file.SafeFileHandle), state.Transaction);
+                        backup.Position = 0;
+                        foreach (var range in record.Ranges)
                         {
-                            foreach (var range in record.Ranges)
-                            { CopyRange(backup, offset, file, range.Offset, range.Size, buffer); offset += range.Size; }
-                            OperationMetrics.Flush(file);
-                            boundary?.Invoke("patch-restored");
-                            if (Digest(file) != record.Previous)
-                                throw new IOException("恢复后的共享文件校验失败，请保留恢复数据。");
+                            file.Position = range.Offset;
+                            long end = range.Offset + range.Size;
+                            while (file.Position < end)
+                            {
+                                var bytes = buffer.AsSpan(0, (int)Math.Min(buffer.Length, end - file.Position));
+                                backup.ReadExactly(bytes);
+                                file.Write(bytes);
+                            }
                         }
-                        finally { ArrayPool<byte>.Shared.Return(buffer); }
+                        OperationMetrics.Flush(file);
+                        if (Digest(file) != record.Previous)
+                            throw new IOException("恢复后的共享文件校验失败，请保留恢复数据。");
                     }
+                    boundary?.Invoke("patch-restored");
+                    file.Dispose();
                     if (File.Exists(next))
                         Native.DeleteName(next, record.Identity);
                 }
@@ -438,7 +499,12 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             File.Move(Journal, Finished);
             boundary?.Invoke("patch-journal-cleared");
         }
-        finally { foreach (var file in protectedFiles) file.Dispose(); Dispose(); }
+        finally
+        {
+            if (buffer.Length != 0) ArrayPool<byte>.Shared.Return(buffer);
+            foreach (var file in protectedFiles) file.Dispose();
+            Dispose();
+        }
         ClearFinished(state.Transaction);
     }
     public void Dispose() { foreach (var pin in verifiedFiles.Values) pin.Dispose(); verifiedFiles.Clear(); }

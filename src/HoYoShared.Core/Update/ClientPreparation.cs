@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Microsoft.Win32.SafeHandles;
 
 namespace HoYoShared.Core;
 
@@ -61,7 +62,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             if (!managed) yield return (file, name);
         }
     }
-    void Copy(string source, string target, string phase)
+    void Copy(string source, string target, string phase, Action<SafeFileHandle>? published = null)
     {
         context.BeforeWrite();
         string name = Path.GetFileName(source);
@@ -70,7 +71,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         {
             context.BeforeWrite();
             progress.Bytes($"{phase} {name}", done, total);
-        });
+        }, published);
     }
     public async Task Build(PlannedClient client, PreparationSources sources, Hashes hashes,
         Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers,
@@ -171,9 +172,10 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         }
         foreach (var file in current)
         {
-            using var source = Native.TryOpenReadFile(file.Path) ?? throw new IOException("运行文件已移动：" + file.Path);
-            originals[file.Name] = ClientProof.Stamp(source, file.Path);
-            Copy(file.Path, Paths.Safe(item.Stage, file.Name), "保留运行文件");
+            using var source = Native.TryOpenReadFile(file.Path, allowRename: false) ?? throw new IOException("运行文件已移动：" + file.Path);
+            string target = Paths.Safe(item.Stage, file.Name);
+            string original = ClientProof.Stamp(source, file.Path);
+            Copy(file.Path, target, "保留运行文件", copy => originals[file.Name] = original + "|" + ClientProof.Stamp(copy, target));
             Native.ConfirmPath(source, file.Path);
         }
         progress.Report("写入客户端版本配置：" + info.Name, true);
@@ -183,16 +185,19 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         else originals.Remove("config.ini");
         WriteConfig(item, info, catalog[item.Region]);
         string? audio = c.Game.WriteAudioRecord(item.Stage, info, catalog.Files(item.Region), c.Config.Languages.ToArray());
-        if (audio != null && !originals.ContainsKey(audio)) StampCopy(audio);
-        foreach (var file in current) StampCopy(file.Name);
+        if (audio != null)
+            originals[audio] = originals.GetValueOrDefault(audio)?.Split('|')[0] + "|" + CopyStamp(audio);
+        foreach (var file in current)
+            if (!originals[file.Name].EndsWith("|" + CopyStamp(file.Name), StringComparison.Ordinal))
+                throw new IOException("暂存运行文件在复制后发生变化：" + file.Name);
         return originals;
 
-        void StampCopy(string name)
+        string CopyStamp(string name)
         {
             ct.ThrowIfCancellationRequested();
             string path = Paths.ReadPath(item.Stage, name);
             using var target = Native.TryOpenReadFile(path) ?? throw new IOException("暂存运行文件丢失：" + path);
-            originals[name] = originals.GetValueOrDefault(name) + "|" + ClientProof.Stamp(target, path);
+            return ClientProof.Stamp(target, path);
         }
     }
     public async Task<UpdatePlan> CreatePlan(Transaction transaction, PreparationSources sources, HashSet<(string Client, string Name)> patchTargets)

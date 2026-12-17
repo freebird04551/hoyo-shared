@@ -37,7 +37,7 @@ internal static class LocalResourceTests
             Entries = [entry with { Name = "source.dat" }]
         }, root);
         tests.Check("Local verified chunk index", index[(md5, bytes.Length)].Single().Path == source);
-        using (var engine = new Engine(settings, _ => { }))
+        using (var engine = TestFixtures.CreateIdleEngine(settings))
         {
             string dest = Path.Combine(root, "rebuilt.dat");
             await engine.RebuildStandalone(entry, dest, index);

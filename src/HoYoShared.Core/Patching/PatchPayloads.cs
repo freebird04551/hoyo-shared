@@ -82,6 +82,18 @@ internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] part
         }
         hash.AppendData(source.AsSpan(at, count - at));
     }
+    // Match rollback write boundaries so a second interruption leaves provable ranges.
+    public PatchRange[] RecoveryRanges()
+    {
+        var ranges = new List<PatchRange>(parts.Length);
+        foreach (var (chunk, bytes) in parts)
+            for (int at = 0; at < bytes.Length; at += ScanBytes)
+            {
+                int size = Math.Min(ScanBytes, bytes.Length - at);
+                ranges.Add(new(chunk.Offset + at, size, size == chunk.Size ? chunk.Md5 : Hashes.DigestMemory(bytes.AsMemory(at, size))));
+            }
+        return ranges.ToArray();
+    }
     public async Task Write(Func<Chunk, long, ReadOnlyMemory<byte>, CancellationToken, Task> write, CancellationToken token)
     {
         foreach (var part in parts)

@@ -23,6 +23,27 @@ internal static class CrashRecoveryTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
+        foreach (bool replace in new[] { false, true })
+        {
+            var workspace = Prepare(Path.Combine(temporaryRoot, "RuntimeProof" + replace), "genshin");
+            string stagedCopy = Path.Combine(workspace.Layout.Stage("cn"), "keep.txt");
+            string personal = Path.Combine(workspace.ClientDirectory("cn"), "keep.txt");
+            File.WriteAllText(Path.Combine(workspace.ClientDirectory("cn"), "empty.txt"), "");
+            bool injected = false;
+            using var engine = TestFixtures.CreateIdleEngine(workspace, Source(workspace), report: message =>
+            {
+                if (injected || !message.StartsWith("写入客户端版本配置") || !File.Exists(stagedCopy)) return;
+                injected = true;
+                var time = File.GetLastWriteTimeUtc(stagedCopy);
+                if (replace) File.Move(stagedCopy, stagedCopy + ".saved");
+                File.WriteAllText(stagedCopy, "external edit");
+                File.SetLastWriteTimeUtc(stagedCopy, time);
+            });
+            tests.Check("A changed runtime copy cannot become its own proof before configuration, replace=" + replace,
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && injected
+                && File.ReadAllText(personal) == "personal data" && File.ReadAllText(stagedCopy) == "external edit"
+                && Transaction.Read(workspace.Layout)?.Phase == "building");
+        }
         CheckLinkedRuntime(temporaryRoot, tests);
         await CheckResumedMetadata(temporaryRoot, tests);
         var late = Prepare(Path.Combine(temporaryRoot, "LateRuntime"), "genshin");
@@ -139,7 +160,7 @@ internal static class CrashRecoveryTests
                 var identities = settings.ClientsInOrder.ToDictionary(x => x.Info.Id, x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id);
                 var reused = settings.Clients.ToDictionary(x => x.Id, x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id);
                 Interrupt(settings, boundary);
-                using (var engine = new Engine(settings, _ => { })) engine.Transactions.Recover();
+                using (var engine = TestFixtures.CreateIdleEngine(settings)) engine.Transactions.Recover();
                 tests.Check(game.Id + " recovers after a real process kill at " + boundary, settings.ClientsInOrder.All(x => boundary == "committed"
                     ? Paths.Version(x.Directory) == "2.0.0"
                     : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id])

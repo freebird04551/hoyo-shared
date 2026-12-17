@@ -25,7 +25,7 @@ internal sealed class PatchJournal(string path, string seed)
         hash.AppendData(payload);
         return hash.GetHashAndReset();
     }
-    public IReadOnlyList<T> Read<T>() where T : class
+    public IReadOnlyList<T> Read<T>()
     {
         committed = 0;
         observedLength = 0;

@@ -101,6 +101,11 @@ internal static class PatchPayloadTests
                 await write(offset, page.AsMemory(0, Math.Min(page.Length, chunk.Size - offset)), token);
         }, default)!)
         {
+            var ranges = captured.RecoveryRanges();
+            string digest = Hashes.Digest(new byte[PatchPayloads.ScanBytes]);
+            tests.Check("Every large rollback write has its own target proof for a second interruption",
+                ranges.Sum(r => r.Size) == largeChunk.Size && ranges.Index().All(pair =>
+                    pair.Item == new PatchRange((long)pair.Index * PatchPayloads.ScanBytes, PatchPayloads.ScanBytes, digest)));
             tests.Check("More than 32 MiB can be captured under the low-memory aggregate budget", bounded.TryReserve(low.PayloadBytes) == null);
             tests.Check("Speculative capture declines immediately when active providers own the remaining budget", PatchPayloads.TryRead(plan, bounded, Transfer, default) == null);
         }

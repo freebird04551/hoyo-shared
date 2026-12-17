@@ -136,7 +136,8 @@ public static partial class Native
         return (serial, f.ToString());
     }
     public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
-    internal static SafeFileHandle? TryOpenReadFile(string path) => TryOpen(path, out _, 0x80000000, 0x08200000, share: 5);
+    internal static SafeFileHandle? TryOpenReadFile(string path, bool allowRename = true) =>
+        TryOpen(path, out _, 0x80000000, 0x08200000, share: allowRename ? 5u : 1u);
     [StructLayout(LayoutKind.Sequential)]
     struct BasicInfo { public long Creation, Access, Write, Change; public uint Attributes; }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, uint size);
@@ -249,20 +250,31 @@ public static partial class Native
             throw;
         }
     }
-    public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null)
+    public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null,
+        Action<SafeFileHandle>? published = null)
     {
         token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".copy";
+        string? copiedId = null;
         try
         {
             Exception? callbackError = null;
             int cancel = 0;
-            bool copied = CopyFileExW(source, tmp, (size, transferred, _, _, _, _, _, _, _) =>
+            bool copied = CopyFileExW(source, tmp, (size, transferred, _, _, _, _, _, destination, _) =>
             {
                 if (token.IsCancellationRequested)
                     return 1;
-                try { progress?.Invoke(transferred, size); return 0; }
+                try
+                {
+                    if (published != null && copiedId == null)
+                    {
+                        using var handle = new SafeFileHandle(destination, ownsHandle: false);
+                        copiedId = PhysicalId(handle);
+                    }
+                    progress?.Invoke(transferred, size);
+                    return 0;
+                }
                 catch (Exception error) { callbackError = error; return 1; }
             }, IntPtr.Zero, ref cancel, 1);
             int code = Marshal.GetLastWin32Error();
@@ -271,9 +283,18 @@ public static partial class Native
             token.ThrowIfCancellationRequested();
             if (!copied)
                 throw new Win32Exception(code);
-            Replace(tmp, target);
+            if (published == null) { Replace(tmp, target); return; }
+            using var copy = OpenForDeletion(tmp);
+            ConfirmPrivateFile(copy, tmp, copiedId ?? throw new IOException("无法确认复制文件身份：" + target));
+            Rename(copy, target, 0x41);
+            // NTFS finalizes the rename USN on last close. Reopen only the exact file we published.
+            var stamp = Stamp(copy);
+            copy.Dispose();
+            using var pin = TryOpenReadFile(target, allowRename: false) ?? throw new IOException("复制文件已移动：" + target);
+            if (Stamp(pin) != stamp) throw new IOException("复制文件在发布时发生变化：" + target);
+            published(pin);
         }
-        finally { if (File.Exists(tmp)) DeleteName(tmp); }
+        finally { if (File.Exists(tmp)) DeleteName(tmp, copiedId); }
     }
     // A resumed stage may still have hard links into a live client. Never truncate them.
     internal static void WriteLines(string target, IEnumerable<string> lines)
