@@ -35,6 +35,14 @@ internal static class PublicationJournalTests
             recovered = new ResumeJournal(root, identity, completed.Length).Read();
             tests.Check("A resume append replaces only the torn tail at " + bytes + " bytes", recovered[3] && recovered[7] && recovered[9]);
         }
+        foreach (var unexpected in new[] { first, second.Append((byte)1).ToArray() })
+        {
+            File.WriteAllBytes(path, second);
+            journal.Read();
+            File.WriteAllBytes(path, unexpected);
+            tests.Check("An unexpected resume length is preserved before append " + unexpected.Length,
+                TestRun.FailsWith<IOException>(() => journal.Append([9], completed)) && File.ReadAllBytes(path).SequenceEqual(unexpected));
+        }
         byte[] corrupt = (byte[])second.Clone(); corrupt[^1] ^= 1; File.WriteAllBytes(path, corrupt);
         recovered = new ResumeJournal(root, identity, completed.Length).Read();
         tests.Check("A corrupt resume record is ignored after the valid prefix", recovered[3] && recovered[7]);
