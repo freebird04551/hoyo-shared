@@ -5,14 +5,14 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    public void SaveInstalled(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes)
+    public void SaveInstalled(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, Transaction? transaction)
     {
-        var cachedManifests = metadata.Values.SelectMany(x => x.CachedManifests).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var client in c.ClientsInOrder)
         {
             ct.ThrowIfCancellationRequested();
+            if (transaction?.Proofs?.ContainsKey(client.Info.Id) == true) continue;
             progress.Report("保存已安装资源清单：" + client.Info.Name, true);
-            Json.WriteIfChanged(c.Layout.Manifest(client.Info.Id), metadata[client.Info.Id] with { CachedManifests = cachedManifests }, ct);
+            Json.WriteIfChanged(c.Layout.Manifest(client.Info.Id), metadata[client.Info.Id], ct);
         }
         resources.Index.Prune(c.Clients.Select(client => client.Directory).ToArray());
         progress.Report("保存已完成的校验记录…", true);

@@ -29,10 +29,10 @@ public sealed record GameDefinition(string Id, string Name, string DirectoryName
             || AdditionalSharedExtensions?.Contains(extension) == true;
     }
 
-    public void WriteAudioRecord(string stage, ClientInfo client, IEnumerable<Entry> files, string[] languages)
+    public string? WriteAudioRecord(string stage, ClientInfo client, IEnumerable<Entry> files, string[] languages)
     {
         if (!HasAudioPackages || AudioScanPath.Length == 0)
-            return;
+            return null;
         string relative = client.DataDirectory + "/" + AudioScanPath;
         if (files.Any(x => x.Name.Equals(relative, StringComparison.OrdinalIgnoreCase)))
             throw new IOException("游戏的语音文件结构已更新，请升级 HoYo Shared 后重试。");
@@ -43,5 +43,6 @@ public sealed record GameDefinition(string Id, string Name, string DirectoryName
             "zh-cn" => "Chinese", "en-us" => "English(US)", "ja-jp" => "Japanese", "ko-kr" => "Korean",
             _ => throw new IOException("不支持的语音语言。")
         }));
+        return relative;
     }
 }

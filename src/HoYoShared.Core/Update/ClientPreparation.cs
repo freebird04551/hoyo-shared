@@ -55,9 +55,9 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         {
             ct.ThrowIfCancellationRequested();
             string name = Path.GetRelativePath(root, file).Replace('\\', '/');
-            // Runtime and configuration entries get their protected stamps before commit.
-            originals?.Add(name, "");
-            if (!tracked.Contains(name)) yield return (file, name);
+            bool managed = tracked.Contains(name);
+            originals?.Add(name, managed ? "id:" + Native.CleanupId(file, out _, out _) : "");
+            if (!managed) yield return (file, name);
         }
     }
     void Copy(string source, string target, string phase)
@@ -181,15 +181,18 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         if (input != null) originals["config.ini"] = ClientProof.Stamp(input, config);
         else originals.Remove("config.ini");
         WriteConfig(item, info, catalog[item.Region]);
-        c.Game.WriteAudioRecord(item.Stage, info, catalog.Files(item.Region), c.Config.Languages.ToArray());
-        foreach (var file in current)
+        string? audio = c.Game.WriteAudioRecord(item.Stage, info, catalog.Files(item.Region), c.Config.Languages.ToArray());
+        if (audio != null && !originals.ContainsKey(audio)) StampCopy(audio);
+        foreach (var file in current) StampCopy(file.Name);
+        return originals;
+
+        void StampCopy(string name)
         {
             ct.ThrowIfCancellationRequested();
-            string path = Paths.ReadPath(item.Stage, file.Name);
+            string path = Paths.ReadPath(item.Stage, name);
             using var target = Native.TryOpenReadFile(path) ?? throw new IOException("暂存运行文件丢失：" + path);
-            originals[file.Name] += "|" + ClientProof.Stamp(target, path);
+            originals[name] = originals.GetValueOrDefault(name) + "|" + ClientProof.Stamp(target, path);
         }
-        return originals;
     }
     public UpdatePlan CreatePlan(Transaction transaction, PreparationSources sources, HashSet<(string Client, string Name)> patchTargets)
     {

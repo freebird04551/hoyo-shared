@@ -91,7 +91,7 @@ internal static class TestFixtures
         Directory.Move(items[0].Root, items[0].Backup);
         Directory.Move(items[0].Stage, items[0].Root);
         Directory.Move(items[1].Root, items[1].Backup);
-        var transaction = new Transaction(id, "switching", items);
+        var transaction = new Transaction(id, "switching", items) { Schema = 4 };
         Json.Write(layout.TransactionFile, transaction);
         return transaction;
     }

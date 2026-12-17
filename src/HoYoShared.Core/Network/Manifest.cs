@@ -81,8 +81,10 @@ public sealed record Manifest
     internal static Manifest? ReadInstalled(Workspace workspace, string region)
     {
         using var input = Json.OpenExisting(workspace.Layout.Manifest(region));
-        if (input == null) return null;
-        var client = workspace.Game.Client(region);
+        return input == null ? null : ReadInstalled(input, workspace.Game.Client(region));
+    }
+    internal static Manifest ReadInstalled(Stream input, ClientInfo client)
+    {
         string error = client.Name + "已安装清单不完整或损坏，已停止操作。";
         Manifest? manifest;
         try { manifest = JsonSerializer.Deserialize<Manifest>(input, Json.Options); }

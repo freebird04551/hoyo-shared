@@ -33,9 +33,10 @@ public sealed class Engine : IDisposable
         Context.Log($"获取{c.ScopeName}资源清单…");
         OperationMetrics.Active.Value?.Next("manifest");
         var metadata = await ReadManifests();
+        var cached = metadata.Values.SelectMany(x => x.CachedManifests).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var sdkCache = new SdkPackageCache(Context.Official, c.CacheDir, c.Game);
         foreach (string id in metadata.Keys.ToArray())
-            metadata[id] = await sdkCache.Resolve(metadata[id], Context.Log, ct);
+            metadata[id] = (await sdkCache.Resolve(metadata[id], Context.Log, ct)) with { CachedManifests = cached };
         var catalog = new ManifestCatalog(c, metadata);
         string cnVersion = metadata["cn"].Version;
         string version = metadata.Values.All(x => x.Version == cnVersion) ? cnVersion : "mixed";
@@ -61,7 +62,7 @@ public sealed class Engine : IDisposable
         OperationMetrics.Active.Value?.Next("share");
         var result = pool.Share(catalog, hashes, version);
         OperationMetrics.Active.Value?.Next("save");
-        maintenance.SaveInstalled(metadata, hashes);
+        maintenance.SaveInstalled(metadata, hashes, transaction);
         if (transaction != null) Transactions.Complete(transaction, hashes);
         // Retiring pool and backup names can change the NTFS cache key after the last handle closes.
         foreach (var patch in applied)
@@ -170,7 +171,8 @@ public sealed class Engine : IDisposable
                 var exe = catalog.ByName(item.Region)[c.Game.Normalize(info.Executable)];
                 string data = Paths.ReadPath(item.Stage, info.DataDirectory);
                 proofs.Add(item.Region, new(catalog[item.Region].Version, exe.Size, exe.Md5,
-                    Native.DirectoryId(data) ?? throw new IOException("暂存数据目录缺失。"), ClientProof.ConfigHash(item.Stage), originals, []));
+                    Native.DirectoryId(data) ?? throw new IOException("暂存数据目录缺失。"), ClientProof.ConfigHash(item.Stage), originals, [],
+                    Json.WriteIfChanged(c.Layout.Manifest(item.Region), catalog[item.Region], ct, c.Layout.PendingManifest(item.Region))));
             }
             Context.TransactionBoundary("prepared");
         }

@@ -112,7 +112,7 @@ public static class Paths
         => DeleteTree(path, expectedParent, token, progress, null);
     internal static void DeleteTree(string path, string expectedParent, CancellationToken token, Action<string>? progress,
         string? expectedId, Action? beforeDelete = null, Action<string, string>? retireLink = null,
-        Func<string, string?, bool>? retireRuntime = null)
+        Func<string, string, bool, bool>? retireRuntime = null)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         if (Path.GetDirectoryName(path) is not { } parent || !Equal(parent, expectedParent))
@@ -132,7 +132,7 @@ public static class Paths
             if (directory) directories.Add((entry, id!));
             else
             {
-                retireRuntime?.Invoke(entry, null); // Check the entire backup before deleting anything.
+                retireRuntime?.Invoke(entry, id!, false); // Check the entire backup before deleting anything.
                 files.Add((entry, id!, shared));
             }
             progress?.Invoke("检查清理目录：" + entry);
@@ -148,7 +148,7 @@ public static class Paths
         {
             token.ThrowIfCancellationRequested();
             // Link count only selects cache maintenance. Both paths recheck identity at deletion.
-            if (retireRuntime?.Invoke(file, id) != true)
+            if (retireRuntime?.Invoke(file, id, true) != true)
             {
                 if (shared && retireLink != null) retireLink(file, id);
                 else Native.DeleteName(file, id);

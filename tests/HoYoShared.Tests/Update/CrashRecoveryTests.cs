@@ -61,6 +61,11 @@ internal static class CrashRecoveryTests
         var legacy = Prepare(Path.Combine(temporaryRoot, "LegacyCommitted"), "genshin");
         Interrupt(legacy, "committed");
         var prior = Transaction.Read(legacy.Layout)!;
+        var oldProofs = prior.Proofs!.ToDictionary(x => x.Key, x => x.Value with { ManifestDigest = null });
+        Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 4, Proofs = oldProofs, ProofDigest = CatalogSignatures.Digest(oldProofs) });
+        using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
+        tests.Check("Version 4 proofs without a target manifest never authorize automatic deletion",
+            !File.Exists(legacy.Layout.TransactionFile) && prior.Items.All(x => Directory.Exists(x.Backup)));
         Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 3, Proofs = null, ProofDigest = null });
         using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
         tests.Check("Legacy committed clients keep backups without cleanup evidence", !File.Exists(legacy.Layout.TransactionFile)
@@ -132,9 +137,79 @@ internal static class CrashRecoveryTests
                         Native.Stat(Path.Combine(x.Directory, "unchanged.dll")) is { Links: 1 } file && file.Id == reused[x.Id]));
             }
         await CheckRestartIdentity(temporaryRoot, tests);
+        await CheckRecoveryEvidence(temporaryRoot, tests);
         await CheckInterruptedRecovery(temporaryRoot, tests);
         await CheckWriteFailures(temporaryRoot, tests);
         return tests.Passed;
+    }
+
+    static async Task CheckRecoveryEvidence(string root, TestRun tests)
+    {
+        var switched = Prepare(Path.Combine(root, "SwitchedEdits"), "genshin");
+        Interrupt(switched, "switched");
+        var switching = Transaction.Read(switched.Layout)!;
+        var item = switching.Items[0];
+        string photo = Path.Combine(item.Root, "late.png"), prefs = Path.Combine(item.Root, "keep.txt");
+        Json.Write(switched.Layout.TransactionFile, switching with { Proofs = null, ProofDigest = null });
+        tests.Check("A switching journal cannot silently lose its rollback evidence",
+            TestRun.FailsWith<IOException>(() => Transaction.Read(switched.Layout)));
+        using (var engine = TestFixtures.CreateIdleEngine(switched))
+        {
+            Json.Write(switched.Layout.TransactionFile, switching with { Schema = 4, Proofs = null, ProofDigest = null });
+            tests.Check("A legacy rollback cannot discard files from a previously switched client",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(prefs) && Directory.Exists(item.Backup));
+            Json.Write(switched.Layout.TransactionFile, switching);
+            File.WriteAllText(photo, "photo");
+            tests.Check("A switched client with new personal files stays in place during recovery",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(photo) == "photo"
+                && Directory.Exists(item.Backup) && Transaction.Read(switched.Layout)?.Phase == "switching");
+            File.Move(photo, Path.Combine(switched.Root, "saved.png"));
+            File.WriteAllText(prefs, "edited");
+            tests.Check("An edited runtime file blocks rollback even after the new file is saved",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(prefs) == "edited");
+            File.Move(prefs, Path.Combine(switched.Root, "saved.txt"));
+        }
+        tests.Check("Saving conflicting copies permits a safe retry", await Resume(switched));
+
+        var replaced = Prepare(Path.Combine(root, "ReplacedManagedBackup"), "genshin");
+        Interrupt(replaced, "committed");
+        item = Transaction.Read(replaced.Layout)!.Items[0];
+        string old = Path.Combine(item.Backup, replaced.Game.Client(item.Region).Executable), replacement = Path.Combine(replaced.Root, "replacement");
+        File.Copy(old, replacement);
+        File.Move(replacement, old, true);
+        using (var engine = TestFixtures.CreateIdleEngine(replaced))
+            tests.Check("Even an identical replacement of a managed backup has a different owner",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(old)
+                && File.Exists(Path.Combine(item.Backup, "keep.txt")) && File.Exists(replaced.Layout.TransactionFile));
+        File.Move(old, replacement);
+        tests.Check("Removing the conflicting backup permits cleanup", await Resume(replaced));
+
+        var offline = Prepare(Path.Combine(root, "OfflineCommit"), "genshin");
+        Interrupt(offline, "committed");
+        var pending = Transaction.Read(offline.Layout)!;
+        string prepared = offline.Layout.PendingManifest(pending.Items[0].Region);
+        File.Move(prepared, prepared + ".saved");
+        var source = new CountingSource(offline.Game);
+        using var recovery = TestFixtures.CreateIdleEngine(offline, source);
+        tests.Check("A missing target manifest preserves the journal and all backups",
+            TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && File.Exists(offline.Layout.TransactionFile)
+            && pending.Items.All(x => Directory.Exists(x.Backup)));
+        File.WriteAllText(prepared, File.ReadAllText(prepared + ".saved").Replace("2.0.0", "9.0.0"));
+        tests.Check("A substituted target manifest cannot authorize cleanup",
+            TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && pending.Items.All(x => Directory.Exists(x.Backup)));
+        File.Move(prepared + ".saved", prepared, true);
+        string dll = Path.Combine(pending.Items.Last().Root, "unchanged.dll");
+        File.WriteAllText(dll + ".bad", "unchanged binary fixturX");
+        File.Move(dll + ".bad", dll, true);
+        tests.Check("A damaged non-program file stops offline recovery before retiring any backup",
+            await TestRun.FailsWithAsync(recovery.Update, e => e is IOException) && source.Calls == 0
+            && pending.Items.All(x => File.ReadAllText(Path.Combine(x.Backup, "unchanged.dll")) == "unchanged binary fixture")
+            && File.Exists(offline.Layout.TransactionFile));
+        File.WriteAllText(dll, "unchanged binary fixture");
+        tests.Check("Offline recovery publishes every target manifest before contacting the network",
+            await TestRun.FailsWithAsync(recovery.Update, e => e is InvalidOperationException) && source.Calls == 1
+            && !File.Exists(offline.Layout.TransactionFile) && pending.Items.All(x => !Directory.Exists(x.Backup))
+            && (await recovery.CheckAsync(true)).Clients.All(x => x.ManifestVersion == "2.0.0" && x.VerifiedFiles == 3));
     }
 
     static async Task CheckRestartIdentity(string root, TestRun tests)
@@ -186,17 +261,28 @@ internal static class CrashRecoveryTests
         tests.Check("A second process kill between rollback renames retains both identities",
             !Directory.Exists(first.Root) && Native.Stat(first.Stage).Id == first.StageId
             && Native.Stat(first.Backup).Id == original[first.Region]);
+        string late = Path.Combine(first.Stage, "late.txt");
+        File.WriteAllText(late, "keep");
+        using (var engine = TestFixtures.CreateIdleEngine(settings))
+            tests.Check("Rollback checks a previously switched directory even after it returned to staging",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(late) == "keep"
+                && Directory.Exists(first.Backup) && !Directory.Exists(first.Root));
+        File.Move(late, Path.Combine(settings.Root, "saved.txt"));
         Interrupt(settings, "restored");
         tests.Check("A third process kill after restoring the original leaves the rollback repeatable",
             Transaction.Read(settings.Layout)?.Phase == "switching"
             && settings.Clients.All(x => Native.Stat(x.Directory).Id == original[x.Id]));
         Interrupt(settings, "committed");
+        Interrupt(settings, "manifest-published");
+        tests.Check("An interrupted manifest publication leaves every backup available",
+            initial.Items.All(x => Directory.Exists(x.Backup))
+            && initial.Items.Count(x => File.Exists(settings.Layout.Manifest(x.Region))) == 1);
         Interrupt(settings, "backup-removed");
         tests.Check("Restart partway through committed cleanup preserves the remaining backup",
             Transaction.Read(settings.Layout) is { Phase: "committed" } pending && pending.Id == initial.Id
             && pending.Items.Count(x => Directory.Exists(x.Backup)) == 1
             && pending.Items.All(x => Native.Stat(x.Root).Id == x.StageId));
-        tests.Check("Update completes after five consecutive terminations", await Resume(settings));
+        tests.Check("Update completes after repeated terminations", await Resume(settings));
     }
 
     static async Task CheckWriteFailures(string root, TestRun tests)

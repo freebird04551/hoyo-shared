@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace HoYoShared.Core;
@@ -15,19 +16,18 @@ public static class Json
     }
     public static void Write<T>(string path, T value, bool durable = false)
         => WriteAtomic(path, open => JsonSerializer.Serialize(open(), value, Options), durable);
-    internal static void WriteIfChanged<T>(string path, T value, CancellationToken token = default)
-        => WriteAtomic(path, open =>
+    internal static string? WriteIfChanged<T>(string path, T value, CancellationToken token = default, string? pending = null)
+    {
+        using var digest = pending == null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        WriteAtomic(pending ?? path, open =>
         {
-            using var original = OpenExisting(path);
-            if (original == null)
-            {
-                JsonSerializer.Serialize(open(), value, Options);
-                return;
-            }
-            using var comparison = new Comparison(original, open, token);
+            using var original = (pending == null ? null : OpenExisting(pending)) ?? OpenExisting(path);
+            using var comparison = new Comparison((Stream?)original ?? Stream.Null, open, token, digest);
             JsonSerializer.Serialize(comparison, value, Options);
             comparison.Finish();
-        }, false, token);
+        }, pending != null, token);
+        return digest == null ? null : Convert.ToHexStringLower(digest.GetHashAndReset());
+    }
 
     internal static FileStream? OpenExisting(string path)
     {
@@ -38,13 +38,14 @@ public static class Json
 
     // Serialize once. On the first difference, copy the matched prefix from the
     // locked original, then send all remaining bytes straight to the temp file.
-    sealed class Comparison(FileStream original, Func<FileStream> open, CancellationToken token) : JsonSink
+    sealed class Comparison(Stream original, Func<FileStream> open, CancellationToken token, IncrementalHash? digest) : JsonSink
     {
         readonly byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
         FileStream? output;
         long matched;
         public override void Write(ReadOnlySpan<byte> bytes)
         {
+            digest?.AppendData(bytes);
             while (!bytes.IsEmpty)
             {
                 token.ThrowIfCancellationRequested();

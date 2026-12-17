@@ -93,6 +93,7 @@ internal static class RecoveryTests
             tests.Check(gameId + " rejects an unreadable transaction item list",
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && items.All(x => File.Exists(Path.Combine(x.Root, "original.dat"))));
 
+            var proofs = new Dictionary<string, ClientProof>();
             foreach (var item in items)
             {
                 Directory.Move(item.Root, item.Backup);
@@ -103,11 +104,13 @@ internal static class RecoveryTests
                 File.WriteAllText(Path.Combine(item.Root, client.Executable), "program");
                 File.WriteAllText(Path.Combine(item.Root, "config.ini"),
                     $"[General]\ngame_version=2.0.0\nchannel={client.Channel}\ngame_biz={client.RecordBiz}\n");
+                var manifest = TestFixtures.ClientManifest(client, "2.0.0", "/asset", "data"u8.ToArray(), "program"u8.ToArray(), "");
+                var program = manifest.Entries.Single(e => e.Name == client.Executable);
+                proofs.Add(item.Region, new(manifest.Version, program.Size, program.Md5, Native.DirectoryId(Path.Combine(item.Root, client.DataDirectory))!,
+                    ClientProof.ConfigHash(item.Root), new() { ["original.dat"] = "id:" + identities[item.Region] }, [],
+                    Json.WriteIfChanged(layout.Manifest(item.Region), manifest, pending: layout.PendingManifest(item.Region))));
             }
-            var proofs = items.ToDictionary(x => x.Region, x => new ClientProof("2.0.0", 7, Hashes.Digest("program"u8.ToArray()),
-                Native.DirectoryId(Path.Combine(x.Root, settings.Game.Client(x.Region).DataDirectory))!,
-                ClientProof.ConfigHash(x.Root), new() { ["original.dat"] = "" }, []));
-            var committed = transaction with { Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
+            var committed = transaction with { Schema = Transaction.CurrentSchema, Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
             Json.Write(layout.TransactionFile, committed);
             string marker = Path.Combine(last.Root, WorkspaceLayout.StageMarker);
             var owner = new StageMarker(WorkspaceLayout.MarkerTool, id, last.Region, gameId);

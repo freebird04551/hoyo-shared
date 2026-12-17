@@ -58,6 +58,7 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
     public const string MarkerTool = "HoYoShared";
     public const string PoolMarker = ".hoyo-pool.json";
     public string Manifest(string client) => Path.Combine(Manifests, "installed-" + client + "-manifest.json");
+    internal string PendingManifest(string client) => Path.Combine(Manifests, "prepared-" + client + ".json");
     public string Stage(string client)
     {
         _ = game.Client(client);
