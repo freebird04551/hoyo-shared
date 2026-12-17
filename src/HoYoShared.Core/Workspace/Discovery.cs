@@ -39,7 +39,10 @@ public static class Discovery
     public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (explicitRoot != null) explicitRoot = Paths.UserDirectory(explicitRoot);
+        return FindFrom(Workspace.OpenIfConfigured(explicitRoot), gameId, token);
+    }
+    public static DiscoveryResult FindFrom(Workspace? specified, string? gameId, CancellationToken token = default)
+    {
         List<ClientPath> candidates = [];
         List<string> notes = [];
         List<Workspace> profiles = [];
@@ -47,7 +50,6 @@ public static class Discovery
         try { library = Library.Load(); }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         { library = new(); notes.Add("暂时无法读取保存的目录，将重新查找游戏。"); }
-        var specified = Workspace.OpenIfConfigured(explicitRoot);
         var game = GameCatalog.Get(gameId ?? specified?.GameId ?? library.SelectedGame);
         if (specified?.GameId == game.Id) profiles.Add(specified);
         var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -90,8 +92,7 @@ public static class Discovery
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
             { notes.Add(source + "：无法检查目录。"); }
         }
-        foreach (var entry in library.Workspaces.Where(x => x.GameId == game.Id))
-            Root(entry.Root);
+        foreach (string root in library.RecentRoots(game.Id)) Root(root);
         string executableDirectory = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory)!;
         Root(executableDirectory);
         Root(Path.GetDirectoryName(executableDirectory));

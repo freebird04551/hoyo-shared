@@ -9,6 +9,10 @@ public sealed record GameLibrary
 {
     [JsonRequired] public string SelectedGame { get; init; } = "genshin";
     [JsonRequired] public List<WorkspaceReference> Workspaces { get; init; } = [];
+
+    // Save appends each workspace, including when an existing one is saved again.
+    internal IEnumerable<string> RecentRoots(string gameId) =>
+        Workspaces.Where(x => x.GameId == gameId).Select(x => x.Root).Reverse();
 }
 
 public static class Library

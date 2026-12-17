@@ -61,6 +61,13 @@ internal static class LibraryTests
         Library.Save(settings, file);
         loaded = Json.Read<GameLibrary>(file)!;
         tests.Check("Saving directories also prunes deleted records without recursively taking the lock", loaded.Workspaces.SequenceEqual([live]) && loaded.SelectedGame == "starrail");
+        var second = Workspace.Create(Path.Combine(root, "Second"), "starrail", [new("cn", Path.Combine(root, "OtherClient"))]);
+        Library.Save(second, file);
+        tests.Check("Existing indexes prefer the most recently saved workspace of the requested game",
+            Library.Load(file).RecentRoots("starrail").SequenceEqual([second.Root, settings.Root]));
+        Library.Save(settings, file);
+        tests.Check("Saving the first workspace again makes it preferred without duplicating it",
+            Library.Load(file).RecentRoots("starrail").SequenceEqual([settings.Root, second.Root]));
         return tests.Passed;
     }
 }
