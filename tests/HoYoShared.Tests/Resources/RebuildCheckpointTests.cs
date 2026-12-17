@@ -136,7 +136,11 @@ internal static class RebuildCheckpointTests
             tests.Check("A linked partial cannot be overwritten through a shared physical file", rejected && File.Exists(alias) && Native.Stat(alias).Links == 2);
             string unknown = Path.Combine(protectedSettings.Layout.Rebuild, "keep.txt");
             File.WriteAllText(unknown, "keep");
-            store.Clear(default, _ => { });
+            string next = Path.ChangeExtension(partial, ".next");
+            File.WriteAllText(next, "personal");
+            bool reported = false;
+            store.Clear(default, message => reported |= message.Contains(Path.GetFileName(next)));
+            tests.Check("Cache cleanup reports and preserves a foreign snapshot", reported && File.ReadAllText(next) == "personal");
             tests.Check("Owned rebuild cleanup preserves unknown files and surviving hardlinks", File.ReadAllText(unknown) == "keep" && File.Exists(alias));
         }
         var budget = new IoBudget(8);

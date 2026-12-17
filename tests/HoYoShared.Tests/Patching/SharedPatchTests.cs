@@ -295,6 +295,43 @@ internal static class SharedPatchTests
                 && !File.Exists(fixture.Layout.TransactionFile)
                 && !Directory.EnumerateFiles(fixture.Layout.Patches, "*.undo").Any());
         }
+        foreach (string fault in new[] { "extra", "pending", "replaced", "edited" })
+        {
+            var fixture = await Prepare(Path.Combine(temporaryRoot, "FinishedCleanup", fault));
+            Interrupt(fixture, "patch-journal-cleared");
+            string dir = fixture.Layout.Patches, id = Transaction.Read(fixture.Layout)!.Id;
+            string undo = Directory.EnumerateFiles(dir, "*.undo").Single();
+            string path = fault == "extra" ? Path.Combine(dir, id + "-91.undo") : fault == "pending" ? Path.Combine(dir, id + ".pending") : undo;
+            byte[] saved = File.ReadAllBytes(undo);
+            if (fault == "replaced") File.Move(undo, undo + ".saved");
+            byte[] injected = fault == "replaced" ? saved : "personal"u8.ToArray();
+            File.WriteAllBytes(path, injected);
+            tests.Check("Finished patch cleanup preserves " + fault + " recovery files",
+                TestRun.FailsWith<IOException>(() => Recover(fixture)) && File.ReadAllBytes(path).SequenceEqual(injected) && File.Exists(undo)
+                && File.Exists(fixture.Layout.PatchRecords) && File.Exists(Path.Combine(dir, "journal.finished")));
+            if (fault == "edited") File.WriteAllBytes(undo, saved);
+            else if (fault == "replaced") File.Move(undo + ".saved", undo, true);
+            else File.Delete(path);
+            Recover(fixture);
+            tests.Check("Finished cleanup resumes after resolving " + fault, !File.Exists(undo) && !File.Exists(fixture.Layout.TransactionFile));
+        }
+        var late = await Prepare(Path.Combine(temporaryRoot, "FinishedCleanup", "LateSwap"));
+        string logPath = late.Layout.PatchRecords;
+        using (var update = TestFixtures.CreateIdleEngine(late, new Source(true), phase =>
+        {
+            if (phase != "patch-journal-cleared") return;
+            File.Move(logPath, logPath + ".saved");
+            File.WriteAllText(logPath, "personal");
+        }))
+            tests.Check("A late journal swap stops retirement before deleting undo",
+                await TestRun.FailsWithAsync(update.Update, e => e is IOException) && File.ReadAllText(logPath) == "personal"
+                && Directory.EnumerateFiles(late.Layout.Patches, "*.undo").Any());
+        File.Move(logPath + ".saved", logPath, true);
+        File.Delete(Directory.EnumerateFiles(late.Layout.Patches, "*.undo").Single());
+        Recover(late);
+        tests.Check("Restart after the final undo deletion retires the journal and marker",
+            !File.Exists(logPath) && !File.Exists(Path.Combine(late.Layout.Patches, "journal.finished")));
+
         var twice = await Prepare(Path.Combine(temporaryRoot, "SharedPatchCrash", "Twice"));
         string retryId = Native.Stat(Resource(twice, "cn")).Id;
         Interrupt(twice, "backed-up");

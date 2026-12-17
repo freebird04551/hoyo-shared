@@ -45,13 +45,21 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
         foreach (string path in Directory.EnumerateFiles(Root))
         {
             token.ThrowIfCancellationRequested();
-            string name = Path.GetFileNameWithoutExtension(path);
-            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || Path.GetExtension(path) is not (".data" or ".journal" or ".next"))
+            string name = Path.GetFileNameWithoutExtension(path), extension = Path.GetExtension(path);
+            if (name.Length != 64 || name.Any(c => !char.IsAsciiHexDigitLower(c)) || extension is not (".data" or ".journal" or ".next"))
                 continue;
             string safe = Paths.Safe(Root, Path.GetFileName(path));
-            var info = Native.Stat(safe);
-            removed += Path.GetExtension(path) == ".data" ? (info.Links == 1 ? info.Allocation : 0) : info.Length;
-            Native.DeleteName(safe, info.Id);
+            if (extension == ".next")
+            {
+                try { removed += ResumeJournal.DeleteSnapshot(safe, name); }
+                catch (IOException error) { report(error.Message); continue; }
+            }
+            else
+            {
+                var info = Native.Stat(safe);
+                removed += extension == ".journal" ? info.Length : info.Links == 1 ? info.Allocation : 0;
+                Native.DeleteName(safe, info.Id);
+            }
             report("清理重建缓存：" + Path.GetFileName(path));
         }
         return removed;

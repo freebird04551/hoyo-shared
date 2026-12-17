@@ -22,7 +22,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
     }
     [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
     sealed record Header(string Tool, int Schema, string Game, string Transaction);
-    sealed record Recovery(string Transaction, IReadOnlyList<Record> Records);
+    sealed record Recovery(string Transaction, IReadOnlyList<Record> Records, bool Finished, string HeaderId,
+        string? LogFingerprint, Dictionary<string, (string? Id, string? Digest)> Backups);
+    readonly Dictionary<string, Native.FileStamp> verifiedBackups = [];
     sealed record Envelope(string Payload, string Digest);
     string Undo(string transaction, int index) => Paths.Safe(Root, transaction + "-" + index + ".undo");
     string Pending(string transaction) => Paths.Safe(Root, transaction + ".pending");
@@ -35,36 +37,51 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (paths.Count(path => Native.TryStat(path)?.Id == info.Id) != info.Links)
             throw new IOException("共享文件包含未识别的引用，请保留恢复数据。");
     }
-    void ClearFinished(string transaction)
+    void CheckNames(Dictionary<string, (string? Id, string? Digest)>? backups = null)
     {
-        foreach (string path in new[] { Records, Pending(transaction) })
+        foreach (string path in Directory.EnumerateFiles(Root))
+            if (Path.GetExtension(path).ToLowerInvariant() is ".pending" or ".undo" && backups?.ContainsKey(path) != true)
+                throw new IOException("发现未登记的补丁备份，已保留：" + path);
+    }
+    void ClearFinished(Recovery state)
+    {
+        CheckNames(state.Backups);
+        using var marker = Native.OpenForDeletion(Finished);
+        Native.ConfirmPrivateFile(marker, Finished, state.HeaderId);
+        using var log = File.Exists(Records) ? Native.OpenForDeletion(Records) : null;
+        if ((log == null ? null : Native.Stamp(log).Fingerprint) != state.LogFingerprint)
+            throw new IOException("清理前补丁日志发生变化。");
+        string? logId = log == null ? null : Native.ConfirmPrivateFile(log, Records, null);
+        // Keep the evidence until all recorded backups have been retired.
+        foreach (var (path, (id, digest)) in state.Backups)
         {
-            Independent(path);
-            if (File.Exists(path)) Native.DeleteName(path);
+            if (!File.Exists(path)) continue;
+            using var file = new FileStream(Native.OpenForDeletion(path), FileAccess.Read);
+            string actual = Native.ConfirmPrivateFile(file.SafeFileHandle, path, id);
+            if (digest != null && verifiedBackups.GetValueOrDefault(actual) != Native.Stamp(file.SafeFileHandle)
+                && Convert.ToHexStringLower(SHA256.HashData(file)) != digest)
+                throw new IOException("补丁备份内容发生变化，已保留：" + path);
+            Native.DeleteName(path, actual, file.SafeFileHandle);
         }
-        foreach (string file in Directory.EnumerateFiles(Root, transaction + "-*.undo"))
-        {
-            string name = Path.GetFileNameWithoutExtension(file)[(transaction.Length + 1)..];
-            if (int.TryParse(name, out int index) && index >= 0 && name == index.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            { string safe = Paths.Safe(Root, Path.GetFileName(file)); Independent(safe); Native.DeleteName(safe); }
-        }
-        Native.DeleteName(Finished);
+        if (log != null) Native.DeleteName(Records, logId, log);
+        Native.DeleteName(Finished, state.HeaderId, marker);
+        verifiedBackups.Clear();
     }
     bool Owned(bool create) => new PoolMarker(PatchTool, 1, settings.GameId).Ensure(Root, ".hoyo-patches.json", create,
         "局部更新记录归属不匹配。", "局部更新目录包含无法识别的文件。");
-    static void Independent(string path)
+    string Save(string transaction)
     {
-        if (Native.TryStat(path) is { Links: not 1 })
-            throw new IOException("局部更新恢复记录不能使用硬链接。");
-    }
-    string Save(Header header)
-    {
-        Independent(Journal);
-        string payload = System.Text.Json.JsonSerializer.Serialize(header, Json.Options);
+        Owned(true);
+        CheckNames();
+        if (File.Exists(Journal) || File.Exists(Finished) || File.Exists(Records))
+            throw new IOException("请先恢复上次局部更新。");
+        var header = new Header(PatchTool, 2, settings.GameId, transaction);
+        string payload = JsonSerializer.Serialize(header, Json.Options);
         var envelope = new Envelope(payload, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload))));
-        if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options).Length > PatchJournal.MaximumBytes)
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options);
+        if (bytes.Length > PatchJournal.MaximumBytes)
             throw new IOException("局部更新记录过大，已停止修改并保留恢复数据。");
-        Json.Write(Journal, envelope, durable: true);
+        Json.WriteAtomic(Journal, open => open().Write(bytes), durable: true, publish: temp => File.Move(temp, Journal));
         return envelope.Digest;
     }
     public void ValidateJournal(string? transaction) => _ = Load(transaction);
@@ -75,33 +92,45 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         bool finished = File.Exists(Finished);
         if (!File.Exists(Journal) && !finished)
         {
-            if (File.Exists(Records) || Directory.EnumerateFiles(Root, "*.undo").Any() || Directory.EnumerateFiles(Root, "*.pending").Any())
+            CheckNames();
+            if (File.Exists(Records))
                 throw new IOException("局部更新日志缺失，请保留恢复数据。");
             return null;
         }
         if (finished && File.Exists(Journal))
             throw new IOException("局部更新日志状态冲突，请保留恢复数据。");
         string path = finished ? Finished : Journal;
-        Independent(path);
-        if (new FileInfo(path).Length > PatchJournal.MaximumBytes)
+        using var input = File.OpenRead(path);
+        string headerId = Native.ConfirmPrivateFile(input.SafeFileHandle, path, null);
+        if (input.Length > PatchJournal.MaximumBytes)
             throw new IOException("局部更新记录过大。");
-        var envelope = Json.Read<Envelope>(path) ?? throw new IOException("局部更新记录无法读取。");
+        var envelope = JsonSerializer.Deserialize<Envelope>(input, Json.Options) ?? throw new IOException("局部更新记录无法读取。");
         if (envelope.Payload == null || envelope.Digest != Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(envelope.Payload))))
             throw new IOException("局部更新记录校验失败。");
         Header? header;
-        try { header = System.Text.Json.JsonSerializer.Deserialize<Header>(envelope.Payload, Json.Options); }
-        catch (System.Text.Json.JsonException error)
+        try { header = JsonSerializer.Deserialize<Header>(envelope.Payload, Json.Options); }
+        catch (JsonException error)
         { throw new IOException("补丁日志格式不支持，请保留备份并使用原版本恢复。", error); }
         if (header is not { Tool: PatchTool, Schema: 2 } || header.Game != settings.GameId
             || header.Transaction != transaction || !Guid.TryParseExact(header.Transaction, "N", out _))
             throw new IOException("局部更新记录与当前事务不匹配，请保留恢复文件。");
-        if (finished) return null;
         var records = new List<Record>();
-        foreach (var entry in new PatchJournal(Records, envelope.Digest).Read<JsonElement>())
+        var backups = new Dictionary<string, (string? Id, string? Digest)>(StringComparer.OrdinalIgnoreCase);
+        var journal = new PatchJournal(Records, envelope.Digest);
+        string? pendingId = null;
+        foreach (var entry in journal.Read<JsonElement>())
         {
+            if (entry.TryGetProperty("pending", out var pending))
+            {
+                pendingId = pending.GetString() ?? throw new IOException("临时补丁记录无效。");
+                continue;
+            }
             if (!entry.TryGetProperty("page", out var page))
             {
-                records.Add(entry.Deserialize<Record>(Json.Options) ?? throw new IOException("局部更新记录为空。"));
+                var record = entry.Deserialize<Record>(Json.Options) ?? throw new IOException("局部更新记录为空。");
+                backups.Add(Undo(header.Transaction, records.Count), (pendingId, record.UndoDigest));
+                records.Add(record);
+                pendingId = null;
                 continue;
             }
             var part = page.Deserialize<PatchRange>(Json.Options);
@@ -109,10 +138,14 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 throw new IOException("局部更新写入记录无效。");
             records[^1].Pages[part.Offset] = part;
         }
-        // A torn append can only have a pending backup. Every published undo needs a record.
-        var expected = Enumerable.Range(0, records.Count).Select(i => Undo(header.Transaction, i)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (Directory.EnumerateFiles(Root, "*.undo").Any(file => !expected.Contains(file)))
-            throw new IOException("局部更新记录缺失或被截断，请保留恢复数据。");
+        string temp = Pending(header.Transaction);
+        if (pendingId != null) backups.Add(temp, (pendingId, null));
+        else if (records.Count > 0 && File.Exists(temp))
+        {
+            string last = Undo(header.Transaction, records.Count - 1);
+            if (!File.Exists(last)) backups.Add(temp, backups[last]);
+        }
+        CheckNames(backups);
         var identities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var record in records)
         {
@@ -137,7 +170,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 end = range.Offset + range.Size;
             }
         }
-        return new(header.Transaction, records);
+        return new(header.Transaction, records, finished, headerId, journal.ReadFingerprint, backups);
     }
     static string Digest(FileStream file)
     {
@@ -197,12 +230,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (plans.Count == 0)
             return [];
         var applied = new List<PatchPlan>();
-        Owned(true);
-        if (File.Exists(Journal) || File.Exists(Finished) || File.Exists(Records) || File.Exists(Pending(transaction)) ||
-            Directory.EnumerateFiles(Root, "*.undo").Any())
-            throw new IOException("请先恢复上次局部更新。");
-        var header = new Header(PatchTool, 2, settings.GameId, transaction);
-        var journal = new PatchJournal(Records, Save(header));
+        var journal = new PatchJournal(Records, Save(transaction));
         using var tracker = new UsnTracker();
         await using var prefetch = new PatchPrefetch(plans, io, transfer, token);
         foreach (var plan in plans)
@@ -239,6 +267,8 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 using (var backup = new FileStream(undoPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.Asynchronous))
                 {
                     undoId = Native.ConfirmPrivateFile(backup.SafeFileHandle, undoPath, null);
+                    // The following durable record flushes this ownership entry before any live write.
+                    journal.Append(new { Pending = undoId }, durable: false);
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     using var original = trusted ? null : IncrementalHash.CreateHash(HashAlgorithmName.MD5);
                     byte[] buffer = ArrayPool<byte>.Shared.Rent(fast ? PatchPayloads.ScanBytes : BlockPipeline.PageSize);
@@ -326,6 +356,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 using (var guard = File.OpenRead(undo))
                 {
                     Native.ConfirmPrivateFile(guard.SafeFileHandle, undo, undoId);
+                    verifiedBackups[undoId] = Native.Stamp(guard.SafeFileHandle);
                     boundary("patch-backed-up");
                     long written = 0;
                     async Task Write(Chunk chunk, long offset, ReadOnlyMemory<byte> bytes, CancellationToken ct)
@@ -385,13 +416,9 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (!committed)
             Dispose();
         var state = Load(transaction);
-        if (state == null)
-        {
-            if (transaction != null && File.Exists(Finished))
-                ClearFinished(transaction);
-            return;
-        }
+        if (state == null) return;
         beforeWrite();
+        if (state.Finished) { ClearFinished(state); return; }
         var protectedFiles = new List<FileStream>();
         var rollback = new List<(FileStream File, FileStream Backup, bool Restore)>();
         // Verification needs two pages. Once the group passes, reuse the same buffer for rollback.
@@ -437,12 +464,13 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 string undo = Undo(state.Transaction, index);
                 if (index == state.Records.Count - 1 && !File.Exists(undo))
                     undo = Pending(state.Transaction);
-                Independent(undo);
                 var backup = new FileStream(undo, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous);
                 protectedFiles.Add(backup);
-                if (Native.Stat(backup.SafeFileHandle).Links != 1 || backup.Length != record.Ranges.Sum(range => range.Size)
+                string backupId = Native.ConfirmPrivateFile(backup.SafeFileHandle, undo, state.Backups[undo].Id);
+                if (backup.Length != record.Ranges.Sum(range => range.Size)
                     || Convert.ToHexStringLower(SHA256.HashData(backup)) != record.UndoDigest)
                     throw new IOException("局部更新恢复数据校验失败，请保留现有文件。");
+                verifiedBackups[backupId] = Native.Stamp(backup.SafeFileHandle);
                 if (File.Exists(next) && Native.Stat(next).Id != record.Identity)
                     throw new IOException("共享更新目标被其他文件占用，请保留恢复数据。");
                 rollback.Add((file, backup, NeedsRestore(file, backup, record, buffer)));
@@ -496,7 +524,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 }
             }
             // A durable completion marker distinguishes interrupted cleanup from a lost header.
-            File.Move(Journal, Finished);
+            Native.MovePrivateFile(Journal, Finished, state.HeaderId, replace: false);
             boundary?.Invoke("patch-journal-cleared");
         }
         finally
@@ -505,7 +533,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             foreach (var file in protectedFiles) file.Dispose();
             Dispose();
         }
-        ClearFinished(state.Transaction);
+        ClearFinished(state);
     }
     public void Dispose() { foreach (var pin in verifiedFiles.Values) pin.Dispose(); verifiedFiles.Clear(); }
 }

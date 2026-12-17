@@ -10,41 +10,47 @@ internal sealed class ResumeJournal(string root, string identity, int count)
     const int FixedHeader = 48, DigestSize = 16, RecordSize = 24;
     readonly string path = Paths.Safe(root, identity + ".journal");
     readonly string temporary = Paths.Safe(root, identity + ".next");
-    readonly byte[] identityBytes = Convert.FromHexString(identity);
     int BitmapSize => checked((int)(((long)count + 7) / 8));
     long BaseSize => FixedHeader + (long)BitmapSize + DigestSize;
     long Limit => BaseSize + Math.Max(64 * 1024, (long)BitmapSize * 16);
-    long committed, observedLength;
-    string? journalId;
+    long committed;
+    Native.FileStamp? observed;
+    long? usn;
     uint sequence;
     byte[] chain = [];
 
-    static string? Validate(string file, long? length = null)
+    static byte[]? ReadSnapshot(FileStream input, string identity, int? count)
     {
-        var info = Native.TryStat(file);
-        if (info is { Links: not 1 }) throw new IOException("续做记录不能使用硬链接。");
-        if (length.HasValue && info?.Length != length) throw new IOException("续做记录长度发生变化，已停止写入。");
-        return info?.Id;
+        if (input.Length < FixedHeader + DigestSize) return null;
+        Span<byte> header = stackalloc byte[FixedHeader];
+        input.ReadExactly(header);
+        int chunks = BinaryPrimitives.ReadInt32LittleEndian(header[40..]);
+        int size = BinaryPrimitives.ReadInt32LittleEndian(header[44..]);
+        if (!header[..8].SequenceEqual("HYRSM001"u8) || !header[8..40].SequenceEqual(Convert.FromHexString(identity))
+            || chunks < 0 || count != null && chunks != count || size != (chunks + 7L) / 8
+            || input.Length < FixedHeader + (long)size + DigestSize) return null;
+        byte[] bytes = new byte[FixedHeader + size + DigestSize];
+        header.CopyTo(bytes);
+        input.ReadExactly(bytes.AsSpan(FixedHeader));
+        var hash = SHA256.HashData(bytes.AsSpan(..^DigestSize));
+        return hash.AsSpan(0, DigestSize).SequenceEqual(bytes.AsSpan(^DigestSize..)) ? bytes : null;
+    }
+    (Native.FileStamp, long?) Inspect(FileStream input, string? id)
+    {
+        var handle = input.SafeFileHandle;
+        Native.ConfirmPrivateFile(handle, path, id);
+        return (Native.Stamp(handle), Native.FileUsn(handle)?.Usn);
     }
     public bool[] Read()
     {
-        committed = 0; sequence = 0; chain = [];
+        committed = 0; sequence = 0; chain = []; observed = null;
         var result = new bool[count];
-        journalId = Validate(path);
-        if (journalId == null) return result;
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        Native.ConfirmPrivateFile(input.SafeFileHandle, path, journalId);
-        observedLength = input.Length;
-        if (observedLength < BaseSize) return result;
-        byte[] header = new byte[checked(FixedHeader + BitmapSize)];
-        input.ReadExactly(header);
-        if (!header.AsSpan(0, 8).SequenceEqual("HYRSM001"u8) || !header.AsSpan(8, 32).SequenceEqual(identityBytes)
-            || BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(40)) != count
-            || BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(44)) != BitmapSize) return result;
-        byte[] digest = new byte[DigestSize]; input.ReadExactly(digest);
-        if (!SHA256.HashData(header).AsSpan(0, DigestSize).SequenceEqual(digest)) return result;
-        for (int i = 0; i < count; i++) result[i] = (header[FixedHeader + i / 8] & (1 << (i % 8))) != 0;
-        committed = BaseSize; chain = digest;
+        using var input = Json.OpenExisting(path);
+        if (input == null) return result;
+        (observed, usn) = Inspect(input, null);
+        if (ReadSnapshot(input, identity, count) is not { } snapshot) return result;
+        for (int i = 0; i < count; i++) result[i] = (snapshot[FixedHeader + i / 8] & (1 << (i % 8))) != 0;
+        committed = BaseSize; chain = snapshot[^DigestSize..];
         Span<byte> record = stackalloc byte[RecordSize], signed = stackalloc byte[RecordSize];
         while (input.Position <= input.Length - RecordSize && committed <= Limit - RecordSize)
         {
@@ -61,13 +67,10 @@ internal sealed class ResumeJournal(string root, string identity, int count)
     public void Append(IReadOnlyCollection<int> changed, bool[] completed)
     {
         if (changed.Count == 0) return;
-        string? id = Validate(path, journalId == null ? null : observedLength);
-        if (id != null && id != journalId) throw new IOException("续做记录已被替换，已停止写入。");
-        if (committed == 0 || committed + (long)changed.Count * RecordSize > Limit || id == null)
+        if (committed == 0 || committed + (long)changed.Count * RecordSize > Limit)
         { Snapshot(completed); return; }
-        using var output = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None);
-        Native.ConfirmPrivateFile(output.SafeFileHandle, path, id);
-        if (output.Length != observedLength) throw new IOException("续做记录在追加前发生变化。");
+        using var output = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        CheckOriginal(output);
         output.SetLength(committed);
         output.Position = committed;
         byte[] nextChain = chain;
@@ -82,33 +85,62 @@ internal sealed class ResumeJournal(string root, string identity, int count)
             output.Write(record);
         }
         OperationMetrics.Flush(output);
-        observedLength = committed = output.Position; sequence = nextSequence; chain = nextChain;
+        committed = output.Position;
+        output.Dispose();
+        Refresh(observed!.Id);
+        sequence = nextSequence; chain = nextChain;
+    }
+    void CheckOriginal(FileStream file)
+    {
+        if (Inspect(file, observed?.Id) != (observed, usn))
+            throw new IOException("续做记录发生变化，已停止写入。");
+    }
+    void Refresh(string id)
+    {
+        // NTFS finalizes write and rename metadata on close.
+        using var input = File.OpenRead(path);
+        (observed, usn) = Inspect(input, id);
+        if (observed.Length != committed) throw new IOException("续做记录长度发生变化。");
     }
     void Snapshot(bool[] completed)
     {
-        string? id = Validate(temporary);
+        if (File.Exists(temporary)) DeleteSnapshot(temporary, identity, count);
+        string id;
         byte[] header = new byte[checked(FixedHeader + BitmapSize)];
-        "HYRSM001"u8.CopyTo(header); identityBytes.CopyTo(header, 8);
+        "HYRSM001"u8.CopyTo(header); Convert.FromHexString(identity).CopyTo(header, 8);
         BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(40), count);
         BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(44), BitmapSize);
         for (int i = 0; i < count; i++) if (completed[i]) header[FixedHeader + i / 8] |= (byte)(1 << (i % 8));
         byte[] digest = SHA256.HashData(header).AsSpan(0, DigestSize).ToArray();
-        using (var output = new FileStream(temporary, id == null ? FileMode.CreateNew : FileMode.Open, FileAccess.Write, FileShare.None))
+        using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            id = Native.ConfirmPrivateFile(output.SafeFileHandle, temporary, id);
-            output.SetLength(0);
+            id = Native.ConfirmPrivateFile(output.SafeFileHandle, temporary, null);
             output.Write(header); output.Write(digest); OperationMetrics.Flush(output);
         }
-        string? previous = Validate(path, journalId == null ? null : observedLength);
-        if (previous != null && previous != journalId || Validate(temporary) != id)
-            throw new IOException("续做记录已被替换，已停止发布。");
-        Native.MovePrivateFile(temporary, path, id, previous != null);
-        journalId = id;
-        observedLength = committed = BaseSize; sequence = 0; chain = digest;
+        if (observed != null)
+        {
+            using var prior = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            CheckOriginal(prior);
+        }
+        Native.MovePrivateFile(temporary, path, id, observed != null);
+        committed = BaseSize; sequence = 0; chain = digest;
+        Refresh(id);
+    }
+    internal static long DeleteSnapshot(string path, string identity, int? count = null)
+    {
+        using var input = new FileStream(Native.OpenForDeletion(path), FileAccess.Read);
+        string id = Native.ConfirmPrivateFile(input.SafeFileHandle, path, null);
+        if (ReadSnapshot(input, identity, count) == null || input.Position != input.Length)
+            throw new IOException("无法确认续做临时文件的归属，已保留：" + path);
+        Native.DeleteName(path, id, input.SafeFileHandle);
+        return input.Length;
     }
     public void Delete()
     {
-        if (journalId != null && Validate(path) == journalId) Native.DeleteName(path, journalId);
-        if (Validate(temporary) is { } id) Native.DeleteName(temporary, id);
+        if (File.Exists(temporary)) DeleteSnapshot(temporary, identity, count);
+        if (observed == null || Native.TryStamp(path) != observed) return;
+        using var file = new FileStream(Native.OpenForDeletion(path), FileAccess.Read);
+        CheckOriginal(file);
+        Native.DeleteName(path, observed.Id, file.SafeFileHandle);
     }
 }

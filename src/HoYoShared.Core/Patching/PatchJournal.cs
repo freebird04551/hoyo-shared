@@ -12,11 +12,7 @@ internal sealed class PatchJournal(string path, string seed)
     byte[] chain = Convert.FromHexString(seed);
     long committed, observedLength;
     string? identity;
-    static void Independent(Native.FileInfo info)
-    {
-        if (info.Links != 1)
-            throw new IOException("局部更新恢复记录不能使用硬链接。");
-    }
+    public string? ReadFingerprint { get; private set; }
     static byte[] Digest(byte[] previous, ReadOnlySpan<byte> length, ReadOnlySpan<byte> payload)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -27,27 +23,26 @@ internal sealed class PatchJournal(string path, string seed)
     }
     public IReadOnlyList<T> Read<T>()
     {
-        committed = 0;
-        observedLength = 0;
+        committed = observedLength = 0;
         chain = Convert.FromHexString(seed);
+        ReadFingerprint = null;
         var records = new List<T>();
-        if (!File.Exists(path))
-            return records;
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var info = Native.Stat(file.SafeFileHandle);
-        Independent(info);
-        identity = info.Id;
-        observedLength = file.Length;
-        if (file.Length > MaximumBytes)
+        using var file = Json.OpenExisting(path);
+        if (file == null) return records;
+        identity = Native.ConfirmPrivateFile(file.SafeFileHandle, path, null);
+        var stamp = Native.Stamp(file.SafeFileHandle);
+        ReadFingerprint = stamp.Fingerprint;
+        observedLength = stamp.Length;
+        if (observedLength > MaximumBytes)
             throw new IOException("局部更新记录过大。");
         Span<byte> length = stackalloc byte[4], digest = stackalloc byte[32];
-        while (file.Length - file.Position >= length.Length)
+        while (observedLength - file.Position >= length.Length)
         {
             file.ReadExactly(length);
             int count = BinaryPrimitives.ReadInt32LittleEndian(length);
             if (count <= 0 || count > MaximumBytes - 36)
                 throw new IOException("局部更新记录长度无效。");
-            if (file.Length - file.Position < (long)count + digest.Length)
+            if (observedLength - file.Position < (long)count + digest.Length)
                 break;
             byte[] payload = new byte[count];
             file.ReadExactly(payload);
@@ -61,7 +56,7 @@ internal sealed class PatchJournal(string path, string seed)
         }
         return records;
     }
-    public void Append<T>(T record)
+    public void Append<T>(T record, bool durable = true)
     {
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(record, Json.Options);
         if (payload.Length > MaximumBytes - 36 - committed)
@@ -70,19 +65,17 @@ internal sealed class PatchJournal(string path, string seed)
         BinaryPrimitives.WriteInt32LittleEndian(length, payload.Length);
         byte[] next = Digest(chain, length, payload);
         using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
-        var info = Native.Stat(file.SafeFileHandle);
-        Independent(info);
-        if (identity != null && identity != info.Id || file.Length != observedLength)
+        string id = Native.ConfirmPrivateFile(file.SafeFileHandle, path, identity);
+        if (file.Length != observedLength)
             throw new IOException("局部更新记录在追加前发生变化。");
         file.SetLength(committed);
         file.Position = committed;
         file.Write(length);
         file.Write(payload);
         file.Write(next);
-        OperationMetrics.Flush(file);
-        identity = info.Id;
+        if (durable) OperationMetrics.Flush(file);
+        identity = id;
         chain = next;
-        committed = file.Position;
-        observedLength = committed;
+        committed = observedLength = file.Position;
     }
 }

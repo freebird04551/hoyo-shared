@@ -16,8 +16,19 @@ internal static class PublicationJournalTests
         tests.Check("Resume snapshots never truncate a hardlinked temporary file",
             TestRun.FailsWith<IOException>(() => journal.Append([3], completed)) && File.ReadAllText(foreign) == "keep" && File.Exists(next));
         File.Delete(next);
+        File.WriteAllText(next, "personal");
+        tests.Check("An unknown snapshot is never reused as scratch space",
+            TestRun.FailsWith<IOException>(() => journal.Append([3], completed)) && File.ReadAllText(next) == "personal");
+        tests.Check("Journal retirement preserves an unrelated snapshot",
+            TestRun.FailsWith<IOException>(journal.Delete) && File.ReadAllText(next) == "personal");
+        File.Delete(next);
         journal.Read(); completed[3] = true; journal.Append([3], completed);
         byte[] snapshot = File.ReadAllBytes(path);
+        File.Move(path, next);
+        journal = new(root, identity, completed.Length);
+        journal.Read();
+        journal.Append([3], completed);
+        tests.Check("A complete interrupted snapshot permits a safe restart", !File.Exists(next) && File.ReadAllBytes(path).SequenceEqual(snapshot));
         completed[7] = true; journal.Append([7], completed);
         byte[] first = File.ReadAllBytes(path);
         completed[3] = false; journal.Append([3], completed);
@@ -34,6 +45,19 @@ internal static class PublicationJournalTests
             flags[9] = true; reader.Append([9], flags);
             recovered = new ResumeJournal(root, identity, completed.Length).Read();
             tests.Check("A resume append replaces only the torn tail at " + bytes + " bytes", recovered[3] && recovered[7] && recovered[9]);
+        }
+        foreach (bool afterAppend in new[] { false, true })
+        {
+            File.WriteAllBytes(path, first);
+            journal.Read();
+            if (afterAppend) journal.Append([3], completed);
+            var time = File.GetLastWriteTimeUtc(path);
+            byte[] edited = File.ReadAllBytes(path);
+            edited[48] ^= 1;
+            File.WriteAllBytes(path, edited);
+            File.SetLastWriteTimeUtc(path, time);
+            tests.Check("An equal-length edit stops resume append, afterAppend=" + afterAppend,
+                TestRun.FailsWith<IOException>(() => journal.Append([9], completed)) && File.ReadAllBytes(path).SequenceEqual(edited));
         }
         foreach (var unexpected in new[] { first, second.Append((byte)1).ToArray() })
         {
