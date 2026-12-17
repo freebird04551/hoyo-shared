@@ -97,6 +97,8 @@ internal static class PerformanceTuningTests
             tests.Check("Unrelated volume changes do not invalidate cleanup coverage", NewScan().CanSkip(manifests));
             journal.Changes = [new(Native.Stat(live).Id, "outside", "alias", 0x10000)];
             tests.Check("Hardlink changes outside watched directories still invalidate known cleanup files", !NewScan().CanSkip(manifests));
+            journal.Changes = [new("probe", Native.Stat(maintenanceSettings.SharedDir).Id, ".hoyo-preflight-" + Guid.NewGuid().ToString("N"), 0x100)];
+            tests.Check("A permission probe under a watched root still invalidates cleanup coverage", !NewScan().CanSkip(manifests));
             journal.Changes = [new("new-cache", Native.Stat(maintenanceSettings.CacheDir).Id, "cache", 0x100)];
             tests.Check("New cache entries invalidate the incremental cleanup checkpoint", !NewScan().CanSkip(manifests));
             journal.Changes = [new("nested-cache", Native.Stat(nestedCache).Id, "cache", 0x100)];

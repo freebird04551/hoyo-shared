@@ -149,13 +149,13 @@ public sealed class Engine : IDisposable
                 Transactions.MarkStage(item, transaction);
                 await clients.Build(client, sources, hashes, index, providers, windows);
             }
-            hashes.Save();
             demand.Finish(item.Region);
             if (wanted.Count == 0) continue;
             ResourcePreparation.AddStageIndex(index, catalog[item.Region], item.Stage, wanted, progress,
                 "整理更新索引·" + c.Game.Client(item.Region).Name, ct);
             windows = Resources.PlanReads(wanted, index);
         }
+        hashes.Save();
         foreach (var item in transaction.Items)
             UpdateIndex(catalog, item.Region, item.Root);
         Context.TransactionBoundary("resources-prepared");

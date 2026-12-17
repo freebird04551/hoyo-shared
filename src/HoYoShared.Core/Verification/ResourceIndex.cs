@@ -74,15 +74,13 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     public void Snapshot(string root, object snapshot) => Snapshots([(root, snapshot)]);
     public void Snapshots(IReadOnlyCollection<(string Key, object Value)> snapshots)
     {
-        try
-        { WriteSnapshots(snapshots); }
-        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { Reset(); WriteSnapshots(snapshots); }
-    }
-    void WriteSnapshots(IReadOnlyCollection<(string Key, object Value)> snapshots)
-    {
         var payloads = snapshots.Select(item => (Key: item.Key.ToUpperInvariant(), Json: JsonSerializer.SerializeToUtf8Bytes(item.Value))).ToArray();
-        if (payloads.Any(item => item.Json.Length > MaxSnapshotBytes))
-            return;
+        if (payloads.Any(item => item.Json.Length > MaxSnapshotBytes)) return;
+        try { WriteSnapshots(payloads); }
+        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { Reset(); WriteSnapshots(payloads); }
+    }
+    void WriteSnapshots((string Key, byte[] Json)[] payloads)
+    {
         var database = Open();
         using var transaction = database.BeginTransaction();
         using var command = database.CreateCommand();
