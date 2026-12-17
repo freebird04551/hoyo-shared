@@ -12,8 +12,11 @@ internal static class CommandLine
     public static int Run(AppOptions options)
     {
         AttachConsole(uint.MaxValue);
-        var found = options.Detect || options.Root == null ? Discovery.Find(options.Root, options.Game) : null;
-        var settings = found == null ? Workspace.Load(options.Root!) : found.Workspace;
+        var settings = options.Detect || options.Root == null
+            ? Workspace.OpenIfConfigured(options.Root) : Workspace.Load(options.Root);
+        bool mismatch = settings != null && options.Game != null && settings.GameId != options.Game;
+        var found = !mismatch && (options.Detect || options.Root == null) ? Discovery.FindFrom(settings, options.Game) : null;
+        settings ??= found?.Workspace;
         string? output = options.Output;
         List<string> protectedPaths = [];
         if (output != null)
@@ -29,12 +32,11 @@ internal static class CommandLine
         int exitCode = 0;
         try
         {
+            if (mismatch) throw new IOException("资源目录与所选游戏不匹配。");
             if (options.Detect) result = found!;
             else
             {
                 if (settings == null) throw new IOException("请先在界面中保存配置，或传入 --root 资源目录。");
-                if (options.Game != null && settings.GameId != options.Game)
-                    throw new IOException("资源目录与所选游戏不匹配。");
                 result = ManagerActions.ExecuteAsync(settings, options.Action!.Value, Console.Error.WriteLine)
                     .GetAwaiter().GetResult();
             }
@@ -46,7 +48,10 @@ internal static class CommandLine
         }
         if (output != null) Json.Write(CheckOutput(output, protectedPaths), result);
         (exitCode == 0 ? Console.Out : Console.Error).WriteLine(JsonSerializer.Serialize(result, Json.Options));
-        return exitCode;
+        if (result is not CheckResult check) return exitCode;
+        if (check.PendingTransaction || check.Clients.Count == 0 ||
+            check.Clients.Any(c => c.VerifiedFiles == null || string.IsNullOrEmpty(c.ManifestVersion))) return 3;
+        return check.Clients.Any(c => c.FailedFiles.Count != 0) ? 2 : 0;
     }
 
     public static int Error(Exception error)

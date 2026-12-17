@@ -1,6 +1,6 @@
 # 命令行
 
-游戏标识：genshin、starrail、zzz、honkai3、petitplanet。可省略 --game，通过资源目录的配置判断游戏；显式指定时必须与配置匹配。
+支持的游戏标识有 `genshin`、`starrail`、`zzz`、`honkai3`、`petitplanet`。指定已配置的 `--root` 时，程序优先使用该目录，可省略 `--game`。如果两者不匹配，包括 `--detect` 在内的所有操作都会报错。未指定目录时，程序优先选择该游戏最近保存且配置可读的工作区。
 
 自动识别输出游戏标识、资源目录、各服目录、现有配置状态及必要提示。
 
@@ -23,7 +23,16 @@ HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" clear-cache
 
 ## 输出和退出码
 
-每次接受一个操作，成功时退出码为 0，直接输出结果对象。`--output` 可将 JSON 写入指定文件。错误返回非零退出码和 `error` 字段。进度信息通过标准错误流输出。
+`check` 和 `verify` 根据所有已配置区服的结果返回退出码。其他命令成功返回 0，执行失败返回 1。
+
+| 退出码 | 含义 | 条件 |
+|---|---|---|
+| 0 | 校验通过 | 所有区服均已校验，文件正常且没有未完成的更新 |
+| 1 | 执行失败 | 参数错误、清单损坏、读写失败等，错误 JSON 包含 `error` |
+| 2 | 发现异常 | 校验已完成，至少有一个文件缺失或内容不符 |
+| 3 | 无法完整校验 | 有未完成的更新、没有可校验的区服或任一区服缺少已安装清单 |
+
+退出码 3 优先于 2，已发现的异常仍列在 `failed_files` 中。0、2、3 的结果 JSON 写入标准输出，进度与执行错误写入标准错误流。`--output` 可将 JSON 写入指定文件。
 
 请把输出放在已有的本地目录中，避开游戏目录、工作区和游戏库目录。输出路径不能经过目录链接，也不能指向硬链接。程序在执行前和写入前都检查路径，使用同目录临时文件原子替换普通结果文件。无法确认工作区或输出路径安全时，错误仅写入标准错误流。
 
@@ -36,4 +45,16 @@ HoYoShared.exe --root "D:\HoYoShared\Games\StarRail" clear-cache
 
 更新结果中的 `version` 在版本不一致时为 `mixed`。检查结果中的客户端包含 `region`、`version`、`manifest_version`、`verified_files` 和 `failed_files`。缺少已安装清单时，清单版本和验证数量为 `null`，失败列表为空。这时尚未完成检查，不能根据空列表认定文件完好。
 
-原先读取 `success` 或历史状态的脚本需要改为判断退出码并读取上述字段。`--root` 指向包含 v4 `settings.json` 的目录。`--detect` 只展示识别结果，不导出工作区内部对象。
+### 自动化校验示例
+
+以下 PowerShell 脚本等待程序退出并直接传递退出码。
+
+~~~powershell
+$ErrorActionPreference = 'Stop'
+$root = "D:\HoYoShared\Games\StarRail"
+$arguments = '--root "{0}" verify' -f $root
+$job = Start-Process .\HoYoShared.exe -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+exit $job.ExitCode
+~~~
+
+`--root` 指向包含 v4 `settings.json` 的目录。`--detect` 只展示识别结果，不导出工作区内部对象。

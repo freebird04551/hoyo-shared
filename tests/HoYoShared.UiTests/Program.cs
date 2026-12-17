@@ -152,7 +152,7 @@ public static class Program
         {
             var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
             Json.Write(settings.Layout.ConfigFile, settings.Config);
-            CheckOutputFiles(root);
+            await Task.Run(() => CheckOutputFiles(root));
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
@@ -452,29 +452,63 @@ public static class Program
     {
         string client = Path.Combine(root, "OutputClient");
         var workspace = Workspace.Create(Path.Combine(root, "OutputWorkspace"), "genshin", [new("cn", client)]);
-        Json.Write(workspace.Layout.ConfigFile, workspace.Config);
+        var layout = workspace.Layout;
+        Json.Write(layout.ConfigFile, workspace.Config);
         Directory.CreateDirectory(client);
         string resource = Path.Combine(client, "resource.bin");
         File.WriteAllText(resource, "untouched");
         string alias = Path.Combine(root, "linked.json");
         Native.Link(resource, alias);
-        int Run(string output, string game = "genshin") =>
-            CommandLine.Run(new(workspace.Root, output, ManagerAction.Usage, false, game));
-        foreach (var path in new[] { workspace.Layout.ConfigFile, resource, alias })
+        int Run(string path, params string[] args) =>
+            CommandLine.Run(AppOptions.Parse(["--root", workspace.Root, "--output", path, .. args]));
+        foreach (var path in new[] { layout.ConfigFile, resource, alias })
         {
             string original = File.ReadAllText(path);
             bool rejected = false;
-            try { Run(path, "starrail"); }
+            try { Run(path, "usage", "--game", "starrail"); }
             catch (IOException) { rejected = true; }
             Assert("CLI protects " + Path.GetFileName(path) + " even on error", rejected && File.ReadAllText(path) == original);
         }
         string output = Path.Combine(root, "result.json");
         File.WriteAllText(output, "previous");
         string identity = Native.Stat(output).Id;
-        Assert("CLI publishes ordinary output by replacing the file", Run(output) == 0 &&
+        Assert("CLI publishes ordinary output by replacing the file", Run(output, "usage", "--game", "genshin") == 0 &&
             Native.Stat(output).Id != identity && File.ReadAllText(output).Contains("logical_bytes"));
-        Assert("CLI publishes operation errors to a validated path", Run(output, "starrail") == 1 &&
-            File.ReadAllText(output).Contains("error"));
+        foreach (string command in new[] { "usage", "--detect" })
+            Assert($"CLI {command} reports a conflicting game", Run(output, command, "--game", "starrail") == 1 &&
+                Json.Read<Dictionary<string, string>>(output)!.ContainsKey("error"));
+        Assert("Detection honors the explicit root and infers its game", Run(output, "--detect") == 0 &&
+            Json.Read<DiscoveryResult>(output) is { GameId: "genshin" } found && Paths.Equal(found.WorkRoot, workspace.Root));
+
+        bool CheckAndVerify(int code) => Run(output, "check") == code && Run(output, "verify") == code;
+        Assert("CLI reports an unavailable verification separately from a clean result", CheckAndVerify(3) &&
+            Json.Read<CheckResult>(output)!.Clients.Single() is { ManifestVersion: null, VerifiedFiles: null, FailedFiles.Count: 0 });
+        var cn = workspace.Game.Client("cn");
+        var asset = new Entry { Name = cn.DataDirectory + "/asset", Size = 4, Md5 = Hashes.Digest("data"u8.ToArray()) };
+        Json.Write(layout.Manifest("cn"), new Manifest { Version = "1.0", Entries = [asset with { Name = cn.Executable }, asset] });
+        File.WriteAllText(Path.Combine(client, cn.Executable), "data");
+        Assert("CLI reports the exact missing file during verification", CheckAndVerify(2) &&
+            Json.Read<CheckResult>(output)!.Clients.Single().FailedFiles.SequenceEqual([asset.Name]));
+        Directory.CreateDirectory(Path.Combine(client, cn.DataDirectory));
+        File.WriteAllText(Path.Combine(client, asset.Name), "data");
+        Assert("CLI reports a clean verification only after reading both files", CheckAndVerify(0) &&
+            Json.Read<CheckResult>(output)!.Clients.Single() is { ManifestVersion: "1.0", VerifiedFiles: 2, FailedFiles.Count: 0 });
+
+        string id = Guid.NewGuid().ToString("N"), stage = Directory.CreateDirectory(layout.Stage("cn")).FullName;
+        var item = new SwitchItem("cn", client, stage, layout.Backup(id, "cn"), true)
+            { OriginalId = Native.Stat(client).Id, StageId = Native.Stat(stage).Id };
+        Json.Write(layout.TransactionFile, new Transaction(id, "building", [item]));
+        Assert("A pending update prevents a clean exit even with intact files", CheckAndVerify(3) &&
+            Json.Read<CheckResult>(output)!.PendingTransaction);
+        File.Delete(layout.TransactionFile);
+        File.WriteAllText(Path.Combine(client, asset.Name), "edit");
+        Assert("Same-size corruption is a verification failure", CheckAndVerify(2));
+        Json.Write(layout.ConfigFile, workspace.Config with { Clients = [.. workspace.Clients, new("global", Path.Combine(root, "OtherClient"))] });
+        Assert("A missing regional manifest takes precedence without hiding known failures", CheckAndVerify(3) &&
+            Json.Read<CheckResult>(output)!.Clients is [{ FailedFiles.Count: 1 }, { VerifiedFiles: null }]);
+        File.WriteAllText(layout.Manifest("cn"), "{");
+        Assert("An unreadable manifest is an execution error", CheckAndVerify(1) &&
+            Json.Read<Dictionary<string, string>>(output)!.ContainsKey("error"));
     }
     static void UserFacingMessages()
     {
