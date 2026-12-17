@@ -17,9 +17,9 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         string name = settings.Game.Normalize(entry.Name);
         Entry? Match(IReadOnlyDictionary<string, Entry> catalog) => catalog.TryGetValue(name, out var candidate)
             && candidate.Size == entry.Size && candidate.Md5 == entry.Md5 ? candidate : null;
-        var peers = priority.Where(peer => peer.Region != item.Region)
-            .Select(peer => (peer.Roots, Entry: Match(Catalog.ByName(peer.Region)))).Where(x => x.Entry != null)
-            .Select(x => (x.Roots, Entry: x.Entry!)).ToArray();
+        (string[] Roots, Entry Entry)[] peers = priority.Where(peer => peer.Region != item.Region)
+            .Select(peer => (peer.Roots, Entry: Match(Catalog.ByName(peer.Region))))
+            .Where(x => x.Entry != null).ToArray()!;
         bool shareable = settings.Game.CanShare(entry);
         plan = new(shareable, shareable && peers.Any(x => settings.Game.CanShare(x.Entry)),
             Catalog.Sdk(item.Region, entry.Name), Match(Catalog.Downloads) ?? entry, peers);
@@ -34,14 +34,16 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         public bool CanLink => Shareable || Own && Native.Stat(Path!).Links == 1;
     }
 
-    public Source Find(SwitchItem item, Entry entry, bool publishShared = false)
+    public Source Find(SwitchItem item, Entry entry, bool publishShared = false, CancellationToken token = default)
     {
-        if (OperationMetrics.Active.Value is { } metrics) metrics.Lookups++;
-        var plan = Prepare(item, entry);
+        if (OperationMetrics.Active.Value is { } metrics) Interlocked.Increment(ref metrics.Lookups);
+        Plan plan;
+        lock (plans) plan = Prepare(item, entry);
+        bool Matches(string path) => hashes.Matches(path, entry, cancellation: token);
         string stage = Paths.Safe(item.Stage, entry.Name, out bool staged);
         Source Found(string path, bool own = false, bool reuseStage = false) =>
             new(path, stage, entry, plan.Common, plan.Shareable, own, reuseStage);
-        if (staged && hashes.Matches(stage, entry))
+        if (staged && Matches(stage))
         {
             if (plan.Shareable) return Found(stage, reuseStage: true);
             // Only the matching live file will lose its other name during backup cleanup.
@@ -52,7 +54,7 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         }
         if (plan.Common)
         {
-            var (pooled, file) = hashes.OpenForScan(settings.SharedDir, WorkspaceLayout.ObjectName(entry.Md5), entry, default);
+            var (pooled, file) = hashes.OpenForScan(settings.SharedDir, WorkspaceLayout.ObjectName(entry.Md5), entry, token);
             using (file)
             {
                 if (publishShared && file?.TryPublishLink(stage) == true) return Found(stage, reuseStage: true);
@@ -60,19 +62,22 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
             }
         }
         string own = Paths.Safe(item.Root, entry.Name);
-        if (hashes.Matches(own, entry)) return Found(own, own: !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase));
+        // During estimation prefer the first client's verified copy. Publication still checks the live source.
+        bool peerFirst = !publishShared && plan.Common && plan.Sdk == null && item.Region != priority[0].Region;
+        if (!peerFirst && Matches(own)) return Found(own, own: !entry.Name.Equals("config.ini", StringComparison.OrdinalIgnoreCase));
         if (plan.Sdk is { } sdk)
         {
             string path = sdkCache.FilePath(sdk, entry);
-            if (!hashes.Matches(path, entry)) throw new IOException("登录组件缓存校验失败，请重新检查更新。");
+            if (!Matches(path)) throw new IOException("登录组件缓存校验失败，请重新检查更新。");
             return Found(path);
         }
         foreach (var (roots, candidate) in plan.Peers)
             foreach (string root in roots)
             {
                 string path = Paths.Safe(root, candidate.Name);
-                if (hashes.Matches(path, entry)) return Found(path);
+                if (Matches(path)) return Found(path);
             }
+        if (peerFirst && Matches(own)) return Found(own, own: true);
         var download = plan.Download;
         if (download.Name != entry.Name) download = download with { Name = entry.Name };
         return new(null, stage, download, plan.Common, plan.Shareable);

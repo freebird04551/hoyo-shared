@@ -50,8 +50,9 @@ public sealed class Engine : IDisposable
         IReadOnlyList<PatchPlan> applied = [];
         if (!readiness.Values.All(value => value) || transaction != null)
         {
-            OperationMetrics.Active.Value?.Next("plan");
+            OperationMetrics.Active.Value?.Next("transaction");
             transaction = Transactions.Begin(readiness, transaction);
+            OperationMetrics.Active.Value?.Next("patchPlan");
             var sources = new PreparationSources(c, transaction, catalog, hashes, sdkCache);
             progress.Report("规划共享资源局部更新…", true);
             var patches = PatchPlanner.Create(c, catalog, hashes, transaction, ct);
@@ -105,14 +106,16 @@ public sealed class Engine : IDisposable
         progress.Report("检查更新所需空间…", true);
         var catalog = sources.Catalog;
         var targets = PatchTargets(patches);
-        var plan = clients.CreatePlan(transaction, sources, targets);
+        OperationMetrics.Active.Value?.Next("runtimeScan");
+        var plan = await clients.CreatePlan(transaction, sources, targets);
+        OperationMetrics.Active.Value?.Next("spaceCheck");
         Transactions.CheckSpace(checked(plan.RequiredBytes + patches.Sum(patch => patch.UndoBytes)));
         OperationMetrics.Active.Value?.Next("patch");
         var applied = await Transactions.ApplyPatches(transaction, patches, hashes, catalog["cn"]);
         if (applied.Count != patches.Count)
         {
             targets = PatchTargets(applied);
-            plan = clients.CreatePlan(transaction, sources, targets);
+            plan = await clients.CreatePlan(transaction, sources, targets);
             Transactions.CheckSpace(plan.RequiredBytes);
         }
         foreach (var (region, name) in targets)

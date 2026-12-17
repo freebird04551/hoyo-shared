@@ -9,7 +9,7 @@ internal sealed class VerificationProgress(Action<string> report)
     readonly Dictionary<Entry, long> active = new(ReferenceEqualityComparer.Instance);
     string? phase;
     int index, count;
-    long completed, total;
+    long completed, total, started;
     Entry? current;
 
     public void Start(string label, IReadOnlyCollection<Entry> files)
@@ -17,6 +17,7 @@ internal sealed class VerificationProgress(Action<string> report)
         lock (timer)
         {
             phase = label; index = 0; count = files.Count; completed = 0;
+            started = Stopwatch.GetTimestamp();
             total = files.Sum(x => x.Size); active.Clear(); current = null; Emit(true);
         }
     }
@@ -53,7 +54,7 @@ internal sealed class VerificationProgress(Action<string> report)
         if (!force && timer.Elapsed < TimeSpan.FromSeconds(1)) return;
         long bytes = completed + active.Values.Sum();
         string file = current == null ? "" : $" · {current.Name}（当前文件 {active[current] / 1048576.0:F1}/{current.Size / 1048576.0:F1} MiB）";
-        report($"{phase}：{index}/{count} 文件 · {bytes / 1073741824.0:F2}/{total / 1073741824.0:F2} GiB（{(total == 0 ? 100 : bytes * 100.0 / total):F1}%）{file}");
+        report($"{phase}：{index}/{count} 文件 · {bytes / 1073741824.0:F2}/{total / 1073741824.0:F2} GiB（{(total == 0 ? 100 : bytes * 100.0 / total):F1}%）{StageProgress.Rate(bytes, total, started)}{file}");
         timer.Restart();
     }
 }

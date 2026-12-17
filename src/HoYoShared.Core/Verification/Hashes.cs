@@ -53,7 +53,7 @@ public sealed class Hashes : IDisposable
             }
         }
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(256 * 1024);
         try
         {
             long read = 0;

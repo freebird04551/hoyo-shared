@@ -99,6 +99,14 @@ internal static class StageFeedbackTests
         counter.Bytes(new string('x', 300), 25, 100, true);
         tests.Check("Current-file byte progress retains the enclosing count percentage before long paths", messages[^1].StartsWith("空间估算 50.0% · 1/2 项 · 当前 25.0%"));
         counter.EndStage();
+        counter.StartCount("空间估算", 2, "项", 4L << 30);
+        counter.Advance("first", 1L << 30);
+        counter.Report("sample", true);
+        tests.Check("Estimation uses logical bytes for large files and reports speed and ETA only with a sample",
+            messages[^1].StartsWith("空间估算 25.0% · 1/2 项 · 1.00/4.00 GiB")
+            && StageProgress.Rate(1L << 30, 4L << 30, System.Diagnostics.Stopwatch.GetTimestamp() - 2 * System.Diagnostics.Stopwatch.Frequency).Contains("MiB/s · 约剩")
+            && StageProgress.Rate(0, 0, 0) == "");
+        counter.EndStage();
         counter.StartCount("整理共享资源", 0, "组");
         tests.Check("An empty shared-resource plan has a finite zero-work completion", messages[^1] == "整理共享资源 100.0% · 0/0 组");
         counter.EndStage();

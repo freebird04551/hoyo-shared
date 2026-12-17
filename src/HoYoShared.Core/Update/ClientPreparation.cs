@@ -195,7 +195,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             originals[name] = originals.GetValueOrDefault(name) + "|" + ClientProof.Stamp(target, path);
         }
     }
-    public UpdatePlan CreatePlan(Transaction transaction, PreparationSources sources, HashSet<(string Client, string Name)> patchTargets)
+    public async Task<UpdatePlan> CreatePlan(Transaction transaction, PreparationSources sources, HashSet<(string Client, string Name)> patchTargets)
     {
         int runtimeCount = 0;
         progress.Report("空间估算：收集运行文件清单…", true);
@@ -210,40 +210,52 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             }
             return (Item: item, Files: sources.Catalog.Files(item.Region), Runtime: runtime.DrainToImmutable());
         }).ToArray();
+        OperationMetrics.Active.Value?.Next("estimate", from: "runtimeScan");
         var materialized = new HashSet<(string, long)>();
-        PlannedFile Observe(SwitchItem item, Entry entry)
+        // Probe in parallel, then charge each shared rebuild once in manifest order.
+        PlannedFile Estimate(Entry entry, PreparationSources.Source? probe)
         {
-            if (patchTargets.Contains((item.Region, entry.Name)))
-                return new(entry, FilePreparation.Patch, 0);
-            var source = sources.Find(item, entry);
+            ct.ThrowIfCancellationRequested();
+            if (probe is not { } source) return new(entry, FilePreparation.Patch, 0);
             var preparation = source.Path == null ? FilePreparation.Rebuild : FilePreparation.Reuse;
             if (source.ReuseStage || source.Path != null && source.CanLink
                 || source.Shareable && !materialized.Add((entry.Md5, entry.Size)))
                 return new(entry, preparation, 0);
-            long bytes = source.Path != null ? entry.Size
-                : resources.Rebuilds.AdditionalBytes(source.Entry, source.Stage);
-            return new(entry, preparation, bytes);
+            return new(entry, preparation, source.Path != null ? entry.Size
+                : resources.Rebuilds.AdditionalBytes(source.Entry, source.Stage));
         }
         var clients = ImmutableArray.CreateBuilder<PlannedClient>(planned.Length);
-        progress.StartCount("空间估算", planned.Sum(plan => plan.Files.Length + plan.Runtime.Length), "项");
+        var io = resources.Scheduler;
+        var observed = new PreparationSources.Source?[VerificationScan.BatchSize];
+        var options = new ParallelOptions { CancellationToken = ct };
+        progress.StartCount("空间估算", checked(runtimeCount + planned.Sum(plan => plan.Files.Length)), "项",
+            planned.Sum(plan => plan.Files.Sum(e => e.Size) + plan.Runtime.Sum(f => f.Length)));
         try
         {
-            foreach (var plan in planned)
+            foreach (var (item, entries, runtime) in planned)
             {
-                var files = ImmutableArray.CreateBuilder<PlannedFile>(plan.Files.Length);
-                foreach (var entry in plan.Files)
+                bool sequential = io.HasSeekPenalty(item.Root);
+                var files = ImmutableArray.CreateBuilder<PlannedFile>(entries.Length);
+                for (int start = 0; start < entries.Length; start += observed.Length)
+                {
+                    int count = Math.Min(observed.Length, entries.Length - start);
+                    options.MaxDegreeOfParallelism = sequential ? 1 : Math.Min(io.Policy.Files, io.Policy.Decode);
+                    await Parallel.ForAsync(0, count, options, (i, token) =>
+                    {
+                        context.BeforeWrite();
+                        var entry = entries[start + i];
+                        observed[i] = patchTargets.Contains((item.Region, entry.Name)) ? null : sources.Find(item, entry, token: token);
+                        progress.Advance($"已核对：{entry.Name}", entry.Size);
+                        return ValueTask.CompletedTask;
+                    });
+                    for (int i = 0; i < count; i++) files.Add(Estimate(entries[start + i], observed[i]));
+                }
+                foreach (var file in runtime)
                 {
                     context.BeforeWrite();
-                    progress.Report($"核对更新文件：{entry.Name}");
-                    files.Add(Observe(plan.Item, entry));
-                    progress.Advance($"已核对：{entry.Name}");
+                    progress.Advance($"已核对运行文件：{file.Name}", file.Length);
                 }
-                foreach (var file in plan.Runtime)
-                {
-                    context.BeforeWrite();
-                    progress.Advance($"已核对运行文件：{file.Name}");
-                }
-                clients.Add(new(plan.Item, files.MoveToImmutable(), plan.Runtime));
+                clients.Add(new(item, files.MoveToImmutable(), runtime));
             }
         }
         finally { progress.EndStage(); }

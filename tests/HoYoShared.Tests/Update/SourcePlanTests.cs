@@ -34,7 +34,7 @@ internal static class SourcePlanTests
             sources.Catalog.Files("cn") == sources.Catalog.Files("cn")
             && sources.Catalog.ByName("global")[settings.Game.Normalize(cn.Name)] == global
             && sources.Catalog.Sdk("bili", login.Name) == sdk);
-        var plan = clients.CreatePlan(transaction, sources, []);
+        var plan = await clients.CreatePlan(transaction, sources, []);
         var missing = sources.Find(item, global);
         tests.Check("A source plan records sharing eligibility without caching missing files", missing is { Path: null, Common: true });
         var verified = new HashSet<(string Client, string Name)>();
@@ -53,20 +53,29 @@ internal static class SourcePlanTests
         Write(national, bytes);
         tests.Check("The preparation phase finds a peer file created after space estimation", Paths.Equal(sources.Find(item, global).Path!, national));
         tests.Check("Execution source lookups leave estimated rebuild targets unchanged", plan.RebuildTargets().Contains(global));
-        var reused = clients.CreatePlan(transaction, sources, []);
+        var reused = await clients.CreatePlan(transaction, sources, []);
         tests.Check("Re-estimation returns a new reuse plan and still budgets independent SDK copies",
             !reused.RebuildTargets().Any() && reused.RequiredBytes == login.Size
             && plan.RebuildTargets().SequenceEqual([cn, global]) && plan.RequiredBytes == cn.Size + login.Size);
         Write(national, [4, 5, 6]); File.SetLastWriteTimeUtc(national, DateTime.UtcNow.AddSeconds(1));
         tests.Check("Reused source plans still reject changed peer contents", sources.Find(item, global).Path == null);
-        var fallback = clients.CreatePlan(transaction, sources, []);
+        var fallback = await clients.CreatePlan(transaction, sources, []);
         tests.Check("Fallback re-estimation restores missing targets without changing the verified plan",
             fallback.RebuildTargets().SequenceEqual([cn, global]) && !reused.RebuildTargets().Any()
             && fallback.RequiredBytes == cn.Size + login.Size && reused.RequiredBytes == login.Size);
-        var pendingPatch = clients.CreatePlan(transaction, sources, [("cn", cn.Name), ("global", global.Name)]);
-        var otherClient = clients.CreatePlan(transaction, sources, [("cn", global.Name)]);
+        var pendingPatch = await clients.CreatePlan(transaction, sources, [("cn", cn.Name), ("global", global.Name)]);
+        var otherClient = await clients.CreatePlan(transaction, sources, [("cn", global.Name)]);
         tests.Check("A matching relative patch name on another client does not suppress reconstruction",
             otherClient.Clients.Single(x => x.Item == item).Files.Single().Preparation == FilePreparation.Rebuild);
+        var repeated = Enumerable.Range(0, VerificationScan.BatchSize + 2)
+            .Select(i => cn with { Name = cn.Name + i + ".blk" }).ToList();
+        var batch = new Dictionary<string, Manifest>(metadata) { ["cn"] = new() { Entries = repeated } };
+        var ordered = await clients.CreatePlan(transaction, new(settings, transaction, new(settings, batch), hashes, sdkCache),
+            [("cn", repeated[^1].Name)]);
+        var charges = ordered.Clients[0].Files;
+        tests.Check("Parallel probes keep manifest order and charge duplicate rebuilds once across batch boundaries",
+            charges.Select(f => f.Entry).SequenceEqual(repeated) && charges[0].WriteBytes == cn.Size
+            && charges.Skip(1).All(f => f.WriteBytes == 0) && charges[^1].Preparation == FilePreparation.Patch);
         var key = (global.Md5, global.Chunks[0].Size);
         var unverified = new ChunkDemand(pendingPatch.Clients, verified, default);
         tests.Check("Unverified patches remain conservative rebuild targets and do not charge reconstruction bytes",
@@ -81,9 +90,31 @@ internal static class SourcePlanTests
         tests.Check("Patch verification never excludes an ordinary rebuild of the same file",
             new ChunkDemand(fallback.Clients, verified, default).Frequency[key] == 2);
         string own = Paths.Safe(item.Root, global.Name), staged = Paths.Safe(item.Stage, global.Name);
+        Write(national, bytes);
+        Write(own, bytes);
+        using (var stop = new CancellationTokenSource())
+        {
+            int reads = 0;
+            using var cold = new Hashes(settings.DataDir, progress: (entry, done) =>
+            {
+                if (entry == login || done == 0) return;
+                Interlocked.Increment(ref reads);
+                if (entry == global) stop.Cancel();
+            });
+            var peer = new PreparationSources(settings, transaction, sources.Catalog, cold, sdkCache);
+            var planner = new ClientPreparation(new(settings, _ => { }, stop.Token, official), resources, new(context));
+            var shared = await planner.CreatePlan(transaction, peer, []);
+            tests.Check("Space estimation hashes one verified copy of a common file without publishing it",
+                reads == 1 && !shared.RebuildTargets().Any() && !File.Exists(staged));
+            Native.DeleteName(national);
+            tests.Check("A vanished common source triggers a fresh local check and cancellation drains the reader",
+                await TestRun.FailsWithAsync(() => planner.CreatePlan(transaction, peer, [("cn", cn.Name)]), e => e is OperationCanceledException)
+                && stop.IsCancellationRequested && reads == 2);
+            using var released = File.Open(own, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
         tests.Check("A missing stage subtree is observed without creating its directories",
             Paths.Safe(item.Stage, global.Name, out bool present) == staged && !present && !Directory.Exists(item.Stage));
-        Write(own, bytes); Write(staged, bytes);
+        Write(staged, bytes);
         tests.Check("A later stage lookup sees the new file", Paths.Safe(item.Stage, global.Name, out present) == staged && present);
         tests.Check("A reused plan prefers a newly verified staged file", Paths.Equal(sources.Find(item, global).Path!, staged));
         Native.DeleteName(staged);
@@ -117,7 +148,7 @@ internal static class SourcePlanTests
         string Stage(string name) => Path.Combine(item.Stage, "UserData", name);
         Write(Live("removed"), [0]); Write(Stage("removed"), [0]);
         Write(Live("changed"), [0]); Write(staged, bytes);
-        var runtimePlan = clients.CreatePlan(transaction, sources, []).Clients.Single(x => x.Item == item);
+        var runtimePlan = (await clients.CreatePlan(transaction, sources, [])).Clients.Single(x => x.Item == item);
         tests.Check("Runtime plan contains the original names and sizes", runtimePlan.RuntimeBytes == 2 && runtimePlan.Runtime.Length == 2);
         Native.DeleteName(Live("removed"));
         Write(Live("added"), bytes); Write(Live("changed"), [4, 5]);

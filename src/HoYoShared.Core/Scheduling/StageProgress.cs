@@ -10,14 +10,15 @@ internal sealed class StageProgress(Action<string> report)
     string? stage;
     string unit = "文件";
     int completedItems, totalItems;
-    long completedBytes, totalBytes;
-    public void StartPreparation(string client, IReadOnlyCollection<Entry> files) => Start("准备" + client, files.Count, files.Sum(x => x.Size), "文件");
-    public void StartCount(string label, int count, string unit) => Start(label, count, 0, unit);
-    void Start(string label, int count, long bytes, string unit)
+    long completedBytes, totalBytes, started;
+    public void StartPreparation(string client, IReadOnlyCollection<Entry> files) =>
+        StartCount("准备" + client, files.Count, "文件", files.Sum(x => x.Size), showRate: false);
+    public void StartCount(string label, int count, string unit, long bytes = 0, bool showRate = true)
     {
         lock (gate)
         {
             stage = label;
+            started = showRate && bytes > 0 ? Stopwatch.GetTimestamp() : 0;
             this.unit = unit;
             completedItems = 0;
             completedBytes = 0;
@@ -57,13 +58,23 @@ internal sealed class StageProgress(Action<string> report)
     {
         lock (gate) if (force || Due) Emit(message);
     }
+    // Logical throughput includes reuse and cache hits, not just physical reads.
+    internal static string Rate(long done, long total, long started)
+    {
+        double seconds = Stopwatch.GetElapsedTime(started).TotalSeconds;
+        if (seconds < 1 || done < 1048576 || done >= total) return "";
+        double speed = done / seconds;
+        return $" · 处理 {speed / 1048576:F1} MiB/s · 约剩 {Math.Ceiling((total - done) / speed):F0} 秒";
+    }
     void Emit(string message)
     {
         if (stage != null)
         {
             double percent = completedItems == totalItems ? 100 : Math.Min(99.9,
                 totalBytes > 0 ? completedBytes * 100.0 / totalBytes : completedItems * 100.0 / totalItems);
-            message = $"{stage} {percent:F1}% · {completedItems}/{totalItems} {unit}" + (message.Length == 0 ? "" : " · " + message);
+            string size = started == 0 ? ""
+                : $" · {completedBytes / 1073741824.0:F2}/{totalBytes / 1073741824.0:F2} GiB{Rate(completedBytes, totalBytes, started)}";
+            message = $"{stage} {percent:F1}% · {completedItems}/{totalItems} {unit}{size}" + (message.Length == 0 ? "" : " · " + message);
         }
         report(message);
         timer.Restart();
