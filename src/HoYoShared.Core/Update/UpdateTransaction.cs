@@ -155,44 +155,61 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         context.TransactionBoundary("manifest-published");
         return files;
     }
-    void CheckRollback(Transaction t, SwitchItem item, string root)
+    void CheckRollback(Transaction t, SwitchItem item, Dictionary<string, Native.FileStamp> verified,
+        (bool Switched, string? BackupId)? before = null)
     {
+        string root = before?.Switched == true ? item.Root : item.Stage;
+        string original = before?.BackupId != null ? item.Backup : item.Root;
         using var guard = Native.HoldDirectory(root, item.StageId);
+        using var sourceGuard = item.OriginalId == null ? null : Native.HoldDirectory(original, item.OriginalId);
         var proof = t.Proofs?[item.Region];
-        var files = proof == null ? null : CheckManifest(item, proof, read: true)
+        var files = proof == null || before == null ? null : CheckManifest(item, proof, read: true)
             .ToDictionary(e => e.Name, StringComparer.OrdinalIgnoreCase);
         foreach (string path in Paths.Files(root))
         {
             string name = Path.GetRelativePath(root, path).Replace('\\', '/');
             if (name == WorkspaceLayout.StageMarker) continue;
             if (proof == null) throw new IOException("旧事务缺少切换前的文件记录，请保留目录并用原版本恢复。");
-            if (name.Equals("config.ini", StringComparison.OrdinalIgnoreCase) && ClientProof.ConfigHash(root) == proof.ConfigDigest) continue;
-            if (files!.TryGetValue(name, out var entry))
+            bool intact;
+            if (files?.GetValueOrDefault(name) is { } entry)
             {
+                var stamp = Native.TryStamp(path, confirmPath: true) ?? throw new IOException("恢复时文件已移走：" + path);
+                verified.Add(name, stamp);
                 // In-process rollback still owns the verified patch handles and may already be cancelled.
-                if (originalClients.Count != 0 || Hashes.Digest(path, ct) == entry.Md5) continue;
+                intact = originalClients.Count != 0 || Hashes.Digest(path, ct) == entry.Md5;
             }
-            else if (proof.Originals.TryGetValue(name, out var stamps))
+            else if (verified.TryGetValue(name, out var prior))
+                intact = Native.TryStamp(path, confirmPath: true) == prior;
+            else
             {
-                using var file = Native.TryOpenReadFile(path);
-                if (file != null && stamps.EndsWith("|" + ClientProof.Stamp(file, path), StringComparison.Ordinal)) continue;
+                bool config = name.Equals("config.ini", StringComparison.OrdinalIgnoreCase);
+                string source = Paths.ReadPath(original, name);
+                using var old = item.OriginalId == null ? null : Native.TryOpenReadFile(source);
+                string? stamp = old == null ? null : ClientProof.Stamp(old, source);
+                using var copy = config ? null : Native.TryOpenReadFile(path);
+                string? expected = config
+                    ? proof.Originals.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value
+                    : proof.Originals.GetValueOrDefault(name);
+                intact = config ? stamp == expected && ClientProof.ConfigHash(root) == proof.ConfigDigest
+                    : copy != null && stamp + "|" + ClientProof.Stamp(copy, path) == expected;
             }
-            throw new IOException("恢复目录中有新增或修改的文件，请先另存并移出：" + path);
+            if (!intact) throw new IOException("恢复时原件或副本发生变化，请先另存并移出此副本：" + path);
         }
     }
     void RollbackDirectories(Transaction t)
     {
         patches.ValidateJournal(t.Id);
-        var plan = t.Items.AsEnumerable().Reverse().Select(x => (x, RollbackState(t, x))).ToArray();
+        var plan = t.Items.AsEnumerable().Reverse()
+            .Select(x => (x, RollbackState(t, x), new Dictionary<string, Native.FileStamp>())).ToArray();
         progress.Report("正在恢复上次未完成的更新，请稍候…", true);
-        foreach (var (x, state) in plan)
+        foreach (var (x, state, verified) in plan)
         {
             progress.Report("恢复目录：" + c.Game.Client(x.Region).Name, true);
             if (RollbackState(t, x) != state) throw new IOException("恢复期间目录发生变化，已停止切换。");
-            CheckRollback(t, x, state.Switched ? x.Root : x.Stage);
+            CheckRollback(t, x, verified, state);
         }
         // Check the whole group before any rename, then recheck each client at the move.
-        foreach (var (x, state) in plan)
+        foreach (var (x, state, _) in plan)
         {
             // Cancellation can initiate rollback. Only the game process guard may stop it.
             context.IdleCheck();
@@ -209,6 +226,8 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 context.TransactionBoundary("restored");
             }
         }
+        // Catch late writes before dropping the proofs, without hashing game assets twice.
+        foreach (var (x, _, verified) in plan) CheckRollback(t, x, verified);
         ConfirmTransaction(t);
         ValidateBuilding(t);
         Json.Write(c.Layout.TransactionFile, t with { Phase = "building", Proofs = null, ProofDigest = null }, durable: true);

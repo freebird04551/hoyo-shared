@@ -146,6 +146,9 @@ internal static class CrashRecoveryTests
     static async Task CheckRecoveryEvidence(string root, TestRun tests)
     {
         var switched = Prepare(Path.Combine(root, "SwitchedEdits"), "genshin");
+        string cn = switched.ClientDirectory("cn");
+        File.WriteAllText(Path.Combine(cn, "only.png"), "unique");
+        File.Move(Path.Combine(cn, "config.ini"), Path.Combine(cn, "Config.ini"));
         Interrupt(switched, "switched");
         var switching = Transaction.Read(switched.Layout)!;
         var item = switching.Items[0];
@@ -159,6 +162,16 @@ internal static class CrashRecoveryTests
             tests.Check("A legacy rollback cannot discard files from a previously switched client",
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(prefs) && Directory.Exists(item.Backup));
             Json.Write(switched.Layout.TransactionFile, switching);
+            string original = Path.Combine(item.Backup, "only.png"), copy = Path.Combine(item.Root, "only.png");
+            File.Delete(original);
+            tests.Check("Rollback preserves the only surviving photo before moving any directory",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(copy) == "unique"
+                && Transaction.Read(switched.Layout)?.ProofDigest == switching.ProofDigest);
+            File.WriteAllText(original, "edited");
+            tests.Check("Rollback preserves both versions when the original has changed",
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(copy) == "unique"
+                && File.ReadAllText(original) == "edited");
+            File.Move(copy, Path.Combine(switched.Root, "saved-original.png"));
             File.WriteAllText(photo, "photo");
             tests.Check("A switched client with new personal files stays in place during recovery",
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(photo) == "photo"
@@ -169,7 +182,8 @@ internal static class CrashRecoveryTests
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(prefs) == "edited");
             File.Move(prefs, Path.Combine(switched.Root, "saved.txt"));
         }
-        tests.Check("Saving conflicting copies permits a safe retry", await Resume(switched));
+        tests.Check("Saving conflicting copies permits a safe retry", await Resume(switched)
+            && File.ReadAllText(Path.Combine(item.Root, "only.png")) == "edited");
 
         var replaced = Prepare(Path.Combine(root, "ReplacedManagedBackup"), "genshin");
         Interrupt(replaced, "committed");
@@ -252,6 +266,24 @@ internal static class CrashRecoveryTests
 
     static async Task CheckInterruptedRecovery(string root, TestRun tests)
     {
+        foreach (string name in new[] { "late.png", "keep.txt", "unchanged.dll", "config.ini" })
+        {
+            var workspace = Prepare(Path.Combine(root, "LateRollback", name), "genshin");
+            Interrupt(workspace, "switched");
+            var switching = Transaction.Read(workspace.Layout)!;
+            var item = switching.Items[0];
+            string live = Path.Combine(item.Root, name), copy = Path.Combine(item.Stage, name);
+            string edit = Path.Combine(workspace.Root, "edit");
+            File.WriteAllText(edit, "late edit");
+            using var engine = TestFixtures.CreateIdleEngine(workspace);
+            engine.Context.IdleCheck = () => { if (File.Exists(edit)) File.Move(edit, live, true); };
+            tests.Check("Rollback preserves late writes after preflight to " + name,
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllText(copy) == "late edit"
+                && Transaction.Read(workspace.Layout) is { Phase: "switching" } saved && saved.ProofDigest == switching.ProofDigest);
+            File.Move(copy, edit);
+            tests.Check("Recovery resumes after saving late changes to " + name, await Resume(workspace));
+        }
+
         var settings = Prepare(Path.Combine(root, "RepeatedInterruption"), "genshin");
         var original = settings.Clients.ToDictionary(x => x.Id, x => Native.Stat(x.Directory).Id);
         Interrupt(settings, "switched");
