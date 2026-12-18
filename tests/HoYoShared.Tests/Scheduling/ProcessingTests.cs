@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.AccessControl;
 using HoYoShared.Core;
 
 internal static class ProcessingTests
@@ -23,6 +24,29 @@ internal static class ProcessingTests
                 TestRun.FailsWith<System.ComponentModel.Win32Exception>(() => Native.Copy(source, target,
                     published: _ => throw new Exception("Unexpected publication")))
                 && File.ReadAllText(target) == "old destination" && !Directory.EnumerateFiles(root, "*.copy").Any());
+        string alias = Path.Combine(root, "alias.bin");
+        tests.Check("Runtime publication rejects a linked temporary copy without deleting its alias",
+            TestRun.FailsWith<IOException>(() => Native.Copy(source, target, progress: (done, total) =>
+            {
+                if (done == total) Native.Link(Directory.EnumerateFiles(root, "*.copy").Single(), alias);
+            }, published: _ => throw new Exception("Unexpected publication")))
+            && File.ReadAllText(target) == "old destination" && File.ReadAllBytes(alias).SequenceEqual(content)
+            && !Directory.EnumerateFiles(root, "*.copy").Any());
+        var staged = new FileInfo(Path.Combine(root, "staged.bin"));
+        Action? restore = null;
+        try
+        {
+            tests.Check("An unreadable runtime file cannot receive a proof after rename",
+                TestRun.FailsWith(() => Native.Copy(source, staged.FullName, progress: (done, total) =>
+                {
+                    if (done != total) return;
+                    var temp = new FileInfo(Directory.EnumerateFiles(root, "*.copy").Single());
+                    restore = TestDirectory.DenyAccess(temp.GetAccessControl(), acl => (File.Exists(temp.FullName) ? temp : staged).SetAccessControl(acl),
+                        FileSystemRights.ReadData);
+                }, published: _ => throw new Exception("Unexpected proof")), e => e is System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
+                && staged.Exists && File.ReadAllBytes(source).SequenceEqual(content));
+        }
+        finally { if (staged.Exists) restore?.Invoke(); }
         string? temporary = null;
         Native.Copy(source, target, progress: (_, _) => temporary ??= Directory.EnumerateFiles(root, "*.copy").Single(),
             published: _ => File.WriteAllText(temporary!, "new owner"));

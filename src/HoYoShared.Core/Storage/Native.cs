@@ -288,7 +288,7 @@ public static partial class Native
             if (!copied)
                 throw new Win32Exception(code);
             if (published == null) { Replace(tmp, target); return; }
-            using var copy = OpenForDeletion(tmp);
+            using var copy = Open(tmp, 0x10080, 0x00200000, share: 1); // DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ
             string id = ConfirmPrivateFile(copy, tmp, copiedId ?? throw new IOException("无法确认复制文件身份：" + target));
             Rename(copy, target, 0x41);
             tmp = null;
