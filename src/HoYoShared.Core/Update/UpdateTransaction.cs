@@ -415,10 +415,14 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     if (pin != null) unlinked[expected] = Native.Stamp(pin).Fingerprint;
                     return;
                 }
-                string copy = Paths.Safe(item.Root, name);
-                using var target = File.OpenHandle(copy, FileMode.Open, FileAccess.Read, FileShare.Read);
-                string current = ClientProof.Stamp(held, path);
                 bool config = name.Equals("config.ini", StringComparison.OrdinalIgnoreCase);
+                string copy = config ? Paths.Safe(item.Root, name) : Paths.ReadPath(item.Root, name);
+                // For runtime files Stamp confirms the final path on the same handle that guards deletion.
+                if (!config && (Native.IsReparsePoint(copy) || !Paths.Equal(Paths.Canonical(item.Root), item.Root)))
+                    throw new IOException("运行文件路径异常：" + copy);
+                using var target = config ? File.OpenHandle(copy, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    : Native.TryOpenReadFile(copy, allowRename: false) ?? throw new IOException("运行文件丢失：" + copy);
+                string current = ClientProof.Stamp(held, path);
                 int split = expected.IndexOf('|');
                 bool copyIntact = config ? ClientProof.ConfigHash(item.Root) == proof.ConfigDigest
                     : split > 0 && expected.AsSpan(split + 1).SequenceEqual(ClientProof.Stamp(target, copy));

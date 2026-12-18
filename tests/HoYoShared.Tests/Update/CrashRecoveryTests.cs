@@ -594,14 +594,39 @@ internal static class CrashRecoveryTests
         tests.Check("Update completes after unlocking the transaction file", await Resume(blocked));
 
         var locked = Prepare(Path.Combine(root, "LockedBackup"), "genshin");
+        foreach (var client in locked.Clients)
+            FixtureBytes.Write(Path.Combine(client.Directory, "UserData", "save.txt"), "personal data");
         Interrupt(locked, "committed");
         var backup = Transaction.Read(locked.Layout)!.Items[0];
-        string file = Path.Combine(backup.Backup, "keep.txt");
+        string live = Path.Combine(backup.Root, "UserData"), saved = live + ".saved";
+        string file = Path.Combine(backup.Backup, "UserData", "save.txt");
+        using (File.Open(Path.Combine(live, "save.txt"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        using (var engine = TestFixtures.CreateIdleEngine(locked))
+            tests.Check("A concurrent writer on the live runtime copy blocks backup cleanup",
+                TestRun.FailsWith(engine.Transactions.Recover, e => e is IOException or Win32Exception { NativeErrorCode: 32 })
+                && File.ReadAllText(file) == "personal data" && Transaction.Read(locked.Layout)?.Phase == "committed");
         using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var engine = new Engine(locked, _ => { }))
             tests.Check("A real sharing violation during cleanup preserves the locked file and committed journal",
                 TestRun.FailsWith(engine.Transactions.Recover, e => e is Win32Exception { NativeErrorCode: 32 })
                 && File.ReadAllText(file) == "personal data" && Transaction.Read(locked.Layout)?.Phase == "committed");
+        try
+        {
+            bool retiring = false;
+            using var engine = TestFixtures.CreateIdleEngine(locked, report: message => retiring |= message.StartsWith("清理本次更新备份"));
+            engine.Context.IdleCheck = () =>
+            {
+                if (!retiring || Directory.Exists(saved)) return;
+                Directory.Move(live, saved);
+                TestDirectory.CreateJunction(live, saved);
+            };
+            tests.Check("A live parent redirected after inventory preserves the runtime backup and journal",
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && Native.IsReparsePoint(live)
+                && File.ReadAllText(file) == "personal data" && File.ReadAllText(Path.Combine(saved, "save.txt")) == "personal data"
+                && Transaction.Read(locked.Layout)?.Phase == "committed");
+        }
+        finally { if (Native.IsReparsePoint(live)) Directory.Delete(live); }
+        Directory.Move(saved, live);
         tests.Check("Update completes after releasing the backup file lock", await Resume(locked));
 
         var denied = Prepare(Path.Combine(root, "DeniedSwitch"), "genshin");
