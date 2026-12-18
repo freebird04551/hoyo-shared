@@ -40,9 +40,9 @@ internal static class CrashRecoveryTests
                 await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && Hashes.Digest(marker) == original
                 && !File.Exists(adoption.Layout.TransactionFile));
         }
-        foreach (bool replace in new[] { false, true })
+        foreach (var (replace, value) in new[] { (false, "external edit"), (true, "external edit"), (true, "personal data") })
         {
-            var workspace = Prepare(Path.Combine(temporaryRoot, "RuntimeProof" + replace), "genshin");
+            var workspace = Prepare(Path.Combine(temporaryRoot, "RuntimeProof" + replace + value), "genshin");
             string stagedCopy = Path.Combine(workspace.Layout.Stage("cn"), "keep.txt");
             string personal = Path.Combine(workspace.ClientDirectory("cn"), "keep.txt");
             File.WriteAllText(Path.Combine(workspace.ClientDirectory("cn"), "empty.txt"), "");
@@ -53,12 +53,13 @@ internal static class CrashRecoveryTests
                 injected = true;
                 var time = File.GetLastWriteTimeUtc(stagedCopy);
                 if (replace) File.Move(stagedCopy, stagedCopy + ".saved");
-                File.WriteAllText(stagedCopy, "external edit");
+                File.WriteAllText(stagedCopy, value);
                 File.SetLastWriteTimeUtc(stagedCopy, time);
             });
-            tests.Check("A changed runtime copy cannot become its own proof before configuration, replace=" + replace,
+            tests.Check(value == "personal data" ? "Replacing a runtime copy with identical bytes and write time invalidates its proof"
+                : "A changed runtime copy cannot become its own proof before configuration, replace=" + replace,
                 await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && injected
-                && File.ReadAllText(personal) == "personal data" && File.ReadAllText(stagedCopy) == "external edit"
+                && File.ReadAllText(personal) == "personal data" && File.ReadAllText(stagedCopy) == value
                 && Transaction.Read(workspace.Layout)?.Phase == "building");
         }
         await CheckRecoveryGuards(temporaryRoot, tests);

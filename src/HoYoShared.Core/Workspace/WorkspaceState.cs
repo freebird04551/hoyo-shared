@@ -26,10 +26,10 @@ internal sealed record ClientProof(string Version, long ProgramSize, string Prog
         return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
     }
 
-    internal static string Stamp(Microsoft.Win32.SafeHandles.SafeFileHandle file, string path)
+    internal static string Stamp(Microsoft.Win32.SafeHandles.SafeFileHandle file, string path, Native.FileStamp? verified = null)
     {
         Native.ConfirmPath(file, path);
-        return Native.Stamp(file).Fingerprint + ":" + Native.FileUsn(file)?.Usn;
+        return (verified ?? Native.Stamp(file)).Fingerprint + ":" + Native.FileUsn(file)?.Usn;
     }
 }
 

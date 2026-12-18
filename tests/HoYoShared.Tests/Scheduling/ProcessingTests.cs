@@ -18,6 +18,16 @@ internal static class ProcessingTests
                 TestRun.FailsWith<OperationCanceledException>(() => Native.Copy(source, target, cancellation.Token, (_, _) => cancellation.Cancel()))
                 && File.ReadAllText(target) == "old destination" && !Directory.EnumerateFiles(root, "*.copy").Any());
         }
+        using (File.OpenRead(target))
+            tests.Check("Blocked runtime publication preserves the old file and removes the temporary copy",
+                TestRun.FailsWith<System.ComponentModel.Win32Exception>(() => Native.Copy(source, target,
+                    published: _ => throw new Exception("Unexpected publication")))
+                && File.ReadAllText(target) == "old destination" && !Directory.EnumerateFiles(root, "*.copy").Any());
+        string? temporary = null;
+        Native.Copy(source, target, progress: (_, _) => temporary ??= Directory.EnumerateFiles(root, "*.copy").Single(),
+            published: _ => File.WriteAllText(temporary!, "new owner"));
+        tests.Check("A reused temporary name is left alone after runtime publication",
+            File.ReadAllText(temporary!) == "new owner" && File.ReadAllBytes(target).SequenceEqual(content));
         File.SetAttributes(source, FileAttributes.ReadOnly);
         long copied = 0;
         Native.Copy(source, target, progress: (done, _) => copied = done);

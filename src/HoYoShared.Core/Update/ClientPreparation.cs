@@ -62,7 +62,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             if (!managed) yield return (file, name);
         }
     }
-    void Copy(string source, string target, string phase, Action<SafeFileHandle>? published = null)
+    void Copy(string source, string target, string phase, Action<SafeFileHandle, Native.FileStamp>? published = null)
     {
         context.BeforeWrite();
         string name = Path.GetFileName(source);
@@ -175,7 +175,8 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             using var source = Native.TryOpenReadFile(file.Path, allowRename: false) ?? throw new IOException("运行文件已移动：" + file.Path);
             string target = Paths.Safe(item.Stage, file.Name);
             string original = ClientProof.Stamp(source, file.Path);
-            Copy(file.Path, target, "保留运行文件", copy => originals[file.Name] = original + "|" + ClientProof.Stamp(copy, target));
+            Copy(file.Path, target, "保留运行文件", (copy, stamp) =>
+                originals[file.Name] = original + "|" + ClientProof.Stamp(copy, target, stamp));
             Native.ConfirmPath(source, file.Path);
         }
         progress.Report("写入客户端版本配置：" + info.Name, true);

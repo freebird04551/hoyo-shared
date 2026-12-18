@@ -251,11 +251,15 @@ public static partial class Native
         }
     }
     public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null,
-        Action<SafeFileHandle>? published = null)
+        Action<SafeFileHandle>? published = null) =>
+        Copy(source, target, token, progress, published == null ? null : (file, _) => published(file));
+
+    internal static void Copy(string source, string target, CancellationToken token, Action<long, long>? progress,
+        Action<SafeFileHandle, FileStamp>? published)
     {
         token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        string tmp = target + "." + Guid.NewGuid().ToString("N") + ".copy";
+        string? tmp = target + "." + Guid.NewGuid().ToString("N") + ".copy";
         string? copiedId = null;
         try
         {
@@ -285,14 +289,18 @@ public static partial class Native
                 throw new Win32Exception(code);
             if (published == null) { Replace(tmp, target); return; }
             using var copy = OpenForDeletion(tmp);
-            ConfirmPrivateFile(copy, tmp, copiedId ?? throw new IOException("无法确认复制文件身份：" + target));
+            string id = ConfirmPrivateFile(copy, tmp, copiedId ?? throw new IOException("无法确认复制文件身份：" + target));
             Rename(copy, target, 0x41);
+            tmp = null;
             // NTFS finalizes the rename USN on last close. Reopen only the exact file we published.
-            var stamp = Stamp(copy);
+            var info = RegularFile(copy);
+            long change = ChangeTime(copy);
             copy.Dispose();
             using var pin = TryOpenReadFile(target, allowRename: false) ?? throw new IOException("复制文件已移动：" + target);
-            if (Stamp(pin) != stamp) throw new IOException("复制文件在发布时发生变化：" + target);
-            published(pin);
+            var stamp = Stamp(pin);
+            if (stamp.ContentStamp != (id, info.Length, info.LastWrite) || stamp.Change != change)
+                throw new IOException("复制文件在发布时发生变化：" + target);
+            published(pin, stamp);
         }
         finally { if (File.Exists(tmp)) DeleteName(tmp, copiedId); }
     }
