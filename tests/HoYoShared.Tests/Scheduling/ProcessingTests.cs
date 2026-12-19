@@ -25,13 +25,18 @@ internal static class ProcessingTests
                     published: _ => throw new Exception("Unexpected publication")))
                 && File.ReadAllText(target) == "old destination" && !Directory.EnumerateFiles(root, "*.copy").Any());
         string alias = Path.Combine(root, "alias.bin");
-        tests.Check("Runtime publication rejects a linked temporary copy without deleting its alias",
-            TestRun.FailsWith<IOException>(() => Native.Copy(source, target, progress: (done, total) =>
-            {
-                if (done == total) Native.Link(Directory.EnumerateFiles(root, "*.copy").Single(), alias);
-            }, published: _ => throw new Exception("Unexpected publication")))
-            && File.ReadAllText(target) == "old destination" && File.ReadAllBytes(alias).SequenceEqual(content)
-            && !Directory.EnumerateFiles(root, "*.copy").Any());
+        foreach (bool runtime in new[] { false, true })
+        {
+            tests.Check(runtime ? "Runtime publication rejects a linked temporary copy without deleting its alias"
+                : "Independent copies reject a linked temporary file before overwriting the destination",
+                TestRun.FailsWith<IOException>(() => Native.Copy(source, target, progress: (done, total) =>
+                {
+                    if (done == total) Native.Link(Directory.EnumerateFiles(root, "*.copy").Single(), alias);
+                }, published: runtime ? _ => throw new Exception("Unexpected publication") : null))
+                && File.ReadAllText(target) == "old destination" && File.ReadAllBytes(alias).SequenceEqual(content)
+                && !Directory.EnumerateFiles(root, "*.copy").Any());
+            File.Delete(alias);
+        }
         var staged = new FileInfo(Path.Combine(root, "staged.bin"));
         Action? restore = null;
         try

@@ -138,6 +138,23 @@ public static partial class Native
     public sealed record FileInfo(string Id, string Fingerprint, long Length, long Allocation, uint Links);
     internal static SafeFileHandle? TryOpenReadFile(string path, bool allowRename = true) =>
         TryOpen(path, out _, 0x80000000, 0x08200000, share: allowRename ? 5u : 1u);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, [Out] byte[] info, uint size);
+    internal static IEnumerable<string> NamedStreams(SafeFileHandle file)
+    {
+        // FileStreamInfo returns linked FILE_STREAM_INFO records. Never trust a partial list.
+        byte[] info = new byte[4096];
+        if (!GetFileInformationByHandleEx(file, 7, info, (uint)info.Length))
+            throw new IOException("无法完整读取备份数据流，已保留备份。", new Win32Exception());
+        for (int offset = 0; ; )
+        {
+            int next = BitConverter.ToInt32(info, offset);
+            string name = MemoryMarshal.Cast<byte, char>(info.AsSpan(offset + 24, BitConverter.ToInt32(info, offset + 4))).ToString();
+            if (name != "::$DATA") yield return name;
+            if (next == 0) yield break;
+            offset += next;
+        }
+    }
     [StructLayout(LayoutKind.Sequential)]
     struct BasicInfo { public long Creation, Access, Write, Change; public uint Attributes; }
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, uint size);
@@ -252,17 +269,30 @@ public static partial class Native
     }
     public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null,
         Action<SafeFileHandle>? published = null) =>
-        Copy(source, target, token, progress, published == null ? null : (file, _) => published(file));
+        Copy(source, target, token, progress, published == null ? null : (file, _) => published(file), null);
 
     internal static void Copy(string source, string target, CancellationToken token, Action<long, long>? progress,
-        Action<SafeFileHandle, FileStamp>? published)
+        Action<SafeFileHandle, FileStamp>? published, string? stage)
     {
         token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        // Engine already holds the stage. Pin each child before creating anything below it.
+        target = Path.GetFullPath(target);
+        if (stage != null && !target.StartsWith(stage + '\\', StringComparison.OrdinalIgnoreCase))
+            throw new IOException("复制目标不在暂存目录内：" + target);
+        List<SafeFileHandle>? parents = null;
         string? tmp = target + "." + Guid.NewGuid().ToString("N") + ".copy";
         string? copiedId = null;
         try
         {
+            int start = stage == null ? Path.GetPathRoot(target)!.Length : stage.Length + 1;
+            for (int i = target.IndexOf('\\', start); i >= 0; i = target.IndexOf('\\', i + 1))
+            {
+                string parent = target[..i];
+                var handle = TryOpen(parent, out _, 1, share: 3)
+                    ?? Open(Directory.CreateDirectory(parent).FullName, 1, 0x02200000, share: 3);
+                (parents ??= []).Add(handle);
+                ConfirmDirectory(handle, parent);
+            }
             Exception? callbackError = null;
             int cancel = 0;
             bool copied = CopyFileExW(source, tmp, (size, transferred, _, _, _, _, _, destination, _) =>
@@ -271,7 +301,7 @@ public static partial class Native
                     return 1;
                 try
                 {
-                    if (published != null && copiedId == null)
+                    if (copiedId == null)
                     {
                         using var handle = new SafeFileHandle(destination, ownsHandle: false);
                         copiedId = PhysicalId(handle);
@@ -287,11 +317,11 @@ public static partial class Native
             token.ThrowIfCancellationRequested();
             if (!copied)
                 throw new Win32Exception(code);
-            if (published == null) { Replace(tmp, target); return; }
             using var copy = Open(tmp, 0x10080, 0x00200000, share: 1); // DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ
             string id = ConfirmPrivateFile(copy, tmp, copiedId ?? throw new IOException("无法确认复制文件身份：" + target));
             Rename(copy, target, 0x41);
             tmp = null;
+            if (published == null) return;
             // NTFS finalizes the rename USN on last close. Reopen only the exact file we published.
             var info = RegularFile(copy);
             long change = ChangeTime(copy);
@@ -302,7 +332,11 @@ public static partial class Native
                 throw new IOException("复制文件在发布时发生变化：" + target);
             published(pin, stamp);
         }
-        finally { if (File.Exists(tmp)) DeleteName(tmp, copiedId); }
+        finally
+        {
+            try { if (copiedId != null && File.Exists(tmp)) DeleteName(tmp, copiedId); }
+            finally { if (parents != null) foreach (var parent in parents) parent.Dispose(); }
+        }
     }
     // A resumed stage may still have hard links into a live client. Never truncate them.
     internal static void WriteLines(string target, IEnumerable<string> lines)
@@ -338,10 +372,14 @@ public static partial class Native
     }
     static string DirectoryId(SafeFileHandle handle, string path)
     {
+        ConfirmDirectory(handle, path);
+        return PhysicalId(handle);
+    }
+    static void ConfirmDirectory(SafeFileHandle handle, string path)
+    {
         ConfirmPath(handle, path);
         if ((ReadInfo(handle).Attributes & 0x410) != 0x10)
             throw new IOException("更新目录不是普通目录：" + path);
-        return PhysicalId(handle);
     }
     // Deny renames while an asynchronous writer is populating this directory.
     internal static SafeFileHandle HoldDirectory(string path, string expectedId)

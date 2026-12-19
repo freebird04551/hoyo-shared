@@ -62,28 +62,35 @@ internal static class CrashRecoveryTests
                 && File.ReadAllText(personal) == "personal data" && File.ReadAllText(stagedCopy) == value
                 && Transaction.Read(workspace.Layout)?.Phase == "building");
         }
+        foreach (bool managed in new[] { false, true })
+            await CheckCopyRedirect(temporaryRoot, tests, managed);
         await CheckRecoveryGuards(temporaryRoot, tests);
         CheckLinkedBackups(temporaryRoot, tests, managed: true);
         CheckLinkedBackups(temporaryRoot, tests, managed: false);
         foreach (bool config in new[] { false, true })
-        foreach (string fault in new[] { "normal", "partial", "edited" })
+        foreach (string fault in new[] { "normal", "partial", "edited", "stream", "changed-stream", "same-stream" })
         {
+            bool existingStream = fault is "changed-stream" or "same-stream";
+            if (config && existingStream) continue;
             var settings = Prepare(Path.Combine(temporaryRoot, "Aliases" + config, fault), "genshin");
             string name = config ? "config.ini" : "keep.txt", alias = config ? name : "alias.txt";
             string region = config ? "global" : "cn";
-            Native.Link(Path.Combine(settings.ClientDirectory("cn"), name), Path.Combine(settings.ClientDirectory(region), alias));
+            string liveAlias = Path.Combine(settings.ClientDirectory(region), alias);
+            Native.Link(Path.Combine(settings.ClientDirectory("cn"), name), liveAlias);
+            if (existingStream) File.WriteAllText(liveAlias + ":notes", "original");
             Interrupt(settings, "committed");
             var items = Transaction.Read(settings.Layout)!.Items;
             string remaining = Path.Combine(items.Single(x => x.Region == region).Backup, alias);
             if (fault != "normal") File.Delete(Path.Combine(items[0].Backup, name));
             using var engine = TestFixtures.CreateIdleEngine(settings);
-            if (fault == "edited")
+            if (fault is "edited" or "stream" or "changed-stream")
             {
                 var time = File.GetLastWriteTimeUtc(remaining);
-                using (var file = File.OpenWrite(remaining)) file.WriteByte(42);
+                string stream = fault == "edited" ? "" : ":notes";
+                using (var file = File.OpenWrite(remaining + stream)) file.WriteByte(42);
                 File.SetLastWriteTimeUtc(remaining, time);
-                tests.Check("An edited backup alias survives cleanup of " + name,
-                    TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllBytes(remaining)[0] == 42
+                tests.Check("An edited backup alias survives cleanup of " + name + stream + (existingStream ? " (existing)" : ""),
+                    TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.ReadAllBytes(remaining + stream)[0] == 42
                     && File.Exists(settings.Layout.TransactionFile));
                 continue;
             }
@@ -91,7 +98,7 @@ internal static class CrashRecoveryTests
             tests.Check("Linked backup cleanup completes in one pass for " + name + " after " + fault,
                 !File.Exists(settings.Layout.TransactionFile) && items.All(x => !Directory.Exists(x.Backup))
                 && (config ? items.All(x => Paths.Version(x.Root) == "2.0.0")
-                    : File.ReadAllText(Path.Combine(settings.ClientDirectory(region), alias)) == "personal data"));
+                    : File.ReadAllText(liveAlias) == "personal data" && (fault != "same-stream" || File.ReadAllText(liveAlias + ":notes") == "original")));
         }
         await CheckResumedMetadata(temporaryRoot, tests);
         var late = Prepare(Path.Combine(temporaryRoot, "LateRuntime"), "genshin");
@@ -262,9 +269,42 @@ internal static class CrashRecoveryTests
             && File.ReadAllBytes(resource)[0] == 42);
     }
 
+    static async Task CheckCopyRedirect(string root, TestRun tests, bool managed)
+    {
+        var settings = Prepare(Path.Combine(root, "CopyRedirect" + managed), "genshin");
+        var source = Source(settings);
+        string name = managed ? "Plugins/local.dll" : "Plugins/User/save.txt";
+        string input = Path.Combine(settings.ClientDirectory(managed ? "global" : "cn"), name);
+        FixtureBytes.Write(input, "original");
+        if (managed)
+            foreach (var client in settings.ClientsInOrder)
+                (await source.Metadata(client.Info.Id, [], "", default)).Entries.Add(TestFixtures.FileEntry(name, "original"u8.ToArray()));
+        string stage = Path.Combine(settings.Layout.Stage("cn"), "Plugins");
+        string outside = Directory.CreateDirectory(Path.Combine(root, "Outside" + managed)).FullName;
+        string sentinel = Path.Combine(outside, "local.dll");
+        File.WriteAllText(sentinel, "untouched");
+        using var engine = TestFixtures.CreateIdleEngine(settings, source, report: message =>
+        {
+            if (message.EndsWith(managed ? "复制独立文件：local.dll" : "保留运行文件：save.txt"))
+                TestDirectory.CreateJunction(stage, outside);
+        });
+        try
+        {
+            tests.Check("Copy rejects a redirected stage before writing " + name,
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && new DirectoryInfo(stage).LinkTarget == outside
+                && Directory.GetFileSystemEntries(outside).Length == 1 && File.ReadAllText(sentinel) == "untouched"
+                && File.ReadAllText(input) == "original" && Transaction.Read(settings.Layout)?.Phase == "building");
+        }
+        finally
+        {
+            foreach (var path in new[] { stage, Path.Combine(settings.ClientDirectory("cn"), "Plugins") })
+                if (Native.IsReparsePoint(path)) Directory.Delete(path);
+        }
+    }
+
     static void CheckLinkedBackups(string root, TestRun tests, bool managed)
     {
-        string[] faults = managed ? ["removed", "changed", "edited", "partial", "partial-edit"] : ["none", "edited", "replaced", "live", "unrelated"];
+        string[] faults = managed ? ["removed", "changed", "edited", "partial", "partial-edit", "stream"] : ["none", "edited", "replaced", "live", "unrelated"];
         foreach (string fault in faults)
         {
             var settings = Prepare(Path.Combine(root, managed ? "ManagedAlias" : "LinkedRuntime", fault), "genshin");
@@ -305,12 +345,14 @@ internal static class CrashRecoveryTests
             var time = File.GetLastWriteTimeUtc(path);
             if (fault is "replaced" or "live") File.Delete(path);
             if (fault is "edited" or "partial-edit") bytes[managed ? 0 : bytes.Length - 1]++;
-            File.WriteAllBytes(path, bytes);
+            if (fault == "stream") File.WriteAllText(path + ":notes", "new data");
+            else File.WriteAllBytes(path, bytes);
             File.SetLastWriteTimeUtc(path, time);
             tests.Check(managed ? "Restart verifies the remaining managed alias after " + fault
                 : "Runtime alias recovery preserves conflicting evidence after " + fault,
                 TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(settings.Layout.TransactionFile)
                 && File.Exists(backup) && File.ReadAllBytes(path).SequenceEqual(bytes)
+                && (fault != "stream" || File.ReadAllText(path + ":notes") == "new data")
                 && (!managed || File.ReadAllBytes(pool).SequenceEqual(bytes)));
         }
     }

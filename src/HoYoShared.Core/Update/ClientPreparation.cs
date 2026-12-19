@@ -62,7 +62,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             if (!managed) yield return (file, name);
         }
     }
-    void Copy(string source, string target, string phase, Action<SafeFileHandle, Native.FileStamp>? published = null)
+    void Copy(string stage, string source, string target, string phase, Action<SafeFileHandle, Native.FileStamp>? published = null)
     {
         context.BeforeWrite();
         string name = Path.GetFileName(source);
@@ -71,7 +71,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         {
             context.BeforeWrite();
             progress.Bytes($"{phase} {name}", done, total);
-        }, published);
+        }, published, stage);
     }
     public async Task Build(PlannedClient client, PreparationSources sources, Hashes hashes,
         Dictionary<(string, int), List<LocalChunk>> index, Dictionary<(string, int), (Entry, Chunk)> providers,
@@ -130,7 +130,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                     if (found.CanLink)
                         hashes.LinkVerified(source, dest, e);
                     else
-                        Copy(source, dest, "复制独立文件");
+                        Copy(item.Stage, source, dest, "复制独立文件");
                     Complete(e, dest, found.Common);
                 }
                 else
@@ -175,7 +175,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             using var source = Native.TryOpenReadFile(file.Path, allowRename: false) ?? throw new IOException("运行文件已移动：" + file.Path);
             string target = Paths.Safe(item.Stage, file.Name);
             string original = ClientProof.Stamp(source, file.Path);
-            Copy(file.Path, target, "保留运行文件", (copy, stamp) =>
+            Copy(item.Stage, file.Path, target, "保留运行文件", (copy, stamp) =>
                 originals[file.Name] = original + "|" + ClientProof.Stamp(copy, target, stamp));
             Native.ConfirmPath(source, file.Path);
         }

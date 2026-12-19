@@ -374,6 +374,8 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     // A broken link changes the backup's ChangeTime too. Require a verified surviving copy.
                     if (!same && expected != "id:" + stamp.Fingerprint && unlinked.GetValueOrDefault(expected) != stamp.Fingerprint)
                     {
+                        if (Native.NamedStreams(held).Any())
+                            throw new IOException("无法确认备份附加数据流安全，已保留备份：" + path);
                         string digest = Hashes.Digest(path, ct);
                         if ((!present || digest != asset.Entry.Md5)
                             && (proof.Retired?.GetValueOrDefault(expected) != digest || !LostAlias(expected)))
@@ -426,17 +428,26 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 int split = expected.IndexOf('|');
                 bool copyIntact = config ? ClientProof.ConfigHash(item.Root) == proof.ConfigDigest
                     : split > 0 && expected.AsSpan(split + 1).SequenceEqual(ClientProof.Stamp(target, copy));
-                bool intact = copyIntact && (config ? current == expected : expected.AsSpan(0, split).SequenceEqual(current));
-                if (copyIntact && !intact)
+                if (!copyIntact) throw new IOException("运行文件或配置已变化，请先另存备份：" + path);
+                if (config ? current != expected : !expected.AsSpan(0, split).SequenceEqual(current))
                 {
                     var stamp = Native.Stamp(held);
                     string original = Original(expected);
-                    intact = stamp.Id == fileId && original.StartsWith($"{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal)
+                    bool intact = stamp.Id == fileId && original.StartsWith($"{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal)
                         && LostAlias(original)
                         && (config ? proof.Retired?.GetValueOrDefault(original) == ClientProof.ConfigHash(backup, fileId)
                             : SameBytes(held, target, stamp.Length, ct));
+                    if (!intact) throw new IOException("备份文件已变化，请先另存备份：" + path);
+                    foreach (string stream in Native.NamedStreams(held))
+                    {
+                        using var saved = Native.TryOpenReadFile(path + stream, allowRename: false);
+                        using var live = Native.TryOpenReadFile(copy + stream, allowRename: false);
+                        if (saved == null || live == null || Native.Stamp(saved).Id != fileId
+                            || Native.Stamp(live).Id != Native.Stamp(target).Id
+                            || !SameBytes(saved, live, RandomAccess.GetLength(saved), ct))
+                            throw new IOException("备份附加数据流与现用文件不符，已保留备份：" + path);
+                    }
                 }
-                if (!intact) throw new IOException("运行文件或配置已变化，请先另存备份：" + path);
                 if (inventory == null) Native.DeleteName(path, fileId);
             }
             Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id, BeforeDelete, RetireFile);
