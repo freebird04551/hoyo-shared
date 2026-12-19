@@ -234,8 +234,8 @@ internal static class CrashRecoveryTests
     static async Task CheckRecoveryGuards(string root, TestRun tests)
     {
         foreach (var (phase, next) in new[] { ("prepared", "backed-up"), ("backed-up", "switched"), ("switched", "committed") })
-        foreach (bool missing in new[] { true, false })
-            await CheckRuntimeCommit(root, tests, phase, next, missing);
+        foreach (string fault in new[] { "missing", "edited", "replaced" })
+            await CheckRuntimeCommit(root, tests, phase, next, fault);
 
         foreach (string phase in new[] { "restaged", "restored", "committed" })
         {
@@ -273,12 +273,15 @@ internal static class CrashRecoveryTests
             && File.ReadAllBytes(resource)[0] == 42);
     }
 
-    static async Task CheckRuntimeCommit(string root, TestRun tests, string phase, string next, bool missing)
+    static async Task CheckRuntimeCommit(string root, TestRun tests, string phase, string next, string fault)
     {
-        string fault = missing ? "missing" : "edited";
         var settings = Prepare(Path.Combine(root, "RuntimeCommit", phase, fault), "genshin");
         string client = settings.ClientDirectory("cn");
-        string copy = Path.Combine(phase == "switched" ? client : settings.Layout.Stage("cn"), "keep.txt");
+        string target = phase == "switched" ? client : settings.Layout.Stage("cn");
+        string copy = Path.Combine(target, "keep.txt"), second = Path.Combine(target, "099.txt");
+        bool missing = fault == "missing", replace = fault == "replaced";
+        if (replace)
+            for (int i = 0; i < 128; i++) File.WriteAllText(Path.Combine(client, $"{i:D3}.txt"), "settings");
         bool injected = false, advanced = false;
         using var engine = TestFixtures.CreateIdleEngine(settings, Source(settings), step =>
         {
@@ -286,7 +289,16 @@ internal static class CrashRecoveryTests
             if (injected || step != phase) return;
             injected = true;
             if (missing) File.Delete(copy);
-            else File.WriteAllText(copy, "late edit");
+            else if (!replace) File.WriteAllText(copy, "late edit");
+            else
+                foreach (string path in new[] { copy, second })
+                {
+                    string saved = Path.Combine(settings.Root, Path.GetFileName(path));
+                    File.Move(path, saved);
+                    File.Copy(saved, path);
+                    TestRun.Assert(Native.Stat(saved).Id != Native.Stat(path).Id
+                        && File.GetLastWriteTimeUtc(saved) == File.GetLastWriteTimeUtc(path));
+                }
         });
         bool stopped = await TestRun.FailsWithAsync(engine.Update, e => e is IOException);
         var pending = Transaction.Read(settings.Layout)!;
@@ -295,9 +307,12 @@ internal static class CrashRecoveryTests
         tests.Check($"Commit stops for a runtime copy {fault} at {phase} and preserves the original",
             stopped && injected && !advanced && pending.Phase == (conflict ? "switching" : "building")
             && File.ReadAllText(Path.Combine(original, "keep.txt")) == "personal data"
-            && (missing || File.ReadAllText(copy) == "late edit"));
+            && (missing || File.ReadAllText(copy) == (replace ? "personal data" : "late edit"))
+            && (!replace || File.ReadAllText(second) == "settings"));
         if (!missing) File.Move(copy, Path.Combine(settings.Root, "saved-edit.txt"));
-        tests.Check($"Update resumes after resolving the {fault} copy at {phase}", await Resume(settings));
+        if (replace) File.Move(second, Path.Combine(settings.Root, "saved-second.txt"));
+        tests.Check($"Update resumes after resolving the {fault} copy at {phase}", await Resume(settings)
+            && (!replace || File.ReadAllText(Path.Combine(client, "099.txt")) == "settings"));
     }
 
     static async Task CheckCopyRedirect(string root, TestRun tests, bool managed)
