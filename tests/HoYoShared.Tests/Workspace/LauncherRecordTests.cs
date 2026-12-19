@@ -27,19 +27,17 @@ internal static class LauncherRecordTests
                 Assert(new LauncherRecords(launcherRecord).Read("hk4e_cn")?.GetProperty("n").GetInt32() == 2 && writer.CanWrite);
             Assert(File.ReadAllBytes(launcherRecord).SequenceEqual(launcherNew));
         });
-        tests.Run("Changing installation snapshots are retried before accepting a stable record", () =>
+        foreach (var (name, initial, attempts) in new[]
+        {
+            ("Changing installation snapshots are retried before accepting a stable record", launcherOld, 1),
+            ("A temporarily incomplete installation record is retried", new byte[] { 0 }, 2)
+        })
         {
             int reads = 0;
-            var records = new LauncherRecords(() => reads++ == 0 ? launcherOld : launcherNew);
-            Assert(records.Read("hk4e_cn")?.GetProperty("n").GetInt32() == 2 && reads == 4);
-            Assert(records.Read("hk4e_global")?.GetProperty("n").GetInt32() == 3 && reads == 4);
-        });
-        tests.Run("A temporarily incomplete installation record is retried", () =>
-        {
-            int reads = 0;
-            var records = new LauncherRecords(() => reads++ < 2 ? [0] : launcherNew);
-            Assert(records.Read("hk4e_cn")?.GetProperty("n").GetInt32() == 2 && reads == 4);
-        });
+            var records = new LauncherRecords(() => reads++ < attempts ? initial : launcherNew);
+            tests.Check(name, records.Read("hk4e_cn")?.GetProperty("n").GetInt32() == 2 && reads == 4
+                && records.Read("hk4e_global")?.GetProperty("n").GetInt32() == 3 && reads == 4);
+        }
         tests.Run("Continuously changing installation records stop after bounded retries", () =>
         {
             int reads = 0;

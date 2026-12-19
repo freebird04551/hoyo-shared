@@ -52,7 +52,7 @@ public static class Discovery
         { library = new(); notes.Add("暂时无法读取保存的目录，将重新查找游戏。"); }
         var game = GameCatalog.Get(gameId ?? specified?.GameId ?? library.SelectedGame);
         if (specified?.GameId == game.Id) profiles.Add(specified);
-        var installationFolders = game.Clients.Select(x => x.InstallationDirectory).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var firstPerFolder = game.Clients.DistinctBy(x => x.InstallationDirectory, StringComparer.OrdinalIgnoreCase).ToArray();
         void Root(string? path)
         {
             token.ThrowIfCancellationRequested();
@@ -135,8 +135,8 @@ public static class Discovery
                         if (item?.GetValue("InstallLocation") is not string location || !Directory.Exists(location))
                             continue;
                         Add(location, "启动器注册表");
-                        foreach (string folder in installationFolders)
-                            Add(Path.Combine(location, "games", folder), "启动器注册表");
+                        foreach (var client in firstPerFolder)
+                            Add(Path.Combine(location, "games", client.InstallationDirectory), "启动器注册表");
                     }
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException)
@@ -157,11 +157,10 @@ public static class Discovery
             {
                 Root(location);
                 Add(location, "常用安装目录");
-                var scannedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var client in game.Clients)
                 {
                     Add(Path.Combine(location, client.Id switch { "cn" => "CN", "global" => "Global", "bili" => "Bili", _ => client.Id }), "常用安装目录", client);
-                    if (scannedFolders.Add(client.InstallationDirectory))
+                    if (firstPerFolder.Contains(client))
                         Add(Path.Combine(location, "games", client.InstallationDirectory), "常用安装目录");
                 }
             }
