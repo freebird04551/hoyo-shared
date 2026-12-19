@@ -180,6 +180,17 @@ internal sealed class TestJournal(Action<string>? onCapture = null) : IChangeJou
         Lost || previous.Id != current.Id || previous.Next < current.First ? null : Changes;
 }
 
+internal sealed class StreamHandler(Func<int, Stream> open, long? contentLength = null) : HttpMessageHandler
+{
+    public int Calls;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        var content = new StreamContent(open(Interlocked.Increment(ref Calls)));
+        if (contentLength.HasValue) content.Headers.ContentLength = contentLength;
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+    }
+}
+
 internal sealed class LateReadStream : MemoryStream
 {
     public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);

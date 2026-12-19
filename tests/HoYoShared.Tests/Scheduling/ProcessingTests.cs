@@ -1,4 +1,3 @@
-using System.Net;
 using System.Security.AccessControl;
 using HoYoShared.Core;
 
@@ -91,10 +90,10 @@ internal static class ProcessingTests
         }
 
         var networkEvents = new List<TransferProgress>();
-        using (var network = new Official(GameCatalog.Get("genshin"), new Handler(_ => new MemoryStream(content))) { Progress = networkEvents.Add })
+        using (var network = new Official(GameCatalog.Get("genshin"), new StreamHandler(_ => new MemoryStream(content))) { Progress = networkEvents.Add })
             tests.Check("Official downloads report received bytes without a live network", (await network.Get("https://fixture.mihoyo.com/a", content.Length, default)).SequenceEqual(content)
                 && networkEvents.Any(x => x.Bytes > 0 && x.Bytes < content.Length) && networkEvents[^1].Bytes == content.Length);
-        var stalled = new Handler(_ => new StalledStream());
+        var stalled = new StreamHandler(_ => new StalledStream());
         int retries = 0;
         using (var network = new Official(GameCatalog.Get("genshin"), stalled) { ReadTimeout = TimeSpan.FromMilliseconds(25), RetryDelay = _ => TimeSpan.Zero, Progress = x => { if (x.Retry) retries++; } })
         {
@@ -105,7 +104,7 @@ internal static class ProcessingTests
         using (var cancellation = new CancellationTokenSource())
         {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var handler = new Handler(_ => new StalledStream(entered));
+            var handler = new StreamHandler(_ => new StalledStream(entered));
             using var network = new Official(GameCatalog.Get("genshin"), handler);
             var pending = network.Get("https://fixture.mihoyo.com/cancel", 1024, cancellation.Token);
             await entered.Task;
@@ -156,15 +155,6 @@ internal static class ProcessingTests
         return tests.Passed;
     }
 
-    sealed class Handler(Func<HttpRequestMessage, Stream> stream) : HttpMessageHandler
-    {
-        public int Calls { get; private set; }
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Calls++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream(request)) });
-        }
-    }
     sealed class StalledStream(TaskCompletionSource? entered = null) : ReadOnlyStream
     {
         public override long Position => 0;

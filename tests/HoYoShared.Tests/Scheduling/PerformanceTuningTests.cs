@@ -1,4 +1,3 @@
-using System.Net;
 using HoYoShared.Core;
 
 internal static class PerformanceTuningTests
@@ -40,13 +39,13 @@ internal static class PerformanceTuningTests
         var retrySettings = At("Retry");
         var largeChunk = new Chunk { Id = "retry", Size = large.Length, CompressedSize = large.Length, Md5 = Hashes.Digest(large), CompressedMd5 = Hashes.Digest(large) };
         var largeEntry = new Entry { Name = "large.bin", Size = large.Length, Md5 = largeChunk.Md5, Chunks = [largeChunk], Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
-        using (var handler = new RetryHandler(large))
+        using (var handler = new StreamHandler(attempt => new RetryStream(large, attempt == 1)))
         using (var source = new StreamingOfficial(retrySettings.Game, handler) { RetryDelay = _ => TimeSpan.Zero })
         using (var engine = new Engine(retrySettings, _ => { }, source: source))
         {
             string target = Path.Combine(retrySettings.Root, "large");
             await engine.RebuildStandalone(largeEntry, target, []);
-            tests.Check("A real streamed timeout retries and publishes a fully checked file", handler.Requests == 2 && Hashes.Digest(target) == largeEntry.Md5);
+            tests.Check("A real streamed timeout retries and publishes a fully checked file", handler.Calls == 2 && Hashes.Digest(target) == largeEntry.Md5);
         }
         foreach (bool fail in new[] { false, true })
         {
@@ -233,18 +232,12 @@ internal static class PerformanceTuningTests
         tests.Check("A failed operation backs off without consuming a permanent permit", faster.Completed(0, 10, false) == 1);
         return tests.Passed;
     }
-    sealed class RetryHandler(byte[] bytes) : HttpMessageHandler
+    sealed class RetryStream(byte[] bytes, bool fail) : MemoryStream(bytes, false)
     {
-        public int Requests;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         {
-            int attempt = Interlocked.Increment(ref Requests);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Response(bytes, attempt == 1)) });
-        }
-        sealed class Response(byte[] bytes, bool fail) : MemoryStream(bytes, false)
-        {
-            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
-            { if (fail && Position >= 4 << 20) throw new TimeoutException("fixture interrupted download"); return base.ReadAsync(buffer, token); }
+            if (fail && Position >= 4 << 20) throw new TimeoutException("fixture interrupted download");
+            return base.ReadAsync(buffer, token);
         }
     }
     sealed class SlowHead : Official

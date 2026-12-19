@@ -1,4 +1,3 @@
-using System.Net;
 using HoYoShared.Core;
 using ZstdSharp;
 
@@ -199,7 +198,8 @@ internal static class RebuildCheckpointTests
         byte[] encoded = compressor.Wrap(raw).ToArray();
         foreach (bool knownLength in new[] { false, true })
         {
-            using var source = new StreamingOfficial(protectedSettings.Game, new Handler(encoded, knownLength));
+            using var source = new StreamingOfficial(protectedSettings.Game,
+                new StreamHandler(_ => new Fragments(encoded), knownLength ? encoded.Length : null));
             var chunk = new Chunk { Id = "block", Size = raw.Length, Md5 = Hashes.Digest(raw), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
             var file = new Entry { Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
             async Task<byte[]> Download(Chunk requested)
@@ -240,16 +240,6 @@ internal static class RebuildCheckpointTests
     }
     static MultiGameOfficial Source(GameDefinition game) => new(game, [],
         blocks.Select((bytes, i) => (Id: "b" + i, bytes)).ToDictionary(x => x.Id, x => x.bytes));
-    sealed class Handler(byte[] bytes, bool knownLength) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Fragments(bytes)) };
-            if (knownLength)
-                response.Content.Headers.ContentLength = bytes.Length;
-            return Task.FromResult(response);
-        }
-    }
     sealed class Fragments(byte[] bytes) : ReadOnlyStream
     {
         int position;
