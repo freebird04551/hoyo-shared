@@ -23,10 +23,12 @@ internal static class CacheMaintenance
             {
                 token.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(path);
-                if (name.Length <= 32 || name.AsSpan(32) is not (".chunk" or ".zchunk") || !Hashes.IsDigest(name[..32])) continue;
+                if (name.Length <= 32 || name.AsSpan(32) is not (".chunk" or ".zchunk")) continue;
+                string digest = name[..32];
+                if (!Hashes.IsDigest(digest)) continue;
                 if (!clearChunks)
                     currentChunks ??= manifests.SelectMany(m => m.Entries).SelectMany(e => e.Chunks).Select(c => c.Md5).ToHashSet();
-                if (currentChunks == null || !currentChunks.Contains(name[..32]))
+                if (currentChunks == null || !currentChunks.Contains(digest))
                     Delete(Paths.Safe(chunks, name));
             }
         if (manifests.Count == 0) return removed;

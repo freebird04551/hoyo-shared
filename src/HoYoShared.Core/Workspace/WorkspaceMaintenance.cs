@@ -101,7 +101,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         foreach (var client in c.Clients)
             if (Manifest.ReadInstalled(c, client.Id) is { } manifest) metadata.Add(client.Id, manifest);
         bool complete = metadata.Count == c.Clients.Count;
-        long size = CacheMaintenance.Run(c, complete ? metadata.Values.ToArray() : [], true, ct, message => progress.Report(message));
+        long size = CacheMaintenance.Run(c, complete ? metadata.Values : [], true, ct, message => progress.Report(message));
         size += resources.Rebuilds.Clear(ct, message => progress.Report(message));
         if (complete)
         {
