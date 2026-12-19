@@ -37,6 +37,48 @@ internal static class SourcePlanTests
         var plan = await clients.CreatePlan(transaction, sources, []);
         var missing = sources.Find(item, global);
         tests.Check("A source plan records sharing eligibility without caching missing files", missing is { Path: null, Common: true });
+        foreach (string fault in new[] { "link", "replace", "corrupt" })
+        {
+            var workspace = TestFixtures.Workspace(Path.Combine(root, "ConcurrentLink" + fault), "genshin", "cn", "global");
+            var client = item with { Stage = workspace.Layout.Stage("global"), Root = workspace.ClientDirectory("global") };
+            string file = Paths.Safe(client.Stage, global.Name), alias = file + ".second";
+            string obj = workspace.Layout.ObjectPath(global.Md5);
+            using var server = new MultiGameOfficial(settings.Game, metadata, new() { ["cn-chunk"] = bytes });
+            var build = new WorkspaceContext(workspace, message =>
+            {
+                // Invalidate the publication cache so the staged file is actually read.
+                if (!message.Contains("重建完成 ")) return;
+                if (fault == "corrupt")
+                {
+                    File.Move(file, file + ".original");
+                    File.WriteAllBytes(file, [3, 2, 1]);
+                }
+                File.SetLastWriteTimeUtc(file, DateTime.UnixEpoch);
+            }, default, server);
+            using var jobs = new ResourcePreparation(build);
+            using var check = new Hashes(workspace.DataDir, progress: (_, read) =>
+            {
+                if (read == 0 || !File.Exists(file) || File.Exists(alias)) return;
+                if (fault != "replace") Native.Link(file, alias);
+                else { File.Move(file, alias); File.Copy(alias, file); }
+            });
+            var preparation = new ClientPreparation(build, jobs, new(build));
+            var lookup = new PreparationSources(workspace, new(transaction.Id, "building", [client]), sources.Catalog, check, sdkCache);
+            var pendingBuild = preparation.Build(new(client, [new(global, FilePreparation.Rebuild, global.Size)], []), lookup, check, [], [], []);
+            if (fault != "link")
+                tests.Check("Staged verification blocks pool publication on " + fault,
+                    await TestRun.FailsWithAsync(() => pendingBuild, e => e is IOException
+                        && (fault != "corrupt" || e.Message.Contains("暂存文件校验失败")))
+                    && File.Exists(alias) && !File.Exists(obj) && (fault == "replace"
+                        ? Native.Stat(alias).Id != Native.Stat(file).Id : !File.ReadAllBytes(file).SequenceEqual(bytes)));
+            else
+            {
+                await pendingBuild;
+                tests.Check("Adding a sibling hard link during verification preserves shared publication",
+                    Native.Stat(alias).Id == Native.Stat(file).Id && Native.Stat(obj).Id == Native.Stat(file).Id
+                    && File.ReadAllBytes(file).SequenceEqual(bytes));
+            }
+        }
         var verified = new HashSet<(string Client, string Name)>();
         var demand = new ChunkDemand(plan.Clients, verified, default);
         demand.Finish("cn");

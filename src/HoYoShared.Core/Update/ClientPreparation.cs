@@ -100,10 +100,11 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         void Complete(Entry entry, string destination, bool common)
         {
             context.BeforeWrite();
-            if (!hashes.Matches(destination, entry))
-                throw new IOException("暂存文件校验失败：" + entry.Name);
+            // A sibling rebuild can add a hard link while we verify this file.
+            using var staged = hashes.VerifyForPublish(destination, entry)
+                ?? throw new IOException("暂存文件校验失败：" + entry.Name);
             if (common)
-                hashes.LinkVerified(pool.Publish(destination, entry, hashes), destination, entry);
+                hashes.LinkVerified(pool.Publish(staged, entry, hashes), destination, entry);
             progress.Prepared(entry);
         }
         async Task CompleteNext()

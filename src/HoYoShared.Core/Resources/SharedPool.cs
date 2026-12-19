@@ -9,12 +9,12 @@ internal sealed class SharedPool(WorkspaceContext context)
         c.SharedDir, WorkspaceLayout.PoolMarker, create: true,
         "共享资源目录与当前游戏不匹配，请确认资源目录是否正确。",
         "共享资源目录包含无法识别的文件，已停止操作以保护现有文件。", durable: false);
-    public string Publish(string source, Entry e, Hashes hashes)
+    public string Publish(Hashes.VerifiedFile source, Entry e, Hashes hashes)
     {
         context.BeforeWrite();
         string obj = c.Layout.ObjectPath(e.Md5);
-        if (!hashes.Matches(obj, e))
-            hashes.LinkVerified(source, obj, e);
+        using var existing = hashes.VerifyForPublish(obj, e);
+        if (existing == null) source.Publish(obj, link: true);
         return obj;
     }
     public UpdateResult Share(ManifestCatalog catalog, Hashes hashes, string version)
@@ -66,9 +66,11 @@ internal sealed class SharedPool(WorkspaceContext context)
     void Repair(IEnumerable<(ClientPath Client, Entry Entry)> group, Hashes hashes)
     {
         var entries = group.Select(x => (Path: Paths.Safe(x.Client.Directory, x.Entry.Name), x.Entry)).ToArray();
-        foreach (var item in entries)
+        using var first = hashes.VerifyForPublish(entries[0].Path, entries[0].Entry)
+            ?? throw new IOException("共享文件校验失败。");
+        foreach (var item in entries.AsSpan(1))
             if (!hashes.Matches(item.Path, item.Entry)) throw new IOException("共享文件校验失败。");
-        string obj = Publish(entries[0].Path, entries[0].Entry, hashes);
+        string obj = Publish(first, entries[0].Entry, hashes);
         foreach (var item in entries)
         {
             context.BeforeWrite();
