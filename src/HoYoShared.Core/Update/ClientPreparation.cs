@@ -187,19 +187,8 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         WriteConfig(item, info, catalog[item.Region]);
         string? audio = c.Game.WriteAudioRecord(item.Stage, info, catalog.Files(item.Region), c.Config.Languages.ToArray());
         if (audio != null)
-            originals[audio] = originals.GetValueOrDefault(audio)?.Split('|')[0] + "|" + CopyStamp(audio);
-        foreach (var file in current)
-            if (!originals[file.Name].EndsWith("|" + CopyStamp(file.Name), StringComparison.Ordinal))
-                throw new IOException("暂存运行文件在复制后发生变化：" + file.Name);
+            originals[audio] = originals.GetValueOrDefault(audio)?.Split('|')[0] + "|" + ClientProof.CopyStamp(item.Stage, audio);
         return (originals, input != null && Native.Stat(input).Links > 1 ? ClientProof.ConfigHash(item.Root) : null);
-
-        string CopyStamp(string name)
-        {
-            ct.ThrowIfCancellationRequested();
-            string path = Paths.ReadPath(item.Stage, name);
-            using var target = Native.TryOpenReadFile(path) ?? throw new IOException("暂存运行文件丢失：" + path);
-            return ClientProof.Stamp(target, path);
-        }
     }
     public async Task<UpdatePlan> CreatePlan(Transaction transaction, PreparationSources sources, HashSet<(string Client, string Name)> patchTargets)
     {

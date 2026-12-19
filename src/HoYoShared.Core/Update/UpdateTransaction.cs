@@ -233,7 +233,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         ValidateBuilding(t);
         Publish(t, t with { Phase = "building", Proofs = null, ProofDigest = null });
     }
-    bool Prepared(string root, Transaction expected, SwitchItem item, Hashes? hashes)
+    bool Prepared(string root, Transaction expected, SwitchItem item, Hashes? hashes, bool checkCopies = false)
     {
         var client = c.Game.Client(item.Region);
         // Keep the directory identity stable across all checks of its direct children.
@@ -251,6 +251,16 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         if (data != proof.DataId || program.Length != proof.ProgramSize || config.GetValueOrDefault("game_version") != proof.Version
             || ClientProof.ConfigHash(root) != proof.ConfigDigest
             || proof.Patches.Any(p => Native.TryStamp(Paths.Safe(root, p.Key), confirmPath: true)?.Id != p.Value)) return false;
+        if (checkCopies)
+        {
+            foreach (var (name, evidence) in proof.Originals)
+            {
+                ct.ThrowIfCancellationRequested();
+                int split = evidence.IndexOf('|');
+                if (split >= 0 && !evidence.AsSpan(split + 1).SequenceEqual(ClientProof.CopyStamp(root, name)))
+                    throw new IOException("运行文件副本已变化，已停止提交：" + name);
+            }
+        }
         return hashes == null ? Hashes.Digest(exe, ct) == proof.ProgramMd5
             : hashes.Matches(exe, new Entry { Name = client.Executable, Size = proof.ProgramSize, Md5 = proof.ProgramMd5 });
     }
@@ -564,7 +574,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 throw new IOException("更新期间游戏目录已变化，已停止切换：" + client.Directory);
         var committed = transaction with { Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
         foreach (var item in transaction.Items)
-            if (Directory.Exists(item.Backup) || !Prepared(item.Stage, committed, item, hashes))
+            if (Directory.Exists(item.Backup) || !Prepared(item.Stage, committed, item, hashes, checkCopies: true))
                 throw new IOException("暂存客户端不完整或归属不符，已停止切换。");
         Directory.CreateDirectory(c.BackupDir);
         progress.Report("正在应用已校验的更新，请稍候…", true);
@@ -586,7 +596,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 if (item.OriginalId != null) Native.MoveDirectory(item.Root, item.Backup, item.OriginalId);
                 context.TransactionBoundary("backed-up");
                 ct.ThrowIfCancellationRequested();
-                if (!Prepared(item.Stage, committed, item, hashes))
+                if (!Prepared(item.Stage, committed, item, hashes, checkCopies: true))
                     throw new IOException("切换时暂存客户端发生变化，已停止操作。");
                 Native.MoveDirectory(item.Stage, item.Root, item.StageId);
                 context.TransactionBoundary("switched");
@@ -594,7 +604,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             }
             Validate(switching, checkJournal: true);
             foreach (var item in switching.Items)
-                if (!Prepared(item.Root, committed, item, hashes) || BackupIdentity(item) != item.OriginalId)
+                if (!Prepared(item.Root, committed, item, hashes, checkCopies: true) || BackupIdentity(item) != item.OriginalId)
                     throw new IOException("提交前目录身份发生变化，已停止操作。");
             journal.Dispose();
             committed = Publish(switching, committed);

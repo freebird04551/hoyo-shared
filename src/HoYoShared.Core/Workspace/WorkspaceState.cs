@@ -26,6 +26,13 @@ internal sealed record ClientProof(string Version, long ProgramSize, string Prog
         return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
     }
 
+    internal static string CopyStamp(string root, string name)
+    {
+        string path = Paths.ReadPath(root, name);
+        using var copy = Native.TryOpenReadFile(path, allowRename: false) ?? throw new IOException("运行文件副本丢失：" + path);
+        return Stamp(copy, path);
+    }
+
     internal static string Stamp(Microsoft.Win32.SafeHandles.SafeFileHandle file, string path, Native.FileStamp? verified = null)
     {
         Native.ConfirmPath(file, path);

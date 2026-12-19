@@ -233,6 +233,10 @@ internal static class CrashRecoveryTests
 
     static async Task CheckRecoveryGuards(string root, TestRun tests)
     {
+        foreach (var (phase, next) in new[] { ("prepared", "backed-up"), ("backed-up", "switched"), ("switched", "committed") })
+        foreach (bool missing in new[] { true, false })
+            await CheckRuntimeCommit(root, tests, phase, next, missing);
+
         foreach (string phase in new[] { "restaged", "restored", "committed" })
         {
             var settings = Prepare(Path.Combine(root, "JournalSwap", phase), "genshin");
@@ -267,6 +271,33 @@ internal static class CrashRecoveryTests
             await TestRun.FailsWithAsync(update.Update, e => e is IOException or OperationCanceledException) && cancel.IsCancellationRequested
             && Transaction.Read(edited.Layout) is { Phase: "switching" } txn && Directory.Exists(txn.Items[0].Backup)
             && File.ReadAllBytes(resource)[0] == 42);
+    }
+
+    static async Task CheckRuntimeCommit(string root, TestRun tests, string phase, string next, bool missing)
+    {
+        string fault = missing ? "missing" : "edited";
+        var settings = Prepare(Path.Combine(root, "RuntimeCommit", phase, fault), "genshin");
+        string client = settings.ClientDirectory("cn");
+        string copy = Path.Combine(phase == "switched" ? client : settings.Layout.Stage("cn"), "keep.txt");
+        bool injected = false, advanced = false;
+        using var engine = TestFixtures.CreateIdleEngine(settings, Source(settings), step =>
+        {
+            if (step == next) advanced = true;
+            if (injected || step != phase) return;
+            injected = true;
+            if (missing) File.Delete(copy);
+            else File.WriteAllText(copy, "late edit");
+        });
+        bool stopped = await TestRun.FailsWithAsync(engine.Update, e => e is IOException);
+        var pending = Transaction.Read(settings.Layout)!;
+        bool conflict = !missing && phase != "prepared";
+        string original = conflict ? pending.Items.Single(x => x.Region == "cn").Backup : client;
+        tests.Check($"Commit stops for a runtime copy {fault} at {phase} and preserves the original",
+            stopped && injected && !advanced && pending.Phase == (conflict ? "switching" : "building")
+            && File.ReadAllText(Path.Combine(original, "keep.txt")) == "personal data"
+            && (missing || File.ReadAllText(copy) == "late edit"));
+        if (!missing) File.Move(copy, Path.Combine(settings.Root, "saved-edit.txt"));
+        tests.Check($"Update resumes after resolving the {fault} copy at {phase}", await Resume(settings));
     }
 
     static async Task CheckCopyRedirect(string root, TestRun tests, bool managed)
