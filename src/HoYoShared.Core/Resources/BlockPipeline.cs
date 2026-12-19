@@ -27,27 +27,23 @@ internal static class BlockPipeline
 }
 
 // The active request owns this handle until all consumers have finished copying.
-internal sealed class StreamedBlock : IDisposable
+internal sealed class StreamedBlock(string path, long offset, Chunk chunk,
+    RebuildStore.Session? original = null, int originalIndex = -1, bool writable = false) : IDisposable
 {
-    readonly SafeFileHandle handle;
-    readonly string path;
-    readonly long offset;
-    readonly Chunk chunk;
-    readonly RebuildStore.Session? original;
-    readonly int originalIndex;
-    public StreamedBlock(string path, long offset, Chunk chunk, RebuildStore.Session? original = null, int originalIndex = -1, bool writable = false)
+    readonly SafeFileHandle handle = Open(path, offset, chunk.Size, writable);
+
+    static SafeFileHandle Open(string path, long offset, int size, bool writable)
     {
         if (!Paths.Equal(path, Paths.Canonical(path)))
             throw new IOException("资源来源包含目录链接。");
         _ = Native.TryStat(path) ?? throw new FileNotFoundException("资源来源不存在。", path);
-        this.path = path;
-        this.offset = offset;
-        this.chunk = chunk;
-        this.original = original;
-        this.originalIndex = originalIndex;
-        handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete | (writable ? FileShare.Write : 0), FileOptions.Asynchronous | FileOptions.RandomAccess);
+        var share = FileShare.Read | FileShare.Delete | (writable ? FileShare.Write : 0);
+        var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, share, FileOptions.Asynchronous | FileOptions.RandomAccess);
         try
-        { if (offset < 0 || RandomAccess.GetLength(handle) - offset < chunk.Size) throw new InvalidDataException("来源范围不完整。"); }
+        {
+            if (offset < 0 || RandomAccess.GetLength(handle) - offset < size) throw new InvalidDataException("来源范围不完整。");
+            return handle;
+        }
         catch { handle.Dispose(); throw; }
     }
     public async Task CopyTo(RebuildStore.Session session, int index, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
