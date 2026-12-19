@@ -29,7 +29,7 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
 
     // Only the current client's independent, single-link files can be linked into its stage.
     internal readonly record struct Source(string? Path, string Stage, Entry Entry, bool Common, bool Shareable,
-        bool Own = false, bool ReuseStage = false)
+        bool StageExists, bool Own = false, bool ReuseStage = false)
     {
         public bool CanLink => Shareable || Own && Native.Stat(Path!).Links == 1;
     }
@@ -42,7 +42,7 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         bool Matches(string path) => hashes.Matches(path, entry, cancellation: token);
         string stage = Paths.Safe(item.Stage, entry.Name, out bool staged);
         Source Found(string path, bool own = false, bool reuseStage = false) =>
-            new(path, stage, entry, plan.Common, plan.Shareable, own, reuseStage);
+            new(path, stage, entry, plan.Common, plan.Shareable, staged, own, reuseStage);
         if (staged && Matches(stage))
         {
             if (plan.Shareable) return Found(stage, reuseStage: true);
@@ -80,6 +80,6 @@ internal sealed class PreparationSources(Workspace settings, Transaction transac
         if (peerFirst && Matches(own)) return Found(own, own: true);
         var download = plan.Download;
         if (download.Name != entry.Name) download = download with { Name = entry.Name };
-        return new(null, stage, download, plan.Common, plan.Shareable);
+        return new(null, stage, download, plan.Common, plan.Shareable, staged);
     }
 }

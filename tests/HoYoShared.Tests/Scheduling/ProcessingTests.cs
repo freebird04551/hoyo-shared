@@ -37,21 +37,34 @@ internal static class ProcessingTests
                 && !Directory.EnumerateFiles(root, "*.copy").Any());
             File.Delete(alias);
         }
-        var staged = new FileInfo(Path.Combine(root, "staged.bin"));
-        Action? restore = null;
-        try
+        foreach (bool replace in new[] { false, true })
         {
-            tests.Check("An unreadable runtime file cannot receive a proof after rename",
-                TestRun.FailsWith(() => Native.Copy(source, staged.FullName, progress: (done, total) =>
-                {
-                    if (done != total) return;
-                    var temp = new FileInfo(Directory.EnumerateFiles(root, "*.copy").Single());
-                    restore = TestDirectory.DenyAccess(temp.GetAccessControl(), acl => (File.Exists(temp.FullName) ? temp : staged).SetAccessControl(acl),
-                        FileSystemRights.ReadData);
-                }, published: _ => throw new Exception("Unexpected proof")), e => e is System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
-                && staged.Exists && File.ReadAllBytes(source).SequenceEqual(content));
+            var staged = new FileInfo(replace ? target : Path.Combine(root, "staged.bin"));
+            string? prior = Native.TryStamp(staged.FullName)?.Id;
+            Action? restore = null;
+            try
+            {
+                tests.Check(replace ? "An unreadable runtime copy preserves the existing destination and its identity"
+                    : "An unreadable runtime file cannot receive a proof after rename",
+                    TestRun.FailsWith(() => Native.Copy(source, staged.FullName, progress: (done, total) =>
+                    {
+                        if (done != total) return;
+                        var temp = new FileInfo(Directory.EnumerateFiles(root, "*.copy").Single());
+                        restore = TestDirectory.DenyAccess(temp.GetAccessControl(), acl => (File.Exists(temp.FullName) ? temp : staged).SetAccessControl(acl),
+                            FileSystemRights.ReadData);
+                    }, published: _ => throw new Exception("Unexpected proof")), e => e is System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
+                    && restore != null && staged.Exists && File.ReadAllBytes(source).SequenceEqual(content)
+                    && !Directory.EnumerateFiles(root, "*.copy").Any()
+                    && (!replace || Native.Stat(target).Id == prior && File.ReadAllText(target) == "old destination"));
+            }
+            finally { if (staged.Exists && Native.Stat(staged.FullName).Id != prior) restore?.Invoke(); }
         }
-        finally { if (staged.Exists) restore?.Invoke(); }
+        string late = Path.Combine(root, "late.bin");
+        tests.Check("A runtime destination created during copying is never overwritten",
+            TestRun.FailsWith<System.ComponentModel.Win32Exception>(() => Native.Copy(source, late,
+                progress: (done, total) => { if (done == total) File.WriteAllText(late, "late file"); },
+                published: _ => throw new Exception("Unexpected proof")))
+            && File.ReadAllText(late) == "late file" && !Directory.EnumerateFiles(root, "*.copy").Any());
         string? temporary = null;
         Native.Copy(source, target, progress: (_, _) => temporary ??= Directory.EnumerateFiles(root, "*.copy").Single(),
             published: _ => File.WriteAllText(temporary!, "new owner"));

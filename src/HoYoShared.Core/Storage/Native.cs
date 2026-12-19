@@ -269,10 +269,10 @@ public static partial class Native
     }
     public static void Copy(string source, string target, CancellationToken token = default, Action<long, long>? progress = null,
         Action<SafeFileHandle>? published = null) =>
-        Copy(source, target, token, progress, published == null ? null : (file, _) => published(file), null);
+        Copy(source, target, token, progress, published == null ? null : (file, _) => published(file), null, File.Exists(target));
 
     internal static void Copy(string source, string target, CancellationToken token, Action<long, long>? progress,
-        Action<SafeFileHandle, FileStamp>? published, string? stage)
+        Action<SafeFileHandle, FileStamp>? published, string? stage, bool replace)
     {
         token.ThrowIfCancellationRequested();
         // Engine already holds the stage. Pin each child before creating anything below it.
@@ -317,9 +317,10 @@ public static partial class Native
             token.ThrowIfCancellationRequested();
             if (!copied)
                 throw new Win32Exception(code);
-            using var copy = Open(tmp, 0x10080, 0x00200000, share: 1); // DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ
+            // Require read access before replacing an existing file. Never overwrite a late arrival.
+            using var copy = replace ? OpenForDeletion(tmp) : Open(tmp, 0x10080, 0x00200000, share: 1);
             string id = ConfirmPrivateFile(copy, tmp, copiedId ?? throw new IOException("无法确认复制文件身份：" + target));
-            Rename(copy, target, 0x41);
+            Rename(copy, target, replace ? 0x41 : 0);
             tmp = null;
             if (published == null) return;
             // NTFS finalizes the rename USN on last close. Reopen only the exact file we published.
