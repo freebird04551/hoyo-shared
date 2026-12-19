@@ -253,12 +253,31 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             || proof.Patches.Any(p => Native.TryStamp(Paths.Safe(root, p.Key), confirmPath: true)?.Id != p.Value)) return false;
         if (checkCopies)
         {
-            foreach (var (name, evidence) in proof.Originals)
+            void CheckCopy(KeyValuePair<string, string> file)
             {
                 ct.ThrowIfCancellationRequested();
+                var (name, evidence) = file;
                 int split = evidence.IndexOf('|');
                 if (split >= 0 && !evidence.AsSpan(split + 1).SequenceEqual(ClientProof.CopyStamp(root, name)))
                     throw new IOException("运行文件副本已变化，已停止提交：" + name);
+            }
+            var io = resources.Scheduler;
+            int degree = proof.Originals.Values.Count(value => value.Contains('|')) < 64 || io.HasSeekPenalty(root)
+                ? 1 : Math.Min(io.Policy.Files, io.Policy.Decode);
+            if (degree == 1)
+                foreach (var file in proof.Originals) CheckCopy(file);
+            else
+            {
+                // Join every reader before releasing the directory guard or starting rollback.
+                var options = new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = ct };
+                try { Parallel.ForEach(proof.Originals, options, CheckCopy); }
+                catch (AggregateException error)
+                {
+                    if (error.InnerExceptions is [var single])
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(single);
+                    var failures = error.InnerExceptions.Where(e => e is not OperationCanceledException);
+                    throw new IOException("运行文件副本复核失败：" + string.Join("；", failures.Select(e => e.Message)), error);
+                }
             }
         }
         return hashes == null ? Hashes.Digest(exe, ct) == proof.ProgramMd5
