@@ -5,7 +5,7 @@ internal static class ChunkRequestTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
-        var requests = new ChunkRequests<byte[]>();
+        var requests = new ChunkRequests<(string, int), byte[]>();
         byte[] bytes = [1, 2, 3];
         var key = (Hashes.Digest(bytes), bytes.Length);
         int reads = 0;

@@ -24,7 +24,7 @@ internal sealed class LocalChunkReader : IDisposable
         public int Users;
         public long Used;
         public bool Retired;
-        public readonly ChunkRequests<byte[]> Windows = new();
+        public readonly ChunkRequests<(long Offset, int Size), byte[]> Windows = new();
         public Window? Recent, Previous;
     }
     public async Task<ReadOnlyMemory<byte>> Read(string path, long offset, int size, CancellationToken token, LocalReadPlan? plan = null)
@@ -60,7 +60,7 @@ internal sealed class LocalChunkReader : IDisposable
                 byte[]? buffer;
                 lock (gate)
                     buffer = source.Recent?.Match(plan) ?? source.Previous?.Match(plan);
-                buffer ??= await source.Windows.Get((plan.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), plan.Size), async shared =>
+                buffer ??= await source.Windows.Get((plan.Offset, plan.Size), async shared =>
                 {
                     byte[] bytes = await ReadRange(source, plan.Offset, plan.Size, false, shared);
                     lock (gate)

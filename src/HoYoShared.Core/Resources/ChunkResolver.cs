@@ -2,8 +2,8 @@ namespace HoYoShared.Core;
 
 internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) : IDisposable
 {
-    readonly ChunkRequests<ReadOnlyMemory<byte>> chunks = new();
-    readonly ChunkRequests<StreamedBlock> streamed = new(block => block.Dispose());
+    readonly ChunkRequests<(string Md5, int Size), ReadOnlyMemory<byte>> chunks = new();
+    readonly ChunkRequests<(string Md5, int Size), StreamedBlock> streamed = new(block => block.Dispose());
     readonly LocalChunkReader localChunks = new();
     readonly ChunkCache chunkCache = new(context.Workspace.CacheDir);
     public BlockReuse Reuse => reuse;
