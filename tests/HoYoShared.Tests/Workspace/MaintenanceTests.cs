@@ -21,12 +21,23 @@ internal static class MaintenanceTests
                 engine.Usage() is { Files: 2, UniqueFiles: 1, LogicalBytes: 6, UniqueBytes: 3 });
 
         Workspace SettingsAt(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn", "global");
-        async Task Update(Workspace settings, Source source)
+        static async Task Update(Workspace settings, Official source)
         {
             using var engine = TestFixtures.CreateIdleEngine(settings, source);
             await engine.Update();
         }
-        using var source = new Source();
+        using var source = Source("1.0.0");
+        var cn = source["cn"];
+        var global = source["global"];
+        var program = cn.Entries[0];
+        void InstallCn(Workspace workspace)
+        {
+            string directory = workspace.ClientDirectory("cn");
+            foreach (var entry in cn.Entries)
+                Write(Paths.Safe(directory, entry.Name), source.Data[entry.Md5]);
+            Write(Path.Combine(directory, "config.ini"), $"[General]\ngame_version={cn.Version}\nchannel={workspace.Game.Client("cn").Channel}\n");
+        }
+
         var guarded = SettingsAt("DirectoryMarkers");
         var pool = new SharedPool(new(guarded, _ => { }, default, source));
         string marker = Path.Combine(guarded.SharedDir, WorkspaceLayout.PoolMarker);
@@ -52,8 +63,8 @@ internal static class MaintenanceTests
             !File.Exists(orphan) && File.ReadAllText(nestedAsset) == "keep");
         var settings = SettingsAt("Guard");
         await Update(settings, source);
-        string cnAsset = Paths.Safe(settings.ClientDirectory("cn"), source.Asset("cn").Name);
-        string globalAsset = Paths.Safe(settings.ClientDirectory("global"), source.Asset("global").Name);
+        string cnAsset = Paths.Safe(settings.ClientDirectory("cn"), cn.Entries[1].Name);
+        string globalAsset = Paths.Safe(settings.ClientDirectory("global"), global.Entries[1].Name);
         Native.Copy(cnAsset, globalAsset);
         string separateId = Native.Stat(globalAsset).Id;
         bool active = false;
@@ -64,7 +75,7 @@ internal static class MaintenanceTests
 
         var upgrade = SettingsAt("UpgradeGuard");
         await Update(upgrade, source);
-        using var newer = new Source("2.0.0");
+        using var newer = Source("2.0.0");
         active = false;
         using (var engine = new Engine(upgrade, _ => { }, source: newer)
         {
@@ -121,87 +132,79 @@ internal static class MaintenanceTests
         tests.Check("A separate workspace cannot be created inside another registered root", Rejected(() => Library.Save(nested, index)) && !File.Exists(nested.Layout.ConfigFile) && File.ReadAllText(index) == savedIndex);
 
         var reuse = SettingsAt("SpaceReuse");
-        source.Install(reuse, "cn");
+        InstallCn(reuse);
         long estimated = -1;
-        long executable = source.Manifest("global").Entries[0].Size;
+        long executable = global.Entries[0].Size;
         using (var engine = new Engine(reuse, _ => { }, source: source)
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => Preflight.Reserve + executable * 2 } })
         {
             await engine.Update();
             tests.Check("A missing client needs space only for unique files when its resources can be linked",
-                estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), source.Asset("cn").Name)).Id
-                == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), source.Asset("global").Name)).Id);
+                estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), cn.Entries[1].Name)).Id
+                == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), global.Entries[1].Name)).Id);
         }
         var empty = SettingsAt("SpaceEmpty");
         using (var engine = new Engine(empty, _ => { }, source: source)
         { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => long.MaxValue } })
         {
             await engine.Update();
-            long unique = source.Manifest("cn").Entries[0].Size + executable;
+            long unique = program.Size + executable;
             tests.Check("Space estimation counts a missing common resource and downloaded chunks once",
-                estimated == source.Asset("cn").Size + unique);
+                estimated == cn.Entries[1].Size + unique);
         }
 
         var resume = SettingsAt("Resume");
-        source.Install(resume, "cn");
+        InstallCn(resume);
         string runtime = Path.Combine(resume.ClientDirectory("cn"), "UserData", "prefs.txt");
         Write(runtime, "old preferences");
         tests.Check("Cancelling preparation retains an owned resumable stage and the original client",
             await TestFixtures.CancelAfterPreparation(resume, newer)
             && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(resume.Layout.TransactionFile));
         string stage = resume.Layout.Stage("cn");
-        string stagedExecutable = Paths.Safe(stage, newer.Manifest("cn").Entries[0].Name);
-        string stageId = Native.Stat(stagedExecutable).Id;
+        string executableName = newer["cn"].Entries[0].Name;
+        string stageId = Native.Stat(Paths.Safe(stage, executableName)).Id;
         Write(runtime, "new preferences");
         string obsolete = Path.Combine(stage, "obsolete.bin");
         Write(obsolete, "obsolete prepared file");
         File.SetAttributes(obsolete, FileAttributes.ReadOnly);
         await Update(resume, newer);
-        tests.Check("Resuming reuses verified prepared files without replacing their file identities", Native.Stat(Paths.Safe(resume.ClientDirectory("cn"), newer.Manifest("cn").Entries[0].Name)).Id == stageId);
+        tests.Check("Resuming reuses verified prepared files without replacing their file identities", Native.Stat(Paths.Safe(resume.ClientDirectory("cn"), executableName)).Id == stageId);
         tests.Check("Resuming refreshes runtime data and removes only obsolete owned stage files", File.ReadAllText(runtime) == "new preferences"
             && !File.Exists(Path.Combine(resume.ClientDirectory("cn"), "obsolete.bin")) && resume.Clients.All(x => Paths.Version(x.Directory) == "2.0.0"));
 
         var damaged = SettingsAt("DamagedStage");
         TestRun.Assert(await TestFixtures.CancelAfterPreparation(damaged, source));
-        string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), source.Manifest("cn").Entries[0].Name);
-        File.WriteAllBytes(damagedExe, new byte[source.Manifest("cn").Entries[0].Size]);
+        string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), program.Name);
+        File.WriteAllBytes(damagedExe, new byte[program.Size]);
         File.SetAttributes(damagedExe, FileAttributes.ReadOnly);
         await Update(damaged, source);
         tests.Check("A corrupt read-only prepared file is rebuilt instead of blindly reused",
-            Hashes.Digest(Paths.Safe(damaged.ClientDirectory("cn"), source.Manifest("cn").Entries[0].Name)) == source.Manifest("cn").Entries[0].Md5);
+            Hashes.Digest(Paths.Safe(damaged.ClientDirectory("cn"), program.Name)) == program.Md5);
 
         string hashData = Path.Combine(root, "Hashes"), hashPath = Path.Combine(hashData, "verification.db");
         string liveFile = Path.Combine(root, "live.bin"), deletedFile = Path.Combine(root, "deleted.bin");
         Write(liveFile, "live fingerprint"); Write(deletedFile, "deleted fingerprint");
         Entry Of(string path) => new() { Name = Path.GetFileName(path), Size = new FileInfo(path).Length, Md5 = Hashes.Digest(path) };
         Write(hashPath, "{invalid json");
-        tests.Run("Unidentifiable cache content is never deleted", () =>
-        {
-            using var hashes = new Hashes(hashData);
-            TestRun.Assert(Rejected(() => hashes.Matches(liveFile, Of(liveFile))) && File.ReadAllText(hashPath) == "{invalid json");
-        });
+        using (var hashes = new Hashes(hashData))
+            tests.Check("Unidentifiable cache content is never deleted",
+                Rejected(() => hashes.Matches(liveFile, Of(liveFile))) && File.ReadAllText(hashPath) == "{invalid json");
         File.Delete(hashPath);
-        tests.Run("A missing hash cache is rebuilt from actual files", () =>
+        using (var hashes = new Hashes(hashData)) TestRun.Assert(hashes.Matches(liveFile, Of(liveFile)));
+        tests.Check("A missing hash cache is rebuilt from actual files", TestDatabase.PhysicalHashes(hashPath).Count == 1);
+        using (var hashes = new Hashes(hashData))
         {
-            using (var hashes = new Hashes(hashData)) TestRun.Assert(hashes.Matches(liveFile, Of(liveFile)));
-            TestRun.Assert(TestDatabase.PhysicalHashes(hashPath).Count == 1);
-        });
-        tests.Run("Hash-cache pruning retains current fingerprints and removes deleted file records", () =>
-        {
-            using (var hashes = new Hashes(hashData))
-            {
-                TestRun.Assert(hashes.Matches(deletedFile, Of(deletedFile)));
-                File.Delete(deletedFile); hashes.Keep([liveFile]);
-            }
-            TestRun.Assert(TestDatabase.PhysicalHashes(hashPath).Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
-        });
+            TestRun.Assert(hashes.Matches(deletedFile, Of(deletedFile)));
+            File.Delete(deletedFile);
+            hashes.Keep([liveFile]);
+        }
+        tests.Check("Hash-cache pruning retains current fingerprints and removes deleted file records",
+            TestDatabase.PhysicalHashes(hashPath).Keys.SequenceEqual([Native.Stat(liveFile).Fingerprint]));
         // Preserve ownership and schema in the header, damage only the b-tree.
         using (var file = File.OpenWrite(hashPath)) { file.Position = 100; file.WriteByte(0xff); }
-        tests.Run("A corrupted index is replaced only when actual content is verified", () =>
-        {
-            using (var hashes = new Hashes(hashData)) TestRun.Assert(hashes.Matches(liveFile, Of(liveFile)));
-            TestRun.Assert(TestDatabase.PhysicalHashes(hashPath).Count == 1 && File.ReadAllText(liveFile) == "live fingerprint");
-        });
+        using (var hashes = new Hashes(hashData)) TestRun.Assert(hashes.Matches(liveFile, Of(liveFile)));
+        tests.Check("A corrupted index is replaced only when actual content is verified",
+            TestDatabase.PhysicalHashes(hashPath).Count == 1 && File.ReadAllText(liveFile) == "live fingerprint");
 
         byte[] sdkArchive = TestFixtures.SdkArchive("YuanShen_Data/Plugins/test.dll", [1, 2, 3, 4]);
         var sdk = new ChannelSdk { Version = "1.0.0", Md5 = Hashes.Digest(sdkArchive), Size = sdkArchive.Length, Url = "https://fixture.mihoyo.com/sdk.zip" };
@@ -310,29 +313,19 @@ internal static class MaintenanceTests
         return tests.Passed;
     }
 
-    sealed class Source : Official
+    static MultiGameOfficial Source(string version)
     {
-        readonly Dictionary<string, Manifest> manifests = [];
-        public Dictionary<string, byte[]> Data { get; } = [];
-        public Source(string version = "1.0.0") : base(GameCatalog.Get("genshin"))
+        var game = GameCatalog.Get("genshin");
+        var data = new Dictionary<string, byte[]>();
+        var manifests = new Dictionary<string, Manifest>();
+        byte[] shared = Enumerable.Repeat((byte)version[0], 8192).ToArray();
+        foreach (string region in new[] { "cn", "global" })
         {
-            foreach (string region in new[] { "cn", "global" })
-            {
-                var client = GameCatalog.Get("genshin").Client(region);
-                manifests[region] = new() { Version = version, Entries = [Data.AddFile(client.Executable, Encoding.UTF8.GetBytes(region + version)),
-                    Data.AddFile(client.DataDirectory + "/StreamingAssets/AssetBundles/a.blk", Enumerable.Repeat((byte)version[0], 8192).ToArray())] };
-            }
+            var client = game.Client(region);
+            manifests[region] = new() { Version = version, Entries = [
+                data.AddFile(client.Executable, Encoding.UTF8.GetBytes(region + version)),
+                data.AddFile(client.DataDirectory + "/StreamingAssets/AssetBundles/a.blk", shared)] };
         }
-        public Manifest Manifest(string region) => manifests[region];
-        public Entry Asset(string region) => manifests[region].Entries[1];
-        public void Install(Workspace settings, string region)
-        {
-            string root = settings.ClientDirectory(region);
-            foreach (var entry in manifests[region].Entries)
-                Write(Paths.Safe(root, entry.Name), Data[entry.Md5]);
-            Write(Path.Combine(root, "config.ini"), "[General]\ngame_version=" + manifests[region].Version + "\nchannel=" + settings.Game.Client(region).Channel + "\n");
-        }
-        public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifests[region]);
-        public override Task<byte[]> Get(string url, int limit, CancellationToken token) => Task.FromResult(Data[url.Split('/').Last()]);
+        return new(game, manifests, data);
     }
 }

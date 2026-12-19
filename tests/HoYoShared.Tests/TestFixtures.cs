@@ -144,13 +144,15 @@ internal static class TestFixtures
 
 internal sealed class MultiGameOfficial(GameDefinition game, Dictionary<string, Manifest> manifests, Dictionary<string, byte[]> data) : Official(game)
 {
+    public Manifest this[string region] => manifests[region];
+    public Dictionary<string, byte[]> Data { get; } = data;
     public List<string> Requests { get; } = [];
-    public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(manifests[region]);
+    public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(this[region]);
     public override Task<byte[]> Get(string url, int limit, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         lock (Requests) Requests.Add(url);
-        return Task.FromResult(data[url.Split('/').Last()]);
+        return Task.FromResult(Data[url.Split('/').Last()]);
     }
 }
 
