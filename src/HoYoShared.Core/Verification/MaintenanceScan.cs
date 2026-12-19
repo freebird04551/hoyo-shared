@@ -91,7 +91,7 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
             var snapshot = new MaintenanceSnapshot(1, signature, point, identities,
                 directories.Order(StringComparer.Ordinal).ToArray(), ancestors.Order(StringComparer.Ordinal).ToArray(), files.Order(StringComparer.Ordinal).ToArray());
             // Retain the starting cursor so changes during cleanup are never lost.
-            index.Snapshot(Key, snapshot);
+            index.SaveSnapshots((Key, snapshot));
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6 or 8) { }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { }

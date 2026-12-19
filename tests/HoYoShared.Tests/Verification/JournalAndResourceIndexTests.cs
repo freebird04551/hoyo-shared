@@ -93,18 +93,18 @@ internal static class JournalAndResourceIndexTests
             tests.Check("Unchanged persistent catalogs are queried without rewriting their database", Native.Stat(Path.Combine(data, "resources.db")).Fingerprint == before && result.Count == 1);
             var db = new TestDatabase(Path.Combine(data, "resources.db"));
             var sample = new { name = "资源/数据.bin", value = 1 };
-            index.Snapshot(root + "|files", sample);
+            index.SaveSnapshots((root + "|files", sample));
             string json = System.Text.Json.JsonSerializer.Serialize(sample);
             string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(json)));
             tests.Check("Scan snapshots retain the original JSON text and SHA256",
                 db.Read("SELECT typeof(payload),payload,digest FROM scans WHERE root LIKE '%|FILES'") == $"text|{json}|{digest}");
-            index.Snapshot(root + "|cursor", new JournalPoint(1, 0, 10));
+            index.SaveSnapshots((root + "|cursor", new JournalPoint(1, 0, 10)));
             index.Prune([]);
             tests.Check("Retired client catalogs and scan cursors are pruned together", index.Snapshot<JournalPoint>(root + "|cursor") == null);
-            index.Snapshots([(root + "|files", new Dictionary<string, int> { ["value"] = 1 }), (root + "|cursor", new JournalPoint(1, 0, 10))]);
+            index.SaveSnapshots((root + "|files", new Dictionary<string, int> { ["value"] = 1 }), (root + "|cursor", new JournalPoint(1, 0, 10)));
             db.Execute("CREATE TRIGGER fail_cursor BEFORE INSERT ON scans WHEN NEW.root LIKE '%|CURSOR' BEGIN SELECT RAISE(ABORT,'fixture'); END");
             bool failed = TestRun.FailsWith<SqliteException>(() =>
-                index.Snapshots([(root + "|files", new Dictionary<string, int> { ["value"] = 2 }), (root + "|cursor", new JournalPoint(1, 0, 20))]));
+                index.SaveSnapshots((root + "|files", new Dictionary<string, int> { ["value"] = 2 }), (root + "|cursor", new JournalPoint(1, 0, 20))));
             tests.Check("A failed cursor commit also rolls back its file-identity snapshot", failed
                 && index.Snapshot<Dictionary<string, int>>(root + "|files")!["value"] == 1
                 && index.Snapshot<JournalPoint>(root + "|cursor")!.Next == 10);

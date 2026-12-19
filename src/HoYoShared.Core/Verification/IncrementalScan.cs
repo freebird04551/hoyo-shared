@@ -88,7 +88,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             { index.ForgetSnapshots([root + "|files", root + "|cursor"]); return; }
             if (unchangedCursor != null)
             {
-                if (point != unchangedCursor) index.Snapshot(root + "|cursor", point);
+                if (point != unchangedCursor) index.SaveSnapshots((root + "|cursor", point));
                 return;
             }
             var directories = new Dictionary<string, string?>();
@@ -104,7 +104,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             { directories.TryAdd(Native.Stat(ancestor).Id, null); ancestor = Path.GetDirectoryName(ancestor); }
             var snapshot = new ScanSnapshot(1, Native.Stat(root).Id, files.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Key, x => x.Value), directories.OrderBy(x => x.Key, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.Value));
             // Body and cursor are atomic; this starting cursor retains changes during checks.
-            index.Snapshots([(root + "|files", snapshot), (root + "|cursor", point)]);
+            index.SaveSnapshots((root + "|files", snapshot), (root + "|cursor", point));
         }
         catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6 or 8) { /* Keep the earlier checkpoint when this optional cache cannot be updated. */ }
         catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { /* The next scan falls back when its checkpoint cannot be saved. */ }

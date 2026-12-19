@@ -71,8 +71,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         { return JsonSerializer.Deserialize<T>(json); }
         catch (JsonException) { return null; }
     }
-    public void Snapshot(string root, object snapshot) => Snapshots([(root, snapshot)]);
-    public void Snapshots(IReadOnlyCollection<(string Key, object Value)> snapshots)
+    public void SaveSnapshots(params (string Key, object Value)[] snapshots)
     {
         var payloads = snapshots.Select(item => (Key: item.Key.ToUpperInvariant(), Json: JsonSerializer.SerializeToUtf8Bytes(item.Value))).ToArray();
         if (payloads.Any(item => item.Json.Length > MaxSnapshotBytes)) return;
