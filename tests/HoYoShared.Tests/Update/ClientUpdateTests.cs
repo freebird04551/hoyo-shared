@@ -191,7 +191,7 @@ internal static class ClientUpdateTests
         var biliFiles = cnFiles with { Sdk = sdkInfo };
         var tripleData = new Dictionary<string, byte[]>(data) { [sdkInfo.Md5 + ".zip"] = sdkBytes };
         tests.Run("Optional Bili directory validates on the shared volume", triple.Validate);
-        tests.Check("Bili directory cannot overlap another client", FailsWith(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = tripleCn } : x).ToList() }).Validate()));
+        tests.Check("Bili directory cannot overlap another client", FailsWith(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = tripleCn } : x).ToList() })));
         tests.Check("Partial Bili install is identified by its own channel", Discovery.IsChannel(biliRoot, genshin.Client("bili"), true) && !Discovery.IsChannel(biliRoot, genshin.Client("cn")));
         string sdkPath = Path.Combine(biliRoot, "YuanShen_Data", "Plugins", "PCGameSDK.dll");
         string officialSdk = Path.Combine(tripleCn, "YuanShen_Data", "Plugins", "PCGameSDK.dll");

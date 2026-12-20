@@ -12,7 +12,7 @@ internal static class LocalResourceTests
         foreach (var p in new[] { settings.ClientDirectory("global"), settings.ClientDirectory("cn"), settings.DataDir, settings.CacheDir, settings.SharedDir, settings.BackupDir })
             Directory.CreateDirectory(p);
         tests.Run("Same NTFS volume configuration", settings.Validate);
-        tests.Check("Reject overlapping configuration", FailsWith(() => new Workspace(settings.Root, settings.Config with { Clients = [new("cn", settings.ClientDirectory("global")), new("global", settings.ClientDirectory("global"))] }).Validate()));
+        tests.Check("Reject overlapping configuration", FailsWith(() => new Workspace(settings.Root, settings.Config with { Clients = [new("cn", settings.ClientDirectory("global")), new("global", settings.ClientDirectory("global"))] })));
         string source = Path.Combine(root, "source.dat"), linked = Path.Combine(root, "linked.dat");
         File.WriteAllBytes(source, bytes);
         tests.Run("Native hardlink identity", () => { Native.Link(source, linked); Assert(Native.Stat(source).Id == Native.Stat(linked).Id && Native.Stat(source).Links == 2); });
