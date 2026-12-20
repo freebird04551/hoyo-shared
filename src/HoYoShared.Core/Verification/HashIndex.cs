@@ -60,7 +60,7 @@ internal sealed class HashIndex(string directory) : IDisposable
                 while (rows.Read()) CacheLookup(rows.GetString(2), ReadHash(rows));
             }
         }
-        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { DiscardCorruptCache(); }
+        catch (SqliteException error) when (SqliteIndex.IsCorrupt(error)) { DiscardCorruptCache(); }
     }
     public VerifiedHash? Get(string key)
     {
@@ -85,7 +85,7 @@ internal sealed class HashIndex(string directory) : IDisposable
             CacheLookup(key, found);
             return found;
         }
-        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { DiscardCorruptCache(); return null; }
+        catch (SqliteException error) when (SqliteIndex.IsCorrupt(error)) { DiscardCorruptCache(); return null; }
     }
     public VerifiedHash? Cached(string key) =>
         pending.TryGetValue(key, out var value) ? value : lookups.GetValueOrDefault(key);

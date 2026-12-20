@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using Microsoft.Data.Sqlite;
 namespace HoYoShared.Core;
 
 internal sealed record ScanFile(string Id, string Digest, long Size);
@@ -106,8 +105,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             // Body and cursor are atomic; this starting cursor retains changes during checks.
             index.SaveSnapshots((root + "|files", snapshot), (root + "|cursor", point));
         }
-        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6 or 8) { /* Keep the earlier checkpoint when this optional cache cannot be updated. */ }
-        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { /* The next scan falls back when its checkpoint cannot be saved. */ }
+        catch (Exception error) when (ResourceIndex.SnapshotUnavailable(error)) { /* Keep the earlier checkpoint. */ }
     }
     static string RelativeName(string name) => string.Join('/', Paths.RelativeParts(name));
     static IEnumerable<string> Parents(string name)

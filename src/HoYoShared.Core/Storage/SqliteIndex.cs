@@ -9,6 +9,7 @@ internal sealed class SqliteIndex(string directory, string name, string label, i
     static readonly string[] Suffixes = ["", "-journal", "-wal", "-shm"];
     static SqliteIndex() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     public string FilePath => Paths.Safe(directory, name);
+    public static bool IsCorrupt(SqliteException error) => error.SqliteErrorCode is SQLitePCL.raw.SQLITE_CORRUPT or SQLitePCL.raw.SQLITE_NOTADB;
 
     public void ValidateFiles()
     {

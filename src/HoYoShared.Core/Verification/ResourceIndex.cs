@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using static SQLitePCL.raw;
 namespace HoYoShared.Core;
 
 // Disposable metadata cache. It never proves that a source's bytes are correct.
@@ -17,7 +18,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     {
         if (connection != null) return connection;
         try { return connection = files.Open(out empty, 4096); }
-        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26)
+        catch (SqliteException error) when (SqliteIndex.IsCorrupt(error))
         {
             Reset();
             return connection = files.Open(out empty, 4096);
@@ -44,12 +45,14 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         files.DeleteFiles();
         empty = false;
     }
+    internal static bool SnapshotUnavailable(Exception error) => error is IOException or System.ComponentModel.Win32Exception
+        or UnauthorizedAccessException or SqliteException { SqliteErrorCode: SQLITE_BUSY or SQLITE_LOCKED or SQLITE_READONLY };
     public T? Snapshot<T>(string root) where T : class => Snapshot<T>(root, out _);
     public T? Snapshot<T>(string root, out bool present) where T : class
     {
         try
         { return ReadSnapshot<T>(root, out present); }
-        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { Reset(); present = true; return null; }
+        catch (SqliteException error) when (SqliteIndex.IsCorrupt(error)) { Reset(); present = true; return null; }
     }
     T? ReadSnapshot<T>(string root, out bool present) where T : class
     {
@@ -76,7 +79,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         var payloads = snapshots.Select(item => (Key: item.Key.ToUpperInvariant(), Json: JsonSerializer.SerializeToUtf8Bytes(item.Value))).ToArray();
         if (payloads.Any(item => item.Json.Length > MaxSnapshotBytes)) return;
         try { WriteSnapshots(payloads); }
-        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26) { Reset(); WriteSnapshots(payloads); }
+        catch (SqliteException error) when (SqliteIndex.IsCorrupt(error)) { Reset(); WriteSnapshots(payloads); }
     }
     void WriteSnapshots((string Key, byte[] Json)[] payloads)
     {
@@ -105,7 +108,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
     {
         try
         { AddCore(result, manifest, root, wanted, token, report, label, signatures); }
-        catch (SqliteException error) when (error.SqliteErrorCode is 11 or 26)
+        catch (SqliteException error) when (SqliteIndex.IsCorrupt(error))
         { Reset(); AddCore(result, manifest, root, wanted, token, report, label, signatures); }
     }
     void AddCore(Dictionary<(string, int), List<LocalChunk>> result, Manifest manifest, string root, IReadOnlyCollection<(string, int)> wanted, CancellationToken token, Action<string>? report, string label, CatalogSignatures? signatures)

@@ -1,6 +1,3 @@
-using System.ComponentModel;
-using Microsoft.Data.Sqlite;
-
 namespace HoYoShared.Core;
 
 internal sealed record MaintenanceSnapshot(int Schema, string Signature, JournalPoint Point,
@@ -49,8 +46,7 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
             }
             return true;
         }
-        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6 or 8) { point = null; return false; }
-        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { point = null; return false; }
+        catch (Exception error) when (ResourceIndex.SnapshotUnavailable(error)) { point = null; return false; }
     }
     public void Observed(Native.FileInfo info)
     {
@@ -93,7 +89,6 @@ internal sealed class MaintenanceScan(Workspace settings, ResourceIndex index, I
             // Retain the starting cursor so changes during cleanup are never lost.
             index.SaveSnapshots((Key, snapshot));
         }
-        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6 or 8) { }
-        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { }
+        catch (Exception error) when (ResourceIndex.SnapshotUnavailable(error)) { }
     }
 }
