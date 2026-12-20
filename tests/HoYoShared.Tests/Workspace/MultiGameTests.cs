@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using HoYoShared.Core;
 using ZstdSharp;
@@ -69,15 +68,14 @@ internal static class MultiGameTests
         File.WriteAllText(railBlacklist, """{"fileName":"../outside"}""");
         tests.Check("Local resource records cannot escape the client root", Reject(() => ResourceSelection.Apply(rail, rail.Client("cn"), selectionRoot, railSelection)));
 
-        byte[] resource = Encoding.UTF8.GetBytes("identical immutable fixture content across channels and games");
-        byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
+        byte[] resource = "identical immutable fixture content across channels and games"u8.ToArray();
+        byte[] executable = "independent executable fixture"u8.ToArray();
         var payloads = new Dictionary<string, byte[]> { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable };
         const string domestic = "https://fixture.mihoyo.com", overseas = "https://fixture.hoyoverse.com";
         var resourceIds = new HashSet<string>();
         foreach (var game in GameCatalog.All)
         {
-            string root = Path.Combine(temporaryRoot, "Games", game.Id);
-            var settings = TestFixtures.Workspace(root, game.Id, "cn", "global");
+            var settings = TestFixtures.Workspace(Path.Combine(temporaryRoot, "Games", game.Id), game.Id, "cn", "global");
             Directory.CreateDirectory(settings.DataDir);
             TestFixtures.InitializeClients(settings, "0.1.0");
             Json.Write(settings.Layout.ConfigFile, settings.Config);
@@ -93,16 +91,18 @@ internal static class MultiGameTests
                 result.Version == (cnManifest.Version == glManifest.Version ? cnManifest.Version : "mixed") &&
                 result.SharedFiles == 1 && result.SharedBytes == resource.Length && result.SavedBytes == resource.Length &&
                 !File.Exists(Path.Combine(settings.DataDir, "state.json")));
-            var cnp = settings.ClientsInOrder.Single(x => x.Info.Id == "cn");
-            var glp = settings.ClientsInOrder.Single(x => x.Info.Id == "global");
-            var shared = Native.Stat(Paths.Safe(cnp.Directory, cnManifest.Entries[0].Name));
+            string cnRoot = settings.ClientDirectory("cn");
+            string globalRoot = settings.ClientDirectory("global");
+            var shared = Native.Stat(Paths.Safe(cnRoot, cnManifest.Entries[0].Name));
             resourceIds.Add(shared.Id);
-            tests.Check(game.Id + " uses its own static-resource policy and real hardlinks", shared.Links == 3 && shared.Id == Native.Stat(Paths.Safe(glp.Directory, glManifest.Entries[0].Name)).Id);
-            tests.Check(game.Id + " keeps executable files independent", Native.Stat(Path.Combine(cnp.Directory, cn.Executable)).Id != Native.Stat(Path.Combine(glp.Directory, global.Executable)).Id);
-            tests.Check(game.Id + " writes each channel's own version and identity", Paths.Version(cnp.Directory) == cnManifest.Version && Paths.Version(glp.Directory) == glManifest.Version && Paths.ConfigValue(glp.Directory, "game_biz") == global.RecordBiz);
+            tests.Check(game.Id + " uses its own static-resource policy and real hardlinks", shared.Links == 3 && shared.Id == Native.Stat(Paths.Safe(globalRoot, glManifest.Entries[0].Name)).Id);
+            tests.Check(game.Id + " keeps executable files independent", Native.Stat(Path.Combine(cnRoot, cn.Executable)).Id != Native.Stat(Path.Combine(globalRoot, global.Executable)).Id);
+            var globalConfig = Paths.ReadConfig(globalRoot);
+            tests.Check(game.Id + " writes each channel's own version and identity", Paths.Version(cnRoot) == cnManifest.Version
+                && globalConfig["game_version"] == glManifest.Version && globalConfig["game_biz"] == global.RecordBiz);
             tests.Check(game.Id + " downloads common data through the domestic provider", source.Requests.All(x => x.Contains("mihoyo.com")));
             if (game.HasAudioPackages)
-                tests.Check(game.Id + " writes the declared audio marker for a new client", File.ReadAllText(Paths.Safe(glp.Directory, global.DataDirectory + "/" + game.AudioScanPath)).Trim() == "Chinese");
+                tests.Check(game.Id + " writes the declared audio marker for a new client", File.ReadAllText(Paths.Safe(globalRoot, global.DataDirectory + "/" + game.AudioScanPath)).Trim() == "Chinese");
             var checkedClients = (await engine.CheckAsync()).Clients;
             tests.Check(game.Id + " verifies both installed client manifests", checkedClients.Count == 2 && checkedClients.All(x => x.VerifiedFiles > 0 && x.FailedFiles.Count == 0));
             tests.Check(game.Id + " rejects foreign-game static paths", !game.CanShare(cnManifest.Entries[0] with { Name = (game.Id == "genshin" ? "StarRail_Data" : "YuanShen_Data") + "/StreamingAssets/common.unity3d" }));
@@ -119,8 +119,7 @@ internal static class MultiGameTests
         }
         tests.Check("Identical bytes from different games remain separate objects", resourceIds.Count == GameCatalog.All.Count);
 
-        string singleRoot = Path.Combine(temporaryRoot, "SingleClient");
-        var single = TestFixtures.Workspace(singleRoot, rail.Id, "global");
+        var single = TestFixtures.Workspace(Path.Combine(temporaryRoot, "SingleClient"), rail.Id, "global");
         Directory.CreateDirectory(single.Clients[0].Directory);
         var singleCn = TestFixtures.ClientManifest(rail.Client("cn"), "2.0.0", "/StreamingAssets/single.unity3d", resource, executable, domestic);
         using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, payloads))
@@ -133,8 +132,7 @@ internal static class MultiGameTests
         tests.Check("Invalid operation values are rejected", await TestRun.FailsWithAsync(
                 () => ManagerActions.ExecuteAsync(single, (ManagerAction)(-1), _ => { }), Expected));
 
-        byte[] login = Encoding.UTF8.GetBytes("Star Rail Bilibili channel SDK fixture");
-        byte[] archive = TestFixtures.SdkArchive("StarRail_Data/Plugins/PCGameSDK.dll", login);
+        byte[] archive = TestFixtures.SdkArchive("StarRail_Data/Plugins/PCGameSDK.dll", "Star Rail Bilibili channel SDK fixture"u8.ToArray());
         var sdk = new ChannelSdk { Md5 = Hashes.Digest(archive), Size = archive.Length, Url = "https://fixture.mihoyo.com/sdk.zip", Version = "1.0.0" };
         using (var source = new MultiGameOfficial(rail, [], new() { ["sdk.zip"] = archive }))
         {

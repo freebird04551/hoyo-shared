@@ -1,4 +1,3 @@
-using System.Text;
 using HoYoShared.Core;
 using static TestRun;
 
@@ -9,9 +8,7 @@ internal static class ClientUpdateTests
         var tests = new TestRun();
         var genshin = GameCatalog.Get("genshin");
         var (bytes, entry) = TestFixtures.LocalResource();
-        string md5 = entry.Md5;
-        string scenario = Path.Combine(root, "Scenario");
-        var setup = TestFixtures.Workspace(scenario, "genshin", "global", "cn");
+        var setup = TestFixtures.Workspace(Path.Combine(root, "Scenario"), genshin.Id, "global", "cn");
         TestFixtures.InitializeClients(setup, "1.0.0");
         string cnRoot = setup.ClientDirectory("cn"), globalRoot = setup.ClientDirectory("global");
         string screenshot = Path.Combine(globalRoot, "screenshot.txt");
@@ -24,19 +21,20 @@ internal static class ClientUpdateTests
         string readonlyRuntime = Path.Combine(globalRoot, "readonly-runtime.dat");
         File.WriteAllText(readonlyRuntime, "read-only runtime fixture");
         File.SetAttributes(readonlyRuntime, FileAttributes.ReadOnly);
-        byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
+        byte[] executable = "independent executable fixture"u8.ToArray();
         var cnFiles = TestFixtures.ClientManifest(genshin.Client("cn"), "2.0.0", "/StreamingAssets/a.blk", bytes, executable, "https://cn.mihoyo.com");
         var glFiles = TestFixtures.ClientManifest(genshin.Client("global"), "2.0.0", "/StreamingAssets/a.blk", bytes, executable, "https://global.hoyoverse.com");
         var manifests = new Dictionary<string, Manifest> { ["cn"] = cnFiles, ["global"] = glFiles };
-        var data = new Dictionary<string, byte[]> { [md5] = bytes, [Hashes.Digest(executable)] = executable };
+        var data = new Dictionary<string, byte[]> { [entry.Md5] = bytes, [Hashes.Digest(executable)] = executable };
         var fake = new MultiGameOfficial(genshin, manifests, data);
         using (var updater = TestFixtures.CreateIdleEngine(setup, fake))
         {
             tests.Check("Full two-client update commits verified staged directories", (await updater.Update()).Version == cnFiles.Version);
             tests.Check("Both config versions updated", Paths.Version(cnRoot) == "2.0.0" && Paths.Version(globalRoot) == "2.0.0");
+            var lines = File.ReadAllLines(ini);
             tests.Check("Managed duplicate keys keep the effective subchannel and preserve unrelated sections",
-                Paths.ConfigValue(cnRoot, "sub_channel") == "7" && File.ReadLines(ini).Contains("; note")
-                && File.ReadLines(ini).Contains("game_version=custom") && !File.ReadAllText(ini).Contains("stale"));
+                Paths.ConfigValue(cnRoot, "sub_channel") == "7" && lines.Contains("; note")
+                && lines.Contains("game_version=custom") && !lines.Any(line => line.Contains("stale")));
             tests.Check("Untracked files survive reserved-looking names and backup deletion",
                 personal.All(name => File.ReadAllText(Paths.Safe(cnRoot, name)) == name));
             string resourcePath = Paths.Safe(cnRoot, cnFiles.Entries[0].Name);
@@ -146,7 +144,7 @@ internal static class ClientUpdateTests
                     tests.Check((full ? "Verify" : "Check") + " rejects incomplete or ambiguous installed manifests",
                         await FailsWithAsync(() => checker.CheckAsync(full), e => e is IOException or InvalidDataException));
             }
-            string chunk = Paths.Safe(progressSettings.CacheDir, "chunks/" + md5 + ".chunk");
+            string chunk = Paths.Safe(progressSettings.CacheDir, "chunks/" + entry.Md5 + ".chunk");
             FixtureBytes.Write(chunk, bytes);
             File.WriteAllText(progressSettings.Layout.Manifest("cn"), "null");
             tests.Check("Invalid installed metadata prevents cache deletion",
@@ -180,16 +178,16 @@ internal static class ClientUpdateTests
             Directory.CreateDirectory(Path.Combine(client.Directory, client.Info.DataDirectory));
             File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version=\nchannel={client.Info.Channel}\ncps={client.Info.Cps}\n");
         }
-        byte[] login = Encoding.UTF8.GetBytes("independent Bilibili login SDK fixture");
+        byte[] login = "independent Bilibili login SDK fixture"u8.ToArray();
         var sdkBytes = TestFixtures.SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login);
-        ChannelSdk Package(byte[] archive) => new() { Version = "5.0.4", Url = "https://launcher-webstatic.mihoyo.com/" + Hashes.Digest(archive) + ".zip", Md5 = Hashes.Digest(archive), Size = archive.Length };
-        var sdkInfo = Package(sdkBytes);
+        var sdkInfo = new ChannelSdk { Version = "5.0.4", Url = "https://launcher-webstatic.mihoyo.com/sdk.zip",
+            Md5 = Hashes.Digest(sdkBytes), Size = sdkBytes.Length };
         string existing = Path.Combine(tripleRoot, "personal.bin");
         File.WriteAllText(existing, "original");
         string part = Paths.Safe(triple.CacheDir, "sdk/" + sdkInfo.Md5 + ".zip.part");
         Native.Link(existing, part);
         var biliFiles = cnFiles with { Sdk = sdkInfo };
-        var tripleData = new Dictionary<string, byte[]>(data) { [sdkInfo.Md5 + ".zip"] = sdkBytes };
+        var tripleData = new Dictionary<string, byte[]>(data) { ["sdk.zip"] = sdkBytes };
         tests.Run("Optional Bili directory validates on the shared volume", triple.Validate);
         tests.Check("Bili directory cannot overlap another client", FailsWith(() => new Workspace(triple.Root, triple.Config with { Clients = triple.Clients.Select(x => x.Id == "bili" ? x with { Directory = tripleCn } : x).ToList() })));
         tests.Check("Partial Bili install is identified by its own channel", Discovery.IsChannel(biliRoot, genshin.Client("bili"), true) && !Discovery.IsChannel(biliRoot, genshin.Client("cn")));
@@ -233,8 +231,8 @@ internal static class ClientUpdateTests
         tests.Check("Channel SDK resources never enter the static pool", !genshin.CanShare(entry with { Category = "channel-sdk" }));
         foreach (var invalid in new[] { TestFixtures.SdkArchive("../outside.dll", login), TestFixtures.SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login, false) })
         {
-            var package = Package(invalid);
-            using var badSource = new MultiGameOfficial(genshin, manifests, new() { [package.Md5 + ".zip"] = invalid });
+            var package = sdkInfo with { Md5 = Hashes.Digest(invalid), Size = invalid.Length };
+            using var badSource = new MultiGameOfficial(genshin, manifests, new() { ["sdk.zip"] = invalid });
             tests.Check("Malformed SDK package is rejected before game mutation", await FailsWithAsync(() => new SdkPackageCache(badSource, Path.Combine(root, "BadSdk", package.Md5), genshin).Resolve(biliFiles with { Sdk = package }, _ => { }, default)));
         }
         return tests.Passed;
