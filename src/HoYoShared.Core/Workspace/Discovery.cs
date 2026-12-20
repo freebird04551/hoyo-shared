@@ -28,8 +28,8 @@ public static class Discovery
         string biz = config.GetValueOrDefault("game_biz", "");
         if (channel.Length > 0 && channel != client.Channel || biz.Length > 0 && biz != client.RecordBiz)
             return false;
-        if (client.Channel == "14")
-            return channel == "14";
+        if (client.NeedsChannelSdk)
+            return channel == client.Channel;
         if (cps.Equals("bilibili", StringComparison.OrdinalIgnoreCase))
             return false;
         bool hoyoverse = cps.Equals("hoyoverse", StringComparison.OrdinalIgnoreCase);
@@ -188,8 +188,7 @@ public static class Discovery
         {
             token.ThrowIfCancellationRequested();
             _ = game.Client(x.Id);
-            string path = Paths.UserDirectory(x.Directory);
-            return x with { Directory = path };
+            return x with { Directory = Paths.UserDirectory(x.Directory) };
         }).ToList();
         Workspace settings;
         var original = Workspace.OpenIfConfigured(work);
