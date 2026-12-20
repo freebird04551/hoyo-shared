@@ -27,6 +27,8 @@ internal static class SharedPatchTests
             byte[] resource = Bytes(updated && !(divergent && client == "global"));
             return updated && resized ? [.. resource, 123] : resource;
         }
+        public Dictionary<string, Manifest> Manifests(Workspace workspace) =>
+            workspace.Clients.ToDictionary(c => c.Id, c => Manifest(c.Id));
         public Manifest Manifest(string client)
         {
             byte[] resource = ResourceBytes(client);
@@ -487,12 +489,12 @@ internal static class SharedPatchTests
         using (var source = new Source(true))
         using (var hashes = new Hashes(Path.Combine(cold.Root, "EmptyHashes"), progress: (_, _) => throw new Exception("Planning read file contents")))
         {
-            var plans = PatchPlanner.Create(cold, new(cold, cold.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id))), hashes,
+            var plans = PatchPlanner.Create(cold, new(cold, source.Manifests(cold)), hashes,
                 new Transaction(Guid.NewGuid().ToString("N"), "building", []), default);
             tests.Check("Cold-cache patch planning performs metadata checks without reading file contents", plans.Count == 1 && plans[0].SourceKey == null);
             foreach (bool oldName in new[] { false, true })
             {
-                var catalog = cold.Clients.ToDictionary(c => c.Id, c => source.Manifest(c.Id));
+                var catalog = source.Manifests(cold);
                 foreach (var manifest in catalog.Values)
                 {
                     var file = manifest.Entries[0];
@@ -524,13 +526,13 @@ internal static class SharedPatchTests
             var io = new IoScheduler();
             using var occupied = io.TryReserve(io.Policy.PayloadBytes - 32 * 1024);
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
-            var plans = PatchPlanner.Create(limited, new(limited, limited.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id))), hashes, transaction, default);
+            var plans = PatchPlanner.Create(limited, new(limited, source.Manifests(limited)), hashes, transaction, default);
             await patches.Apply(plans, transaction.Id, hashes, io, (_, chunk, write, token) =>
                 write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default);
             tests.Check("A constrained aggregate budget retains the full-read patch fallback", Hashes.Digest(Resource(limited, "cn")) == NewDigest);
             patches.Finish(transaction.Id, false, () => { });
             tests.Check("The full-read fallback still restores the original shared bytes", Old(limited, limitedIdentity));
-            plans = PatchPlanner.Create(limited, new(limited, limited.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id))), hashes, transaction, default);
+            plans = PatchPlanner.Create(limited, new(limited, source.Manifests(limited)), hashes, transaction, default);
             tests.Check("An interrupted streamed patch leaves a verified prefix", await TestRun.FailsWithAsync(() =>
                 patches.Apply(plans, transaction.Id, hashes, io, async (_, chunk, write, token) =>
                 {
@@ -550,7 +552,7 @@ internal static class SharedPatchTests
         using (var patches = new SharedPatches(coldBad))
         {
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
-            var plans = PatchPlanner.Create(coldBad, new(coldBad, coldBad.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id))), hashes, transaction, default);
+            var plans = PatchPlanner.Create(coldBad, new(coldBad, source.Manifests(coldBad)), hashes, transaction, default);
             var applied = await patches.Apply(plans, transaction.Id, hashes, new IoScheduler(), (_, chunk, write, token) =>
                 write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default);
             patches.Finish(transaction.Id, false, () => { });
@@ -591,6 +593,9 @@ internal static class SharedPatchTests
         tests.Check("Snapshot-only journals are rejected with live bytes and undo intact", legacyRejected &&
             Native.Stat(Resource(legacy, "cn")).Id == legacyIdentity && Hashes.Digest(Resource(legacy, "cn")) == legacyBytes &&
             Hashes.Digest(legacyHeader) == snapshot && Directory.EnumerateFiles(legacy.Layout.Patches, "*.undo").Any());
+        byte[] expectedSecond = Source.Bytes(true);
+        expectedSecond[0] ^= 71;
+        string secondDigest = Hashes.Digest(expectedSecond);
         foreach (bool limitedSpace in new[] { false, true })
         {
             var repair = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", limitedSpace ? "ColdRepairSpace" : "ColdRepair"), second: true);
@@ -601,19 +606,16 @@ internal static class SharedPatchTests
             damaged[BlockSize] ^= 39;
             File.WriteAllBytes(Second("cn"), damaged);
             File.Delete(repair.Layout.VerificationDatabase);
-            long allowance = long.MaxValue;
             var estimates = new List<long>();
             bool spaceRejected;
-            using (var engine = new Engine(repair, _ => { }, source: new Source(true, second: true))
+            using (var engine = TestFixtures.CreateIdleEngine(repair, new Source(true, second: true)))
             {
-                Context = {
-                    IdleCheck = () => { },
-                    AvailableSpace = () => allowance,
-                    SpaceEstimate = bytes => { estimates.Add(bytes); if (limitedSpace && estimates.Count == 1) allowance = checked(Preflight.Reserve + bytes); }
-                }
-            })
+                engine.Context.SpaceEstimate = estimates.Add;
+                engine.Context.AvailableSpace = () => limitedSpace && estimates.Count > 0
+                    ? checked(Preflight.Reserve + estimates[0]) : long.MaxValue;
                 spaceRejected = await TestRun.FailsWithAsync(engine.Update,
                     error => limitedSpace && error is IOException && error.Message.Contains("暂存空间不足", StringComparison.Ordinal));
+            }
             if (limitedSpace)
             {
                 tests.Check("Cold-source repair rechecks space and rolls back earlier successful patches", spaceRejected && estimates.Count == 2 && estimates[1] > estimates[0]
@@ -621,12 +623,10 @@ internal static class SharedPatchTests
                 using var retry = TestFixtures.CreateIdleEngine(repair, new Source(true, second: true));
                 await retry.Update();
             }
-            byte[] expectedSecond = Source.Bytes(true);
-            expectedSecond[0] ^= 71;
             tests.Check((limitedSpace ? "A rolled-back cold repair retries successfully" : "An older-version cold update repairs a damaged source without a second click"), repair.Clients.All(client =>
                 Paths.Version(client.Directory) == "2.0.0" && Native.Stat(Resource(repair, client.Id)).Id == firstIdentity
                 && Hashes.Digest(Resource(repair, client.Id)) == NewDigest
-                && Hashes.Digest(Second(client.Id)) == Hashes.Digest(expectedSecond)));
+                && Hashes.Digest(Second(client.Id)) == secondDigest));
             using (var engine = TestFixtures.CreateIdleEngine(repair, new Source(true, second: true)))
             {
                 byte[] corruptCurrent = Source.Bytes(true);
@@ -671,9 +671,8 @@ internal static class SharedPatchTests
         using (var hashes = new Hashes(changedSource.DataDir))
         using (var patches = new SharedPatches(changedSource))
         {
-            var metadata = changedSource.Clients.ToDictionary(client => client.Id, client => source.Manifest(client.Id));
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
-            var plans = PatchPlanner.Create(changedSource, new(changedSource, metadata), hashes, transaction, default);
+            var plans = PatchPlanner.Create(changedSource, new(changedSource, source.Manifests(changedSource)), hashes, transaction, default);
             string path = Resource(changedSource, "cn");
             DateTime stamp = File.GetLastWriteTimeUtc(path);
             byte[] damaged = Source.Bytes(false);

@@ -71,6 +71,7 @@ internal static class MultiGameTests
 
         byte[] resource = Encoding.UTF8.GetBytes("identical immutable fixture content across channels and games");
         byte[] executable = Encoding.UTF8.GetBytes("independent executable fixture");
+        var payloads = new Dictionary<string, byte[]> { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable };
         const string domestic = "https://fixture.mihoyo.com", overseas = "https://fixture.hoyoverse.com";
         var resourceIds = new HashSet<string>();
         foreach (var game in GameCatalog.All)
@@ -85,7 +86,7 @@ internal static class MultiGameTests
             var cnManifest = TestFixtures.ClientManifest(cn, "2.0.0", bundleName, resource, executable, domestic);
             var glManifest = TestFixtures.ClientManifest(global, game.Id is "genshin" or "honkai3" ? "1.0.0" : "2.0.0",
                 bundleName, resource, executable, overseas);
-            using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable });
+            using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, payloads);
             using var engine = TestFixtures.CreateIdleEngine(settings, source);
             var result = await engine.Update();
             tests.Check(game.Id + " returns the committed version and sharing statistics",
@@ -108,13 +109,12 @@ internal static class MultiGameTests
             tests.Check(game.Id + " maintains isolated transaction ownership", !File.Exists(settings.Layout.TransactionFile) && Json.Read<PoolMarker>(Path.Combine(settings.SharedDir, WorkspaceLayout.PoolMarker))?.GameId == game.Id);
             if (game.Id == "starrail")
             {
-                var layout = settings.Layout;
                 var originalIds = settings.ClientsInOrder.ToDictionary(x => x.Info.Id, x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id);
                 TestFixtures.InterruptSwitch(settings);
                 engine.Transactions.Recover();
                 tests.Check("New game-layout transactions restore original executable identities", settings.ClientsInOrder.All(x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == originalIds[x.Info.Id]));
                 await engine.Update();
-                tests.Check("New-layout interrupted transactions can resume and clean their own backups", !File.Exists(layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
+                tests.Check("New-layout interrupted transactions can resume and clean their own backups", !File.Exists(settings.Layout.TransactionFile) && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
             }
         }
         tests.Check("Identical bytes from different games remain separate objects", resourceIds.Count == GameCatalog.All.Count);
@@ -122,15 +122,14 @@ internal static class MultiGameTests
         string singleRoot = Path.Combine(temporaryRoot, "SingleClient");
         var single = TestFixtures.Workspace(singleRoot, rail.Id, "global");
         Directory.CreateDirectory(single.Clients[0].Directory);
-        var railFile = TestFixtures.FileEntry("StarRail_Data/StreamingAssets/single.unity3d", resource, domestic);
-        var singleCn = new Manifest { Version = "2.0.0", Entries = [railFile, TestFixtures.FileEntry("StarRail.exe", executable, domestic)] };
-        using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, new() { [Hashes.Digest(resource)] = resource, [Hashes.Digest(executable)] = executable }))
+        var singleCn = TestFixtures.ClientManifest(rail.Client("cn"), "2.0.0", "/StreamingAssets/single.unity3d", resource, executable, domestic);
+        using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, payloads))
         using (var engine = TestFixtures.CreateIdleEngine(single, source))
         {
             await engine.Update();
             tests.Check("A single overseas client can use CN downloads without installing CN", single.ClientsInOrder.Count == 1 && !File.Exists(single.Layout.Manifest("cn")) && source.Requests.All(x => x.Contains("mihoyo.com")));
         }
-        tests.Check("Duplicate channels are rejected before resource operations", Reject(() => new Workspace(single.Root, single.Config with { Clients = [single.Clients[0], single.Clients[0]] }).Validate()));
+        tests.Check("Duplicate channels are rejected before resource operations", Reject(() => new Workspace(single.Root, single.Config with { Clients = [single.Clients[0], single.Clients[0]] })));
         tests.Check("Invalid operation values are rejected", await TestRun.FailsWithAsync(
                 () => ManagerActions.ExecuteAsync(single, (ManagerAction)(-1), _ => { }), Expected));
 

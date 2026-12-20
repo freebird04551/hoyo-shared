@@ -9,8 +9,7 @@ internal static class PerformanceTuningTests
         Workspace At(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn");
         byte[] bytes = new byte[2 << 20];
         new Random(507).NextBytes(bytes);
-        var chunk = new Chunk { Id = "block", Size = bytes.Length, CompressedSize = bytes.Length, Md5 = Hashes.Digest(bytes) };
-        var entry = new Entry { Name = "payload", Size = bytes.Length, Md5 = chunk.Md5, Chunks = [chunk] };
+        var entry = TestFixtures.FileEntry("payload", bytes, "", "block");
         var settings = At("Ranges");
         using (var reuse = new BlockReuse())
         {
@@ -37,8 +36,8 @@ internal static class PerformanceTuningTests
         byte[] large = new byte[8 << 20];
         new Random(519).NextBytes(large);
         var retrySettings = At("Retry");
-        var largeChunk = new Chunk { Id = "retry", Size = large.Length, CompressedSize = large.Length, Md5 = Hashes.Digest(large), CompressedMd5 = Hashes.Digest(large) };
-        var largeEntry = new Entry { Name = "large.bin", Size = large.Length, Md5 = largeChunk.Md5, Chunks = [largeChunk], Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
+        var largeEntry = TestFixtures.FileEntry("large.bin", large, chunkId: "retry");
+        largeEntry.Chunks[0] = largeEntry.Chunks[0] with { CompressedMd5 = largeEntry.Md5 };
         using (var handler = new StreamHandler(attempt => new RetryStream(large, attempt == 1)))
         using (var source = new StreamingOfficial(retrySettings.Game, handler) { RetryDelay = _ => TimeSpan.Zero })
         using (var engine = new Engine(retrySettings, _ => { }, source: source))
