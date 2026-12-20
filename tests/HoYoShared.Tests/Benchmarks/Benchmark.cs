@@ -50,16 +50,28 @@ internal static class Benchmark
                 throw new InvalidDataException("Both runners must support the full verification workload.");
             if (Extended.Contains(name) && control != null && (!control.ContainsKey("runtimeScans") || name == "private" && !control.ContainsKey("privateReplaced")))
                 throw new InvalidDataException("Extended workloads require the instrumented baseline.");
+            const int seed = 20261220;
+            var random = new Random(seed);
+            bool[] order = [];
             for (int i = 1; i <= count; i++)
             {
+                // Complement pairs two apart so each worker visits all four time slots.
+                int slot = (i - 1) % 4;
+                if (slot == 0)
+                {
+                    bool a = i == 1 || random.Next(2) == 0;
+                    bool b = count - i == 1 ? !a : random.Next(2) == 0;
+                    order = [a, b, !a, !b];
+                }
                 void Collect(Runner runner, int version)
                 {
                     var row = runner.Sample();
                     row["candidate"] = version;
                     row["sample"] = i;
+                    row["position"] = baseline == null ? 1 : runs.Count % 2 + 1;
                     runs.Add(row);
                 }
-                bool baselineFirst = (i % 2 == 1) != reverse;
+                bool baselineFirst = order[slot] != reverse;
                 if (baselineFirst && baseline != null) Collect(baseline, 0);
                 Collect(candidate, 1);
                 if (!baselineFirst && baseline != null) Collect(baseline, 0);
@@ -73,7 +85,8 @@ internal static class Benchmark
                 double[] ms = group.Select(r => r["ms"]).Order().ToArray();
                 return new { candidate = group.Key, count, median = (ms[count / 2] + ms[(count - 1) / 2]) / 2, p95 = ms[(int)Math.Ceiling(count * .95) - 1] };
             });
-            Json.Write(file + ".json", new { name, summary, runs });
+            bool sameVersion = baseline != null && Path.GetFullPath(args[3]).Equals(current, StringComparison.OrdinalIgnoreCase);
+            Json.Write(file + ".json", new { name, seed, reverse, sameVersion, summary, runs });
         }
         return 0;
     }

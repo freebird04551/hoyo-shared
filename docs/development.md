@@ -50,7 +50,9 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 ./scripts/Compare-Benchmarks.ps1 -Directory "$run/paired" | Format-Table
 ~~~
 
-单版可执行 `dotnet $tests --benchmark "$run/single" all`。第二个参数接受 `daily`、`other`、`all`（前两组合并）、`extended` 或用逗号分隔的场景名。第三个参数为正整数或 `auto`，自动模式下日常每版 30 次，`soak` 每版连续检查 100 次，其余 10 次。第四个参数为可选的对照测试 DLL。复测时可在其后加 `candidate-first`，交换进程启动、预热和第一对样本顺序，结果标签仍保持不变。每版独立进程各预热一次，随后每对样本反转执行顺序。两版串行运行，准备数据、清理、结果断言不计入操作耗时。每个场景生成同名 CSV 和 JSON，重复使用同一目录和场景会覆盖该场景的文件。
+单版可执行 `dotnet $tests --benchmark "$run/single" all`。第二个参数接受 `daily`、`other`、`all`（前两组合并）、`extended` 或用逗号分隔的场景名。第三个参数为正整数或 `auto`，自动模式下日常每版 30 次，`soak` 每版连续检查 100 次，其余 10 次。第四个参数为可选的对照测试 DLL。每版独立进程各预热一次，两版串行运行，准备数据、清理、结果断言不计入操作耗时。每个场景生成同名 CSV 和 JSON，重复使用同一目录和场景会覆盖该场景的文件。
+
+配对测试用固定种子安排先后顺序。每四对中各版先跑两次，后两对调换前两对的顺序，使各版均分每四次执行中的四个位置。尾组先跑次数最多相差一次。第四个参数后加 `candidate-first` 可反转启动、预热和每对执行顺序，结果标签不变。JSON 记录 `seed`、`reverse` 和 `same_version`，逐次数据中的 `position` 为对内顺序。
 
 `candidate=0` 表示基线，`1` 表示候选版。`ms` 是总耗时，`*Ms` 是阶段耗时。`readBytes` 和 `writeBytes` 为进程逻辑 I/O，`downloadBytes` 为模拟源提供的载荷。`workingSet` 和 `handles` 为开始、结束及间隔约 20 毫秒的采样峰值。`ioPeak` 包含嵌套的调度任务，`queuePeak` 记录单个许可队列的等待峰值，`payloadPeak` 只统计载荷许可。
 `nativeOpens` 统计文件和目录的原生打开尝试，包含非缓冲直接读取，不含卷设备探测。与旧报告对比时，需注意旧版未计入直接读取的打开次数。`metadataQueries` 统计已计量的属性、真实路径、身份和分配查询。`directoryScans` 统计 Paths.Files 实际枚举的目录数，`runtimeScans` 统计运行文件遍历轮数，`sqlReads` 统计已计量的 SQLite 读取命令。这些计数只覆盖应用埋点，不能代表系统调用总量。
@@ -68,6 +70,17 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 扩展场景需要较长时间及额外的 NTFS 空间。`large` 为双服共 50,000 个共享资源条目，`deltaLarge` 为每服 10,000 个文件变化 1%，`runtime` 在国服另加一万份用户文件，`mixed` 同时使用小块、4 MiB 流式块和本地复用。`broken` 随机拆开 1% 的共享关系，`independent` 拆开一个，均断言修复。`private` 以同内容文件替换独立客户端程序并断言不被链接或改写。`soak` 禁用基准程序在采样前的主动 GC。
 
 比较脚本只读配对结果。复测时可传入多个相同条件的目录，如 `-Directory "$run/paired","$run/repeat"`，相同场景将合并全部有效样本。`Review` 标记样本不足、载荷未释放、额外请求或下载、日常中位耗时增长超过 3%、其他中位耗时增长超过 5%、P95 增长超过 10% 或采样峰值工作集中位数增长超过 5% 的项目。保留慢样本，并结合各阶段耗时查明原因。
+
+建议每块盘独立做同版对照。重点看 P95 时每批至少跑 20 对，10 对的 P95 等于最大值。下例中 `paired`、`aa` 和 `reverse` 必须在同一测试卷、同一负载下采集。
+
+~~~powershell
+dotnet $tests --benchmark "$run/aa" install 20 $tests
+dotnet $tests --benchmark "$run/reverse" install 20 $tests candidate-first
+./scripts/Compare-Benchmarks.ps1 -Directory "$run/aa","$run/reverse"
+./scripts/Compare-Benchmarks.ps1 -Directory "$run/paired/install.json" -ControlDirectory "$run/aa","$run/reverse"
+~~~
+
+同一 DLL 路径自动识别为 AA，旧数据可显式加 `-SameVersion`。百分比保留方向，AA 判定按较大值除以较小值检查双向偏差。`SecondVsFirstPct` 比较每对后跑和先跑的耗时中位数，超过场景阈值标记 `order`。任一批超限时合并结果保留 `batch`，需复测（Recheck）。版本比较（AB）可用 `-ControlDirectory` 指定独立对照，缺少对应场景或对照未通过时标为 Inconclusive，保留原始差值，不扣除对照偏差。
 
 取消和停滞场景可能在不同的并发请求启动时点中断。若请求数有出入，应同时核对已传输字节和未释放许可，保留每对原始记录。
 

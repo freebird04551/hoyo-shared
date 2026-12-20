@@ -1,5 +1,5 @@
 # Read paired --benchmark output. Pool individual runs (including slow runs), never averages of medians.
-param([Parameter(Mandatory)][string[]]$Directory)
+param([Parameter(Mandatory)][string[]]$Directory, [switch]$SameVersion, [string[]]$ControlDirectory)
 $ErrorActionPreference = 'Stop'
 function Get-SampleStatistics([double[]]$Values) {
     [Array]::Sort($Values)
@@ -11,10 +11,11 @@ function Get-SampleStatistics([double[]]$Values) {
 function Get-ChangePercent([double]$Before, [double]$After) {
     return [Math]::Round(100 * ($After / $Before - 1), 2)
 }
-
-$files = foreach ($path in $Directory) {
-    Get-ChildItem -LiteralPath $path -File -Filter '*.json'
+function Test-Drift($Before, $After, $Limit) {
+    return $After -gt $Before * $Limit -or ($aa -and $Before -gt $After * $Limit)
 }
+
+$files = Get-ChildItem -LiteralPath $Directory -File -Filter '*.json'
 if (!$files) { throw 'Expected benchmark JSON files.' }
 foreach ($group in ($files | Group-Object BaseName)) {
     $name = $group.Name
@@ -22,37 +23,64 @@ foreach ($group in ($files | Group-Object BaseName)) {
     $required = if ($daily) { 30 } else { 10 }
     $limit = if ($daily) { 1.03 } else { 1.05 }
     $flags = [Collections.Generic.HashSet[string]]::new()
-    $runs = foreach ($file in $group.Group) {
+    $aa = $null
+    $pairs = foreach ($file in $group.Group) {
         $data = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
         if ($data.name -ne $name -or !$data.runs) { throw "Invalid benchmark: $file" }
+        if ($SameVersion -and $data.same_version -eq $false) { throw "Expected a same-DLL control: $file" }
+        $same = $SameVersion -or $data.same_version
+        if ($null -ne $aa -and $aa -ne $same) { throw "Separate controls from comparisons: $file" }
+        $aa = $same
+        # Opposite biases can cancel in a pooled control.
+        if ($aa -and $group.Count -gt 1 -and (& $PSCommandPath -Directory $file.FullName -SameVersion).Review) {
+            [void]$flags.Add('batch')
+        }
         foreach ($pair in ($data.runs | Group-Object sample)) {
             $rows = @($pair.Group | Sort-Object candidate)
             if ($rows.Length -ne 2 -or $rows[0].candidate -ne 0 -or $rows[1].candidate -ne 1) {
                 throw "Expected paired samples: $file, sample $($pair.Name)"
             }
             foreach ($field in 'metadata','requests','downloadBytes') {
-                if ($rows[1].$field -gt $rows[0].$field) { [void]$flags.Add($field) }
+                if (Test-Drift $rows[0].$field $rows[1].$field 1) { [void]$flags.Add($field) }
             }
-            if ($rows[1].outstandingAtReturn -ne 0) { [void]$flags.Add('leases') }
-            $rows
+            if ($rows.outstandingAtReturn -ne 0) { [void]$flags.Add('leases') }
+            $positions = ($pair.Group.position -ne $null) -join ','
+            if ($positions -and $positions -ne '1,2') { throw "Unexpected execution order: $file" }
+            $pair
         }
     }
-    $before = @($runs | Where-Object candidate -EQ 0)
-    $after = @($runs | Where-Object candidate -EQ 1)
+    $before = @($pairs.Group | Where-Object candidate -EQ 0)
+    $after = @($pairs.Group | Where-Object candidate -EQ 1)
     $m0, $p0 = Get-SampleStatistics $before.ms
     $m1, $p1 = Get-SampleStatistics $after.ms
     $w0, $null = Get-SampleStatistics $before.workingSet
     $w1, $null = Get-SampleStatistics $after.workingSet
     if ($after.Count -lt $required) { [void]$flags.Add('samples') }
-    if ($m1 -gt $limit * $m0) { [void]$flags.Add('median') }
-    if ($p1 -gt 1.10 * $p0) { [void]$flags.Add('P95') }
-    if ($w1 -gt 1.05 * $w0) { [void]$flags.Add('memory') }
+    if (Test-Drift $m0 $m1 $limit) { [void]$flags.Add('median') }
+    if (Test-Drift $p0 $p1 1.10) { [void]$flags.Add('P95') }
+    if (Test-Drift $w0 $w1 1.05) { [void]$flags.Add('memory') }
+    $first, $null = Get-SampleStatistics ($pairs | ForEach-Object { $_.Group[0].ms })
+    $second, $null = Get-SampleStatistics ($pairs | ForEach-Object { $_.Group[1].ms })
+    if ($aa -and (Test-Drift $first $second $limit)) { [void]$flags.Add('order') }
+    foreach ($path in $ControlDirectory) {
+        $control = Join-Path $path "$name.json"
+        if (!(Test-Path -LiteralPath $control -PathType Leaf) -or (& $PSCommandPath -Directory $control -SameVersion).Review) {
+            [void]$flags.Add('control')
+        }
+    }
     [pscustomobject]@{
         Scenario = $name
+        Mode = if ($aa) { 'AA' } else { 'AB' }
+        Verdict = if ($flags.Contains('control')) { 'Inconclusive' }
+                  elseif ($aa) { if ($flags.Count) { 'Recheck' } else { 'Stable' } }
+                  elseif ($flags.Count) { 'Review' } else { 'Pass' }
         Pairs = $after.Count
         BaselineMs = [Math]::Round($m0, 2)
         CandidateMs = [Math]::Round($m1, 2)
         MedianPct = Get-ChangePercent $m0 $m1
+        SecondVsFirstPct = Get-ChangePercent $first $second
+        BaselineP95Ms = [Math]::Round($p0, 2)
+        CandidateP95Ms = [Math]::Round($p1, 2)
         P95Pct = Get-ChangePercent $p0 $p1
         WorkingSetPct = Get-ChangePercent $w0 $w1
         Review = $flags -join ','
