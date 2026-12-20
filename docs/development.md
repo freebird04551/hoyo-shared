@@ -50,9 +50,9 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 ./scripts/Compare-Benchmarks.ps1 -Directory "$run/paired" | Format-Table
 ~~~
 
-单版可执行 `dotnet $tests --benchmark "$run/single" all`。第二个参数接受 `daily`、`other`、`all`（前两组合并）、`extended` 或用逗号分隔的场景名。第三个参数为正整数或 `auto`，自动模式下日常每版 30 次，`soak` 每版连续检查 100 次，其余 10 次。第四个参数为可选的对照测试 DLL。每版独立进程各预热一次，两版串行运行，准备数据、清理、结果断言不计入操作耗时。每个场景生成同名 CSV 和 JSON，重复使用同一目录和场景会覆盖该场景的文件。
+单版可执行 `dotnet $tests --benchmark "$run/single" all`。第二个参数接受 `daily`、`other`、`all`（前两组合并）、`extended` 或用逗号分隔的场景名。第三个参数为正整数或 `auto`，自动模式下日常每版 30 次，`soak` 每版连续检查 100 次，其余 10 次。第四个参数为可选的对照测试 DLL。两版使用独立进程串行运行。为减少短任务的启动偏差，正式采样前每个进程在 `check` 预热 20 次，在 `catalog` 预热 6 次，其余场景预热 1 次。预热照常执行断言，结果不计入样本。准备数据、清理和结果断言不计入操作耗时。每个场景生成同名 CSV 和 JSON，重复使用同一目录和场景会覆盖该场景的文件。
 
-配对测试用固定种子安排先后顺序。每四对中各版先跑两次，后两对调换前两对的顺序，使各版均分每四次执行中的四个位置。尾组先跑次数最多相差一次。第四个参数后加 `candidate-first` 可反转启动、预热和每对执行顺序，结果标签不变。JSON 记录 `seed`、`reverse` 和 `same_version`，逐次数据中的 `position` 为对内顺序。
+配对测试用固定种子安排先后顺序。每四对中各版先跑两次，后两对调换前两对的顺序，使各版均分每四次执行中的四个位置。尾组先跑次数最多相差一次。第四个参数后加 `candidate-first` 可反转启动、预热和每对执行顺序，结果标签不变。JSON 记录 `seed`、`reverse`、`same_version` 和每进程预热次数 `warmups`，逐次数据中的 `position` 为对内顺序。
 
 `candidate=0` 表示基线，`1` 表示候选版。`ms` 是总耗时，`*Ms` 是阶段耗时。`readBytes` 和 `writeBytes` 为进程逻辑 I/O，`downloadBytes` 为模拟源提供的载荷。`workingSet` 和 `handles` 为开始、结束及间隔约 20 毫秒的采样峰值。`ioPeak` 包含嵌套的调度任务，`queuePeak` 记录单个许可队列的等待峰值，`payloadPeak` 只统计载荷许可。
 `nativeOpens` 统计文件和目录的原生打开尝试，包含非缓冲直接读取，不含卷设备探测。与旧报告对比时，需注意旧版未计入直接读取的打开次数。`metadataQueries` 统计已计量的属性、真实路径、身份和分配查询。`directoryScans` 统计 Paths.Files 实际枚举的目录数，`runtimeScans` 统计运行文件遍历轮数，`sqlReads` 统计已计量的 SQLite 读取命令。这些计数只覆盖应用埋点，不能代表系统调用总量。

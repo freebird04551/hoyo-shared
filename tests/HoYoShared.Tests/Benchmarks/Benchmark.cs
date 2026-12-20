@@ -41,9 +41,15 @@ internal static class Benchmark
             using var baseline = args.Length > 3 ? new Runner(args[3], name) : null;
             using var late = reverse ? null : new Runner(current, name);
             var candidate = early ?? late!;
-            early?.Sample();
-            var control = baseline?.Sample();
-            late?.Sample();
+            // Short cases can still be settling after the first run. Warm both workers equally.
+            int warmups = name switch { "check" => 20, "catalog" => 6, _ => 1 };
+            Dictionary<string, double>? control = null;
+            for (int i = 0; i < warmups; i++)
+            {
+                early?.Sample();
+                control = baseline?.Sample();
+                late?.Sample();
+            }
             if (name is "reorder" or "gap" && control != null && !control.ContainsKey("seekPenalty"))
                 throw new InvalidDataException("Both test runners must use the same out-of-order workload.");
             if (name == "verify" && control != null && control["hashBytes"] != 10002 * 256)
@@ -86,7 +92,7 @@ internal static class Benchmark
                 return new { candidate = group.Key, count, median = (ms[count / 2] + ms[(count - 1) / 2]) / 2, p95 = ms[(int)Math.Ceiling(count * .95) - 1] };
             });
             bool sameVersion = baseline != null && Path.GetFullPath(args[3]).Equals(current, StringComparison.OrdinalIgnoreCase);
-            Json.Write(file + ".json", new { name, seed, reverse, sameVersion, summary, runs });
+            Json.Write(file + ".json", new { name, seed, reverse, sameVersion, warmups, summary, runs });
         }
         return 0;
     }
