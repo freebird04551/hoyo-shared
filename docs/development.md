@@ -37,6 +37,7 @@ git archive --format=zip --output="$run/reference.zip" f98f081
 Expand-Archive -LiteralPath "$run/reference.zip" -DestinationPath "$run/reference"
 # Keep the workload identical for both builds, including the private executable case.
 Copy-Item -Path tests/HoYoShared.Tests/Benchmarks/*.cs -Destination "$run/reference/tests/HoYoShared.Tests/Benchmarks" -Force
+Copy-Item -LiteralPath src/HoYoShared.Core/Storage/ReadOnlyStream.cs -Destination "$run/reference/tests/HoYoShared.Tests/Benchmarks" -Force
 Copy-Item -LiteralPath src/HoYoShared.Core/Scheduling/OperationMetrics.cs -Destination "$run/reference/src/HoYoShared.Core/Scheduling" -Force
 Copy-Item -LiteralPath tests/HoYoShared.Tests/TestDirectory.cs -Destination "$run/reference/tests/HoYoShared.Tests" -Force
 dotnet build "$run/reference/tests/HoYoShared.Tests" -c Release
@@ -53,6 +54,8 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 
 `candidate=0` 表示基线，`1` 表示候选版。`ms` 是总耗时，`*Ms` 是阶段耗时。`readBytes` 和 `writeBytes` 为进程逻辑 I/O，`downloadBytes` 为模拟源提供的载荷。`workingSet` 和 `handles` 为开始、结束及间隔约 20 毫秒的采样峰值。`ioPeak` 包含嵌套的调度任务，`queuePeak` 记录单个许可队列的等待峰值，`payloadPeak` 只统计载荷许可。
 `nativeOpens` 统计文件和目录的原生打开尝试，包含非缓冲直接读取，不含卷设备探测。与旧报告对比时，需注意旧版未计入直接读取的打开次数。`metadataQueries` 统计已计量的属性、真实路径、身份和分配查询。`directoryScans` 统计 Paths.Files 实际枚举的目录数，`runtimeScans` 统计运行文件遍历轮数，`sqlReads` 统计已计量的 SQLite 读取命令。这些计数只覆盖应用埋点，不能代表系统调用总量。
+
+用 `dotnet $tests --benchmark "$run/install" install,install-alloc 10` 分别测量流式全新安装和整块分配压力。两者使用相同的 1 GiB 资源和校验清单。`install` 直接向管线缓冲区分段生成数据，`install-alloc` 保留每块分配一个 4 MiB 数组的旧负载。比较 Core 版本时，两边都要使用同一版基准，旧版 `install` 的结果不能与新版流式样本混合统计。
 
 用 `dotnet $tests --benchmark "$run/paired" adopt 10 $baseline` 对照首次接管两份已有客户端的开销。每轮使用空校验索引，两服各有 16 个独立的 8 MiB 资源文件，内容相同，版本号落后。重点比较规划阶段 `planMs`、总耗时 `ms` 和实际哈希读取量 `hashBytes`。每轮要求成功共享，且无需下载或重建。测试文件刚写入，可能命中系统文件缓存。
 

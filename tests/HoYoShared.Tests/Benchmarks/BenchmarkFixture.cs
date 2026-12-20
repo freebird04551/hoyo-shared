@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using HoYoShared.Core;
 
-internal sealed class BenchmarkFixture(string root, string name)
+internal sealed class BenchmarkFixture(string root, string name, bool stress)
 {
     const int MiB = 1 << 20;
     int sample;
@@ -119,7 +119,7 @@ internal sealed class BenchmarkFixture(string root, string name)
             File.Copy(original, alias);
             if (Native.Stat(original).Id == Native.Stat(alias).Id) throw new IOException("Failed to detach alias.");
         }
-        source = new Source(workspace.Game, initial != null && sample++ % 2 == 1 ? initial : data) { Delay = DelayMs };
+        source = new Source(workspace.Game, initial != null && sample++ % 2 == 1 ? initial : data, stress) { Delay = DelayMs };
     }
 
     public async Task Execute()
@@ -190,6 +190,8 @@ internal sealed class BenchmarkFixture(string root, string name)
                 throw new IOException("Runtime data missing.");
             if (name == "mixed" && (source.Requests != 16 || row["rebuildBytes"] == 0)) throw new IOException("Unexpected mixed reuse.");
             if (name == "deltaLarge" && source.Requests != 100) throw new IOException("Unexpected delta demand.");
+            if (name == "install" && (source.Requests != 257 || source.Bytes != 1024 * MiB + 256))
+                throw new InvalidDataException("Unexpected install demand.");
             if (name == "verify" && (row["skipped"] != 0 || row["hashBytes"] != 10002 * 256))
                 throw new InvalidDataException("Full verification did not hash every client file.");
             if ((LocalOnly(name) || name is "adopt" or "resume") && source.Requests != 0) throw new InvalidDataException("Unexpected transfer");
@@ -265,7 +267,20 @@ internal sealed class BenchmarkFixture(string root, string name)
         }
     }
 
-    sealed class Source(GameDefinition game, Dataset dataset) : Official(game)
+    sealed class GeneratedStream(int seed, int remaining) : ReadOnlyStream
+    {
+        readonly Random random = new(seed);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(buffer.Length, remaining);
+            random.NextBytes(buffer.Span[..count]);
+            remaining -= count;
+            return ValueTask.FromResult(count);
+        }
+    }
+
+    sealed class Source(GameDefinition game, Dataset dataset, bool stress = false) : Official(game)
     {
         public long Requests, Bytes, MetadataCalls;
         public CancellationTokenSource? Interrupt;
@@ -276,7 +291,7 @@ internal sealed class BenchmarkFixture(string root, string name)
             Interlocked.Increment(ref MetadataCalls);
             return Task.FromResult(dataset.Manifests[region]);
         }
-        public override async Task<byte[]> Get(string url, int limit, CancellationToken token)
+        async ValueTask<(int Seed, int Size)> Request(string id, CancellationToken token)
         {
             long request = Interlocked.Increment(ref Requests);
             if (Interrupt != null && request >= 3)
@@ -284,14 +299,20 @@ internal sealed class BenchmarkFixture(string root, string name)
                 Interrupt.CancelAfter(Stall ? 100 : 0);
                 await Task.Delay(Timeout.Infinite, token);
             }
-            var (seed, size) = dataset.Payloads[url.Split('/').Last()];
+            var (seed, size) = dataset.Payloads[id];
             Interlocked.Add(ref Bytes, size);
             if (Delay > 0 && seed % 4 == 0) await Task.Delay(Delay, token);
+            return (seed, size);
+        }
+        public override async Task<byte[]> Get(string url, int limit, CancellationToken token)
+        {
+            var (seed, size) = await Request(url[(url.LastIndexOf('/') + 1)..], token);
             return Dataset.Generate(seed, size);
         }
         internal override async Task StreamChunk(Entry entry, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
         {
-            using var stream = new MemoryStream(await Get(entry.Download.UrlPrefix + "/" + chunk.Id, chunk.Size, token));
+            var (seed, size) = await Request(chunk.Id, token);
+            using Stream stream = stress ? new MemoryStream(Dataset.Generate(seed, size)) : new GeneratedStream(seed, size);
             await BlockPipeline.Copy(stream, chunk, write, io, token);
         }
     }

@@ -7,7 +7,7 @@ using HoYoShared.Core;
 internal static class Benchmark
 {
     static readonly string[] Daily = ["unchanged", "check", "fallback", "delta1"];
-    static readonly string[] Other = ["delta10", "install", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill", "reorder", "gap"];
+    static readonly string[] Other = ["delta10", "install", "install-alloc", "patch", "three", "six", "ram512", "ram2048", "ram8192", "catalog", "cancel", "stall", "kill", "reorder", "gap"];
     static readonly string[] Extended = ["verify", "large", "deltaLarge", "runtime", "mixed", "broken", "independent", "private", "soak", "adopt", "resume"];
     [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(nint process, [Out] ulong[] counters);
     static ulong[] Io()
@@ -104,7 +104,8 @@ internal static class Benchmark
     public static int Worker(string name)
     {
         using var directory = new TestDirectory("Benchmark-");
-        var fixture = new BenchmarkFixture(directory.Root, name);
+        bool stress = name == "install-alloc";
+        var fixture = new BenchmarkFixture(directory.Root, stress ? "install" : name, stress);
         fixture.Initialize();
         Console.WriteLine("ready");
         while (Console.ReadLine() == "run")
