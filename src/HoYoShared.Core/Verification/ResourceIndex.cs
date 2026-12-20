@@ -184,9 +184,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
                 deletedName.Value = removed;
                 delete.ExecuteNonQuery();
             }
-            command.Parameters.Clear();
             command.CommandText = "INSERT OR REPLACE INTO catalogs VALUES($root,$signature)";
-            command.Parameters.AddWithValue("$root", key);
             command.Parameters.AddWithValue("$signature", signature);
             command.ExecuteNonQuery();
             token.ThrowIfCancellationRequested();
@@ -244,8 +242,8 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         }
         scan.FinishCount($"候选块 {registered} 个");
         token.ThrowIfCancellationRequested();
-        foreach (var addition in additions)
-        { if (!result.TryGetValue(addition.Key, out var locations)) result[addition.Key] = locations = []; locations.AddRange(addition.Value); }
+        foreach (var (keyForBlock, locations) in additions)
+            if (!result.TryAdd(keyForBlock, locations)) result[keyForBlock].AddRange(locations);
     }
     static string RootKey(string root) => Path.GetFullPath(root).ToUpperInvariant();
 
@@ -270,7 +268,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         transaction.Commit();
         OperationMetrics.Active.Value?.Committed();
     }
-    public void Prune(IReadOnlyCollection<string> roots)
+    public void Prune(IEnumerable<string> roots)
     {
         if (OpenExisting() is not { } database) return;
         using var command = database.CreateCommand();
@@ -278,7 +276,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         string catalogFilter = "root NOT IN " + SqliteIndex.BindKeys(command, "$r", catalogKeys);
         bool catalogs = HasRows(command, "catalogs", catalogFilter);
         var scanKeys = catalogKeys.SelectMany(root => new[] { root + "|FILES", root + "|CURSOR" })
-            .Concat(roots.Count > 0 ? [MaintenanceScan.Key] : []);
+            .Concat(catalogKeys.Length > 0 ? [MaintenanceScan.Key] : []);
         string scanFilter = "root NOT IN " + SqliteIndex.BindKeys(command, "$s", scanKeys);
         bool scans = HasRows(command, "scans", scanFilter);
         if (!catalogs && !scans)

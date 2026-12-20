@@ -14,7 +14,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             progress.Report("保存已安装资源清单：" + client.Info.Name, true);
             Json.WriteIfChanged(c.Layout.Manifest(client.Info.Id), metadata[client.Info.Id], ct);
         }
-        resources.Index.Prune(c.Clients.Select(client => client.Directory).ToArray());
+        resources.Index.Prune(c.Clients.Select(client => client.Directory));
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
     }
