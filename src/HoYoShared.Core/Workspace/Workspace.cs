@@ -90,6 +90,20 @@ public sealed class Workspace
             throw new IOException("工作区配置已变化，请重新识别后重试。");
     }
 
+    public bool TryWriteErrorLog(Exception error)
+    {
+        try
+        {
+            EnsureCurrent();
+            if (File.Exists(Layout.TransactionFile) || File.Exists(Layout.PatchJournal)) return false;
+            string path = Paths.Safe(Layout.Logs, "hoyo-last-error.log");
+            byte[] bytes = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true).GetBytes(error.ToString());
+            Json.WriteAtomic(path, open => open().Write(bytes), durable: false);
+            return true;
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException) { return false; }
+    }
+
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Root) || !Path.IsPathFullyQualified(Root) || Paths.Equal(Root, Path.GetPathRoot(Root)!)

@@ -258,7 +258,9 @@ public sealed partial class MainWindow : Window
         string message = UserMessages.Error(e);
         StatusText.Text = "操作失败";
         Append(message);
-        ShowError(this, UserMessages.WithLog(message, e, current.Config));
+        if (current.Config?.TryWriteErrorLog(e) == true)
+            message += Environment.NewLine + "详情已保存到错误日志。";
+        ShowError(this, message);
     }
     internal async Task Operate(ManagerAction action)
     {

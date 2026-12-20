@@ -1,4 +1,3 @@
-using HoYoShared.Core;
 using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
@@ -8,29 +7,6 @@ namespace HoYoShared.App;
 
 internal static class UserMessages
 {
-    public static string WithLog(string message, Exception error, Workspace? workspace)
-    {
-        if (workspace == null) return message;
-        try
-        {
-            workspace.EnsureCurrent();
-            var layout = workspace.Layout;
-            if (File.Exists(layout.TransactionFile) || File.Exists(layout.PatchJournal)) return message;
-            string directory = layout.Logs;
-            Directory.CreateDirectory(directory);
-            string path = Paths.Safe(directory, "hoyo-last-error.log");
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temp, error.ToString());
-                File.Move(temp, path, true);
-            }
-            finally { File.Delete(temp); }
-            return message + Environment.NewLine + "详情已保存到错误日志。";
-        }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException) { return message; }
-    }
-
     public static string Error(Exception error) => error switch
     {
         HttpRequestException => "连接失败，请检查网络后重试。",

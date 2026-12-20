@@ -48,6 +48,21 @@ internal static class ConfigurationTests
             tests.Check("Disk accounting also rejects a stale workspace configuration", Reject(() => stale.Usage()));
         var current = Workspace.Load(root);
         tests.Run("Reloaded configuration can proceed", current.EnsureCurrent);
+        var error = new IOException("日志写入测试");
+        string log = Path.Combine(current.Layout.Logs, "hoyo-last-error.log");
+        tests.Check("Only the current workspace can save error details",
+            !settings.TryWriteErrorLog(error) && !File.Exists(log) && current.TryWriteErrorLog(error) && File.ReadAllText(log) == error.ToString());
+        using (File.OpenRead(log))
+            tests.Check("A blocked log replacement preserves the old log and removes its temporary file",
+                !current.TryWriteErrorLog(new IOException()) && File.ReadAllText(log) == error.ToString()
+                && Directory.EnumerateFiles(current.Layout.Logs).Single() == log);
+        foreach (string marker in new[] { current.Layout.TransactionFile, current.Layout.PatchJournal })
+        {
+            FixtureBytes.Write(marker, "pending");
+            tests.Check("Logging leaves recovery evidence untouched for " + Path.GetFileName(marker),
+                !current.TryWriteErrorLog(new IOException()) && File.ReadAllText(log) == error.ToString() && File.ReadAllText(marker) == "pending");
+            File.Delete(marker);
+        }
         tests.Check("Unsupported configuration versions are rejected", Reject(() => new Workspace(current.Root, current.Config with { LayoutVersion = 2 })));
         tests.Check("Null client lists fail validation before filesystem access", Reject(() => new Workspace(current.Root, current.Config with { Clients = null! })));
         tests.Check("Null client entries fail before directory access", Reject(() => new Workspace(current.Root, current.Config with { Clients = [null!] })));
