@@ -34,12 +34,13 @@ public class Official : IDisposable
         await input.CopyToAsync(output, 64 * 1024, token);
         return output.ToArray();
     }, ct);
-    private protected static (string Url, int Limit) ChunkRequest(Download download, Chunk chunk)
+    private protected static (string Url, int Limit, string? Checksum) ChunkRequest(Download download, Chunk chunk)
     {
         if (!download.Supported || chunk.Size is < 0 or > Chunk.MaxSize)
             throw new InvalidDataException("官方资源格式变化，已停止。");
         return (download.UrlPrefix.TrimEnd('/') + "/" + chunk.Id + download.UrlSuffix,
-            checked((int)Math.Max(chunk.CompressedSize + 1024, 16 * 1024 * 1024)));
+            checked((int)Math.Max(chunk.CompressedSize + 1024, 16 * 1024 * 1024)),
+            chunk.CompressedMd5.Length == 0 ? null : chunk.CompressedMd5);
     }
 
     internal static async Task<byte[]> ReadExact(Stream input, int size, CancellationToken token, bool compressed = false)
@@ -60,9 +61,9 @@ public class Official : IDisposable
 
     internal virtual async Task<byte[]> DownloadChunk(Entry file, Chunk chunk, CancellationToken token)
     {
-        var (url, limit) = ChunkRequest(file.Download, chunk);
+        var (url, limit, checksum) = ChunkRequest(file.Download, chunk);
         byte[] compressed = await Get(url, limit, token);
-        if (chunk.CompressedMd5.Length > 0 && Hashes.Digest(compressed) != chunk.CompressedMd5)
+        if (checksum != null && Hashes.Digest(compressed) != checksum)
             throw new InvalidDataException("下载资源块校验失败。");
         return Decode(compressed, file.Download, chunk.Size);
     }
