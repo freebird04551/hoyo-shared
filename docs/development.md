@@ -54,6 +54,18 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 
 配对测试用固定种子安排先后顺序。每四对中各版先跑两次，后两对调换前两对的顺序，使各版均分每四次执行中的四个位置。尾组先跑次数最多相差一次。第四个参数后加 `candidate-first` 可反转启动、预热和每对执行顺序，结果标签不变。JSON 记录 `seed`、`reverse`、`same_version` 和每进程预热次数 `warmups`，逐次数据中的 `position` 为对内顺序。
 
+### 环境监测与补测
+
+调度进程在场景初始化前和每次正式采样前观察 250 毫秒。系统 CPU 使用率达到 20%、临时目录所在卷忙碌率达到 25% 或可用物理内存低于 1 GiB 时暂停，直到一个观察窗口恢复正常。等待时间不计入操作耗时。每次最多等 60 秒。
+
+工作进程收到请求后正常执行到结束。调度进程每 500 毫秒及请求结束时采样，覆盖本轮准备、执行和断言。`utcMs` 为请求发出时的 Unix 毫秒，`externalCpuPct` 为扣除当前工作进程后的 CPU 使用率峰值估计，`minFreeMiB` 为最低可用内存。卷忙碌率峰值 `diskBusyPct` 达到 25% 时，工作进程返回后额外观察 250 毫秒，`diskAfterPct` 仍达到 25% 才标记磁盘干扰。卷级统计无法区分延迟写回和其他应用，也可能漏掉操作结束前消失的短时负载。
+
+原始 CSV 和 JSON 保留所有正式尝试。`interference` 各位分别为 CPU 1、磁盘 2、内存 4，可相加。任一侧有标记时整对 `excluded=1`，按原顺序重新采集，`sample` 为唯一尝试序号。单版仅排除受影响的那次。等待超时或连续三次受干扰时停止并返回退出码 2。正式采样阶段会保存已有行，含未配完的一侧。JSON 的 `requested` 和 `accepted` 分别记录目标和有效次数，`summary` 只统计有效行。
+
+比较脚本以有效对计算中位数和 P95，输出 `Pairs` 和 `Excluded`。未完成的批次标为 `Inconclusive`。被排除的完整配对仍检查请求、下载量与许可，未标记的慢样本一律保留。旧结果没有环境标记，建议与新批次分开分析。可单独运行 `./tests/Test-Benchmarks.ps1` 验证统计逻辑。
+
+### 指标与场景
+
 `candidate=0` 表示基线，`1` 表示候选版。`ms` 是总耗时，`*Ms` 是阶段耗时。`readBytes` 和 `writeBytes` 为进程逻辑 I/O，`downloadBytes` 为模拟源提供的载荷。`workingSet` 和 `handles` 为开始、结束及间隔约 20 毫秒的采样峰值。`ioPeak` 包含嵌套的调度任务，`queuePeak` 记录单个许可队列的等待峰值，`payloadPeak` 只统计载荷许可。
 `nativeOpens` 统计文件和目录的原生打开尝试，包含非缓冲直接读取，不含卷设备探测。与旧报告对比时，需注意旧版未计入直接读取的打开次数。`metadataQueries` 统计已计量的属性、真实路径、身份和分配查询。`directoryScans` 统计 Paths.Files 实际枚举的目录数，`runtimeScans` 统计运行文件遍历轮数，`sqlReads` 统计已计量的 SQLite 读取命令。这些计数只覆盖应用埋点，不能代表系统调用总量。
 

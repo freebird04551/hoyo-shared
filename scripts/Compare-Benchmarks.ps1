@@ -1,4 +1,4 @@
-# Read paired --benchmark output. Pool individual runs (including slow runs), never averages of medians.
+# Keep slow pairs unless the environment monitor explicitly flagged them.
 param([Parameter(Mandatory)][string[]]$Directory, [switch]$SameVersion, [string[]]$ControlDirectory)
 $ErrorActionPreference = 'Stop'
 function Get-SampleStatistics([double[]]$Values) {
@@ -24,9 +24,11 @@ foreach ($group in ($files | Group-Object BaseName)) {
     $limit = if ($daily) { 1.03 } else { 1.05 }
     $flags = [Collections.Generic.HashSet[string]]::new()
     $aa = $null
-    $pairs = foreach ($file in $group.Group) {
+    $excluded = 0
+    $pairs = @(foreach ($file in $group.Group) {
         $data = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-        if ($data.name -ne $name -or !$data.runs) { throw "Invalid benchmark: $file" }
+        if ($data.name -ne $name -or (!$data.runs -and !$data.requested)) { throw "Invalid benchmark: $file" }
+        if ($data.accepted -lt $data.requested) { [void]$flags.Add('incomplete') }
         if ($SameVersion -and $data.same_version -eq $false) { throw "Expected a same-DLL control: $file" }
         $same = $SameVersion -or $data.same_version
         if ($null -ne $aa -and $aa -ne $same) { throw "Separate controls from comparisons: $file" }
@@ -37,17 +39,29 @@ foreach ($group in ($files | Group-Object BaseName)) {
         }
         foreach ($pair in ($data.runs | Group-Object sample)) {
             $rows = @($pair.Group | Sort-Object candidate)
+            if ($rows.outstandingAtReturn -ne 0) { [void]$flags.Add('leases') }
+            if ($rows.Count -eq 1 -and $rows[0].excluded -and $data.accepted -lt $data.requested) { $excluded++; continue }
             if ($rows.Length -ne 2 -or $rows[0].candidate -ne 0 -or $rows[1].candidate -ne 1) {
                 throw "Expected paired samples: $file, sample $($pair.Name)"
             }
             foreach ($field in 'metadata','requests','downloadBytes') {
                 if (Test-Drift $rows[0].$field $rows[1].$field 1) { [void]$flags.Add($field) }
             }
-            if ($rows.outstandingAtReturn -ne 0) { [void]$flags.Add('leases') }
             $positions = ($pair.Group.position -ne $null) -join ','
             if ($positions -and $positions -ne '1,2') { throw "Unexpected execution order: $file" }
+            if ($rows.excluded -contains 1 -or $rows.interference -gt 0) { $excluded++; continue }
             $pair
         }
+    })
+    if (!$pairs.Count) {
+        [pscustomobject]@{
+            Scenario = $name; Mode = if ($aa) { 'AA' } else { 'AB' }; Verdict = 'Inconclusive'
+            Pairs = 0; Excluded = $excluded
+            BaselineMs = $null; CandidateMs = $null; MedianPct = $null; SecondVsFirstPct = $null
+            BaselineP95Ms = $null; CandidateP95Ms = $null; P95Pct = $null; WorkingSetPct = $null
+            Review = (@($flags) + 'samples') -join ','
+        }
+        continue
     }
     $before = @($pairs.Group | Where-Object candidate -EQ 0)
     $after = @($pairs.Group | Where-Object candidate -EQ 1)
@@ -71,10 +85,11 @@ foreach ($group in ($files | Group-Object BaseName)) {
     [pscustomobject]@{
         Scenario = $name
         Mode = if ($aa) { 'AA' } else { 'AB' }
-        Verdict = if ($flags.Contains('control')) { 'Inconclusive' }
+        Verdict = if ($flags.Contains('control') -or $flags.Contains('incomplete')) { 'Inconclusive' }
                   elseif ($aa) { if ($flags.Count) { 'Recheck' } else { 'Stable' } }
                   elseif ($flags.Count) { 'Review' } else { 'Pass' }
         Pairs = $after.Count
+        Excluded = $excluded
         BaselineMs = [Math]::Round($m0, 2)
         CandidateMs = [Math]::Round($m1, 2)
         MedianPct = Get-ChangePercent $m0 $m1

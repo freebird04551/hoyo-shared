@@ -34,6 +34,8 @@ internal static class Benchmark
             if (!Daily.Contains(name) && !Other.Contains(name) && !Extended.Contains(name)) throw new ArgumentException("Unknown case " + name);
             int count = args.Length > 2 && args[2] != "auto" ? int.Parse(args[2]) : name == "soak" ? 100 : Daily.Contains(name) ? 30 : 10;
             if (count < 1) throw new ArgumentOutOfRangeException(nameof(args));
+            using var load = new BenchmarkLoad();
+            if (!load.WaitForIdle()) return 2;
             var runs = new List<Dictionary<string, double>>();
             string current = typeof(Benchmark).Assembly.Location;
             // Balance fixture age and JIT warmup by reversing launch order on repeat runs.
@@ -46,9 +48,9 @@ internal static class Benchmark
             Dictionary<string, double>? control = null;
             for (int i = 0; i < warmups; i++)
             {
-                early?.Sample();
-                control = baseline?.Sample();
-                late?.Sample();
+                if (early != null) load.Sample(early.Child);
+                if (baseline != null) control = load.Sample(baseline.Child);
+                if (late != null) load.Sample(late.Child);
             }
             if (name is "reorder" or "gap" && control != null && !control.ContainsKey("seekPenalty"))
                 throw new InvalidDataException("Both test runners must use the same out-of-order workload.");
@@ -59,64 +61,75 @@ internal static class Benchmark
             const int seed = 20261220;
             var random = new Random(seed);
             bool[] order = [];
-            for (int i = 1; i <= count; i++)
+            int size = baseline == null ? 1 : 2;
+            var pair = new List<Dictionary<string, double>>(size);
+            int accepted = 0, retries = 0;
+            for (int attempt = 1; accepted < count && retries < 3; attempt++)
             {
                 // Complement pairs two apart so each worker visits all four time slots.
-                int slot = (i - 1) % 4;
-                if (slot == 0)
+                int slot = accepted % 4;
+                if (slot == 0 && retries == 0)
                 {
-                    bool a = i == 1 || random.Next(2) == 0;
-                    bool b = count - i == 1 ? !a : random.Next(2) == 0;
+                    bool a = accepted == 0 || random.Next(2) == 0;
+                    bool b = count - accepted == 2 ? !a : random.Next(2) == 0;
                     order = [a, b, !a, !b];
                 }
-                void Collect(Runner runner, int version)
+                pair.Clear();
+                int baselinePosition = order[slot] != reverse ? 1 : 2;
+                for (int pos = 1; pos <= size; pos++)
                 {
-                    var row = runner.Sample();
-                    row["candidate"] = version;
-                    row["sample"] = i;
-                    row["position"] = baseline == null ? 1 : runs.Count % 2 + 1;
-                    runs.Add(row);
+                    if (!load.WaitForIdle()) break;
+                    var runner = pos == baselinePosition && baseline != null ? baseline : candidate;
+                    var row = load.Sample(runner.Child);
+                    row["candidate"] = runner == candidate ? 1 : 0;
+                    row["sample"] = attempt;
+                    row["position"] = pos;
+                    pair.Add(row);
                 }
-                bool baselineFirst = order[slot] != reverse;
-                if (baselineFirst && baseline != null) Collect(baseline, 0);
-                Collect(candidate, 1);
-                if (!baselineFirst && baseline != null) Collect(baseline, 0);
-                Console.WriteLine($"{name} {i}/{count}: {string.Join(" / ", runs.TakeLast(baseline == null ? 1 : 2).OrderBy(r => r["candidate"]).Select(r => r["ms"].ToString("F2")))} ms");
+                bool excluded = pair.Count != size || pair.Any(r => r["interference"] != 0);
+                foreach (var row in pair) row["excluded"] = excluded ? 1 : 0;
+                runs.AddRange(pair);
+                if (pair.Count != size) break;
+                if (excluded) retries++;
+                else { accepted++; retries = 0; }
+                string times = string.Join(" / ", pair.OrderBy(r => r["candidate"]).Select(r => r["ms"].ToString("F2")));
+                Console.WriteLine($"{name} {accepted}/{count}: {times} ms{(excluded ? " (interference, excluded)" : "")}");
             }
             var columns = runs.SelectMany(r => r.Keys).Distinct().ToArray();
             string file = Path.Combine(output, name);
             File.WriteAllLines(file + ".csv", runs.Select(r => string.Join(',', columns.Select(c => r.GetValueOrDefault(c)))).Prepend(string.Join(',', columns)));
-            var summary = runs.GroupBy(r => r["candidate"]).Select(group =>
+            var summary = runs.Where(r => r["excluded"] == 0).GroupBy(r => r["candidate"]).Select(group =>
             {
                 double[] ms = group.Select(r => r["ms"]).Order().ToArray();
-                return new { candidate = group.Key, count, median = (ms[count / 2] + ms[(count - 1) / 2]) / 2, p95 = ms[(int)Math.Ceiling(count * .95) - 1] };
+                int n = ms.Length;
+                return new { candidate = group.Key, count = n, median = (ms[n / 2] + ms[(n - 1) / 2]) / 2, p95 = ms[(int)Math.Ceiling(n * .95) - 1] };
             });
             bool sameVersion = baseline != null && Path.GetFullPath(args[3]).Equals(current, StringComparison.OrdinalIgnoreCase);
-            Json.Write(file + ".json", new { name, seed, reverse, sameVersion, warmups, summary, runs });
+            Json.Write(file + ".json", new { name, seed, reverse, sameVersion, warmups, requested = count, accepted, summary, runs });
+            if (accepted < count)
+            {
+                Console.Error.WriteLine($"{name}: system busy, saved {accepted}/{count} clean samples.");
+                return 2;
+            }
         }
         return 0;
     }
 
     sealed class Runner : IDisposable
     {
-        readonly Process child;
+        public readonly Process Child;
         public Runner(string assembly, string name)
         {
             var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true };
             foreach (string arg in new[] { Path.GetFullPath(assembly), "--benchmark-worker", name }) start.ArgumentList.Add(arg);
-            child = Process.Start(start)!;
-            if (child.StandardOutput.ReadLine() != "ready") throw new IOException("Benchmark setup failed: " + name);
-        }
-        public Dictionary<string, double> Sample()
-        {
-            child.StandardInput.WriteLine("run");
-            return JsonSerializer.Deserialize<Dictionary<string, double>>(child.StandardOutput.ReadLine() ?? throw new IOException("Benchmark worker stopped."))!;
+            Child = Process.Start(start)!;
+            if (Child.StandardOutput.ReadLine() != "ready") throw new IOException("Benchmark setup failed: " + name);
         }
         public void Dispose()
         {
-            child.StandardInput.Close();
-            child.WaitForExit();
-            using (child) if (child.ExitCode != 0) throw new IOException("Benchmark cleanup failed.");
+            Child.StandardInput.Close();
+            Child.WaitForExit();
+            using (Child) if (Child.ExitCode != 0) throw new IOException("Benchmark cleanup failed.");
         }
     }
 
@@ -152,40 +165,43 @@ internal static class Benchmark
         if (!fixture.Soak) { GC.Collect(); GC.WaitForPendingFinalizers(); }
         var monitor = new Thread(() => { while (!stop.Wait(20)) Sample(); }) { IsBackground = true };
         Sample();
+        int[] gc;
+        long allocated;
+        ulong[] before, after;
+        OperationMetrics metrics;
+        Stopwatch watch;
         monitor.Start();
         try
         {
-            int[] gc = [GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)];
-            long allocated = GC.GetTotalAllocatedBytes(true);
-            ulong[] before = Io();
-            var metrics = OperationMetrics.Active.Value = new();
-            var watch = Stopwatch.StartNew();
+            gc = [GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)];
+            allocated = GC.GetTotalAllocatedBytes(true);
+            before = Io();
+            metrics = OperationMetrics.Active.Value = new();
+            watch = Stopwatch.StartNew();
             fixture.Execute().GetAwaiter().GetResult();
             watch.Stop();
             metrics.Next("end");
-            ulong[] after = Io();
-            stop.Set();
-            monitor.Join();
-            Sample();
-            var result = new Dictionary<string, double>
-            {
-                ["writeOps"] = after[1] - before[1], ["ms"] = watch.Elapsed.TotalMilliseconds, ["readBytes"] = after[3] - before[3], ["writeBytes"] = after[4] - before[4],
-                ["nativeOpens"] = metrics.NativeOpens, ["metadataQueries"] = metrics.MetadataQueries,
-                ["directoryScans"] = metrics.DirectoryScans, ["runtimeScans"] = metrics.RuntimeScans, ["sqlReads"] = metrics.SqlReads,
-                ["flushCount"] = metrics.FlushCount, ["flushMs"] = metrics.FlushTicks * 1000d / Stopwatch.Frequency,
-                ["transactionFlushMs"] = metrics.TransactionFlushMs, ["sqlCommits"] = metrics.SqlCommits,
-                ["checkpointWaitMs"] = metrics.CheckpointWaitTicks * 1000d / Stopwatch.Frequency, ["durableJsonBytes"] = metrics.DurableJsonBytes,
-                ["hashBytes"] = metrics.HashBytes, ["skipped"] = metrics.Skipped, ["lookups"] = metrics.Lookups,
-                ["rebuildBytes"] = metrics.RebuildBytes, ["undoBytes"] = metrics.UndoBytes,
-                ["allocated"] = GC.GetTotalAllocatedBytes(true) - allocated, ["workingSet"] = working, ["handles"] = handles,
-                ["payloadPeak"] = metrics.PeakPayload, ["ioPeak"] = metrics.PeakTasks, ["queuePeak"] = metrics.PeakQueue
-            };
-            for (int i = 0; i < 3; i++) result["gc" + i] = GC.CollectionCount(i) - gc[i];
-            foreach (var stage in metrics.Stages) result[stage.Key + "Ms"] = stage.Value;
-            if (result.TryGetValue("spaceCheckMs", out double spaceCheck))
-                result["planMs"] = result["transactionMs"] + result["patchPlanMs"] + result["runtimeScanMs"] + result["estimateMs"] + spaceCheck;
-            return result;
+            after = Io();
         }
         finally { OperationMetrics.Active.Value = null; stop.Set(); monitor.Join(); }
+        Sample();
+        var result = new Dictionary<string, double>
+        {
+            ["writeOps"] = after[1] - before[1], ["ms"] = watch.Elapsed.TotalMilliseconds, ["readBytes"] = after[3] - before[3], ["writeBytes"] = after[4] - before[4],
+            ["nativeOpens"] = metrics.NativeOpens, ["metadataQueries"] = metrics.MetadataQueries,
+            ["directoryScans"] = metrics.DirectoryScans, ["runtimeScans"] = metrics.RuntimeScans, ["sqlReads"] = metrics.SqlReads,
+            ["flushCount"] = metrics.FlushCount, ["flushMs"] = metrics.FlushTicks * 1000d / Stopwatch.Frequency,
+            ["transactionFlushMs"] = metrics.TransactionFlushMs, ["sqlCommits"] = metrics.SqlCommits,
+            ["checkpointWaitMs"] = metrics.CheckpointWaitTicks * 1000d / Stopwatch.Frequency, ["durableJsonBytes"] = metrics.DurableJsonBytes,
+            ["hashBytes"] = metrics.HashBytes, ["skipped"] = metrics.Skipped, ["lookups"] = metrics.Lookups,
+            ["rebuildBytes"] = metrics.RebuildBytes, ["undoBytes"] = metrics.UndoBytes,
+            ["allocated"] = GC.GetTotalAllocatedBytes(true) - allocated, ["workingSet"] = working, ["handles"] = handles,
+            ["payloadPeak"] = metrics.PeakPayload, ["ioPeak"] = metrics.PeakTasks, ["queuePeak"] = metrics.PeakQueue
+        };
+        for (int i = 0; i < 3; i++) result["gc" + i] = GC.CollectionCount(i) - gc[i];
+        foreach (var stage in metrics.Stages) result[stage.Key + "Ms"] = stage.Value;
+        if (result.TryGetValue("spaceCheckMs", out double spaceCheck))
+            result["planMs"] = result["transactionMs"] + result["patchPlanMs"] + result["runtimeScanMs"] + result["estimateMs"] + spaceCheck;
+        return result;
     }
 }
