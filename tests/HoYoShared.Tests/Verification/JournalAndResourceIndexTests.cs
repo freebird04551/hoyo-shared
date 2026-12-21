@@ -12,19 +12,19 @@ internal static class JournalAndResourceIndexTests
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "JournalAndResourceIndex");
-        Directory.CreateDirectory(root);
         var low = new MemoryPolicy(() => 0);
         var high = new MemoryPolicy(() => 16L << 30);
         tests.Check("Memory pressure bounds payloads while retaining room for the largest legacy block", low.HotBytes == 16 << 20 && low.PayloadBytes == 128 << 20 && low.Files == 2 && high.PayloadBytes == 512 << 20 && high.Files == 4);
         byte[] content = new byte[8192];
         new Random(740).NextBytes(content);
         string sourcePath = Path.Combine(root, "source");
-        File.WriteAllBytes(sourcePath, content);
-        var parts = new[] { new Chunk { Md5 = Hashes.Digest(content[..4096]), Size = 4096 }, new Chunk { Md5 = Hashes.Digest(content[4096..]), Size = 4096 } };
+        FixtureBytes.Write(sourcePath, content);
+        byte[] firstBlock = content[..4096], secondBlock = content[4096..];
+        var parts = new[] { firstBlock, secondBlock }.Select(bytes => new Chunk { Md5 = Hashes.Digest(bytes), Size = bytes.Length }).ToArray();
         Entry One(string name, int i) => new() { Name = name, Size = 4096, Md5 = parts[i].Md5, Chunks = [parts[i]] };
-        var targets = new[] { One("a", 0), One("b", 1) };
+        var manifest = new Manifest { Entries = [One("a", 0), One("b", 1)] };
         var candidates = new Dictionary<(string, int), List<LocalChunk>> { [(parts[0].Md5, 4096)] = [new(sourcePath, 0)], [(parts[1].Md5, 4096)] = [new(sourcePath, 4096)] };
-        var windows = TaskReadPlan.Create(TestFixtures.ChunkKeys(targets), candidates, 8192);
+        var windows = TaskReadPlan.Create(TestFixtures.ChunkKeys(manifest.Entries), candidates, 8192);
         int reads = 0;
         using (var reader = new LocalChunkReader { ReadIssued = (_, _) => reads++ })
         {
@@ -54,8 +54,8 @@ internal static class JournalAndResourceIndexTests
         held.SetResult();
         await network;
 
-        File.WriteAllBytes(Path.Combine(root, "a"), content[..4096]);
-        File.WriteAllBytes(Path.Combine(root, "b"), content[4096..]);
+        File.WriteAllBytes(Path.Combine(root, "a"), firstBlock);
+        File.WriteAllBytes(Path.Combine(root, "b"), secondBlock);
         int probes = 0;
         var disk = new IoScheduler(_ => { probes++; return ("hdd", true); });
         tests.Check("Only seek-heavy rebuild volumes wait for adjacent writes",
@@ -81,17 +81,17 @@ internal static class JournalAndResourceIndexTests
             tests.Check("Queued HDD reads follow source offsets and remove cancelled requests", stopped && order.SequenceEqual([100, 200, 300]));
         }
         string data = Path.Combine(root, "Index");
-        var manifest = new Manifest { Entries = [One("a", 0), One("b", 1)] };
+        string indexPath = Path.Combine(data, WorkspaceLayout.ResourceIndex);
         using (var index = new ResourceIndex(data))
         {
             var result = new Dictionary<(string, int), List<LocalChunk>>();
             index.Add(result, manifest, root, [(parts[1].Md5, 4096)], default);
             tests.Check("Persistent block lookup returns only requested target hashes", result.Count == 1 && result.Single().Value.Single().Path == Path.Combine(root, "b"));
-            string before = Native.Stat(Path.Combine(data, "resources.db")).Fingerprint;
+            string before = Native.Stat(indexPath).Fingerprint;
             result.Clear();
             index.Add(result, manifest, root, [(parts[0].Md5, 4096)], default);
-            tests.Check("Unchanged persistent catalogs are queried without rewriting their database", Native.Stat(Path.Combine(data, "resources.db")).Fingerprint == before && result.Count == 1);
-            var db = new TestDatabase(Path.Combine(data, "resources.db"));
+            tests.Check("Unchanged persistent catalogs are queried without rewriting their database", Native.Stat(indexPath).Fingerprint == before && result.Count == 1);
+            var db = new TestDatabase(indexPath);
             var sample = new { name = "资源/数据.bin", value = 1 };
             index.SaveSnapshots((root + "|files", sample));
             string json = System.Text.Json.JsonSerializer.Serialize(sample);
@@ -113,7 +113,6 @@ internal static class JournalAndResourceIndexTests
                 index.Snapshot<Dictionary<string, int>>(root + "|files", out bool present) == null && present);
             index.Add([], manifest, root, [], default);
         }
-        string indexPath = Path.Combine(data, "resources.db");
         File.SetAttributes(indexPath, FileAttributes.ReadOnly);
         string unchanged = Native.Stat(indexPath).Fingerprint;
         try
@@ -130,16 +129,16 @@ internal static class JournalAndResourceIndexTests
         File.Delete(alias);
         string foreignDir = Path.Combine(root, "Foreign");
         Directory.CreateDirectory(foreignDir);
-        string foreignPath = Path.Combine(foreignDir, "resources.db");
+        string foreignPath = Path.Combine(foreignDir, WorkspaceLayout.ResourceIndex);
         new TestDatabase(foreignPath).Execute("PRAGMA application_id=42; CREATE TABLE keep(value)");
         string foreignDigest = Hashes.Digest(foreignPath);
         tests.Check("Foreign resource databases are preserved instead of being initialized", RejectsIndex(foreignDir) && Hashes.Digest(foreignPath) == foreignDigest);
 
         string scanRoot = Path.Combine(root, "Scan"), scanData = Path.Combine(root, "ScanData");
-        Directory.CreateDirectory(Path.Combine(scanRoot, "sub"));
         var entries = new[] { One("sub/a", 0), One("sub/b", 1) };
-        foreach (var entry in entries)
-            File.WriteAllBytes(Paths.Safe(scanRoot, entry.Name), content.AsSpan(entry == entries[0] ? 0 : 4096, 4096));
+        string sub = Path.Combine(scanRoot, "sub"), changed = Path.Combine(sub, "b");
+        FixtureBytes.Write(Path.Combine(sub, "a"), firstBlock);
+        File.WriteAllBytes(changed, secondBlock);
         var journal = new TestJournal();
         using var resource = new ResourceIndex(scanData);
         async Task<(bool[] Results, int Hashed)> Scan(bool full = false, Action? onFirstRead = null, ResourceIndex? index = null)
@@ -153,19 +152,19 @@ internal static class JournalAndResourceIndexTests
             return (await scan.Run(scanRoot, entries, "核对", full, false, default), hashed);
         }
         tests.Check("A first journal-aware scan establishes a checked baseline", await Scan() is ([true, true], 2));
-        string snapshotFingerprint = Native.Stat(Path.Combine(scanData, "resources.db")).Fingerprint;
+        string scanIndex = Path.Combine(scanData, WorkspaceLayout.ResourceIndex);
+        string snapshotFingerprint = Native.Stat(scanIndex).Fingerprint;
         tests.Check("Covered unchanged files skip content verification on the next invocation", await Scan() is ([true, true], 0));
-        tests.Check("An unchanged journal checkpoint does not rewrite its metadata database", Native.Stat(Path.Combine(scanData, "resources.db")).Fingerprint == snapshotFingerprint);
+        tests.Check("An unchanged journal checkpoint does not rewrite its metadata database", Native.Stat(scanIndex).Fingerprint == snapshotFingerprint);
         journal.Point = journal.Point with { Next = 15 };
         journal.Changes = [new("unrelated", "elsewhere", "x", 1)];
         tests.Check("An unrelated change advances only the scan cursor without hashing",
             await Scan() is ([true, true], 0) && resource.Snapshot<JournalPoint>(scanRoot + "|cursor")!.Next == 15);
-        string changed = Paths.Safe(scanRoot, "sub/b");
         DateTime stamp = File.GetLastWriteTimeUtc(changed);
         string changedId = Native.Stat(changed).Id;
         File.WriteAllBytes(changed, new byte[4096]);
         File.SetLastWriteTimeUtc(changed, stamp);
-        journal.Changes = [new(changedId, Native.Stat(Path.Combine(scanRoot, "sub")).Id, "b", 1)];
+        journal.Changes = [new(changedId, Native.Stat(sub).Id, "b", 1)];
         journal.Point = journal.Point with { Next = 20 };
         tests.Check("Journal dirtiness forces content verification even when a timestamp was restored",
             await Scan() is ([true, false], 1));
@@ -175,7 +174,7 @@ internal static class JournalAndResourceIndexTests
         journal.Lost = true;
         tests.Check("Lost journal coverage forces a full fresh scan instead of trusting old timestamps",
             await Scan() is ([true, false], 2));
-        File.WriteAllBytes(changed, content[4096..]);
+        File.WriteAllBytes(changed, secondBlock);
         journal.Lost = false;
         journal.Point = journal.Point with { Id = 2, Next = 30 };
         tests.Check("A recreated journal rebuilds the scan baseline", await Scan() is ([true, true], 2));
@@ -195,21 +194,23 @@ internal static class JournalAndResourceIndexTests
         using (var foreign = new ResourceIndex(foreignDir))
             tests.Check("Publishing a full verification snapshot leaves a foreign database untouched",
                 await Scan(true, index: foreign) is ([true, true], 2) && Hashes.Digest(foreignPath) == foreignDigest);
-        string sub = Path.Combine(scanRoot, "sub"), oldSubId = Native.Stat(sub).Id;
-        Directory.Move(sub, sub + "-old");
-        Directory.CreateDirectory(sub);
-        File.WriteAllBytes(Path.Combine(sub, "a"), content[..4096]);
-        File.WriteAllBytes(Path.Combine(sub, "b"), new byte[4096]);
-        journal.Point = journal.Point with { Next = 40 };
-        journal.Changes = [new(oldSubId, Native.Stat(scanRoot).Id, "sub", 0x2000)];
+        void ReplaceDirectory(string path, long next)
+        {
+            string oldId = Native.Stat(path).Id;
+            Directory.Move(path, path + "-old");
+            FixtureBytes.Write(Path.Combine(path, "a"), firstBlock);
+            File.WriteAllBytes(Path.Combine(path, "b"), new byte[4096]);
+            journal.Point = journal.Point with { Next = next };
+            journal.Changes = [new(oldId, Native.Stat(scanRoot).Id, Path.GetFileName(path), 0x2000)];
+        }
+        ReplaceDirectory(sub, 40);
         tests.Check("A replaced directory invalidates all expected descendants", await Scan() is ([true, false], 2));
-        File.WriteAllBytes(Path.Combine(sub, "b"), content[4096..]);
+        File.WriteAllBytes(changed, secondBlock);
         await Scan();
         journal.Changes = [];
         string aliases = Path.Combine(scanRoot, "aliases");
-        Directory.CreateDirectory(aliases);
         string a = Path.Combine(aliases, "a"), b = Path.Combine(aliases, "b");
-        File.WriteAllBytes(a, content[..4096]);
+        FixtureBytes.Write(a, firstBlock);
         Native.Link(a, b);
         entries = [One("aliases/a", 0), One("aliases/b", 0)];
         journal.Point = journal.Point with { Next = 50 };
@@ -220,7 +221,7 @@ internal static class JournalAndResourceIndexTests
         journal.Point = journal.Point with { Next = 60 };
         journal.Changes = [new(Native.Stat(a).Id, Native.Stat(aliases).Id, "a", 1)];
         tests.Check("One changed physical identity invalidates every tracked hardlink alias", await Scan() is ([false, false], 2));
-        File.WriteAllBytes(a, content[..4096]);
+        File.WriteAllBytes(a, firstBlock);
         journal.Changes = [];
         journal.Point = new(3, 0, 70);
         await Scan(onFirstRead: () =>
@@ -237,13 +238,7 @@ internal static class JournalAndResourceIndexTests
         entries = [One("aliases\\a", 0), One("aliases\\b", 0)];
         await Scan();
         tests.Check("Windows separators use the same journal identity namespace as manifest slashes", await Scan() is ([true, true], 0));
-        string aliasesId = Native.Stat(aliases).Id;
-        Directory.Move(aliases, aliases + "-previous");
-        Directory.CreateDirectory(aliases);
-        File.WriteAllBytes(Path.Combine(aliases, "a"), content[..4096]);
-        File.WriteAllBytes(Path.Combine(aliases, "b"), new byte[4096]);
-        journal.Point = journal.Point with { Next = 90 };
-        journal.Changes = [new(aliasesId, Native.Stat(scanRoot).Id, "aliases", 0x2000)];
+        ReplaceDirectory(aliases, 90);
         tests.Check("Directory replacement also invalidates normalized Windows-style paths", await Scan() is ([true, false], 2));
         var record = Record(2, 9, 3, 12, "资源.blk");
         var parsed = ChangeJournal.Parse(record, "7", 10, 20);
@@ -276,11 +271,11 @@ internal static class JournalAndResourceIndexTests
             await Task.WhenAll(engine.RebuildStandalone(entryLarge, first, []), engine.RebuildStandalone(entryLarge, second, []));
             tests.Check("Concurrent large-block consumers share one streamed download and publish checked files", handler.Requests == 1 && Hashes.Digest(first) == chunk.Md5 && Hashes.Digest(second) == chunk.Md5 && Native.Stat(first).Id != Native.Stat(second).Id);
         }
-        byte[] tiny = content[..4096];
-        byte[] tinyEncoded = compressor.Wrap(tiny).ToArray();
-        var tinyChunk = new Chunk { Id = "tiny", Size = tiny.Length, Md5 = Hashes.Digest(tiny), CompressedSize = tinyEncoded.Length, CompressedMd5 = Hashes.Digest(tinyEncoded) };
-        byte[] mixedBytes = tiny.Concat(large).Concat(tiny).ToArray();
-        var mixedEntry = entryLarge with { Name = "mixed.bin", Size = mixedBytes.Length, Md5 = Hashes.Digest(mixedBytes), Chunks = [tinyChunk, chunk with { Offset = tiny.Length }, tinyChunk with { Offset = tiny.Length + (long)large.Length }] };
+        byte[] tinyEncoded = compressor.Wrap(firstBlock).ToArray();
+        var tinyChunk = parts[0] with { Id = "tiny", CompressedSize = tinyEncoded.Length, CompressedMd5 = Hashes.Digest(tinyEncoded) };
+        byte[] mixedBytes = [.. firstBlock, .. large, .. firstBlock];
+        var mixedEntry = entryLarge with { Name = "mixed.bin", Size = mixedBytes.Length, Md5 = Hashes.Digest(mixedBytes),
+            Chunks = [tinyChunk, chunk with { Offset = tinyChunk.Size }, tinyChunk with { Offset = tinyChunk.Size + (long)large.Length }] };
         using (var official = new StreamingOfficial(settings.Game, new MixedHandler(encoded, tinyEncoded)))
         using (var engine = new Engine(settings, _ => { }, source: official))
         {
@@ -318,8 +313,7 @@ internal static class JournalAndResourceIndexTests
             tests.Check("Mixed async writes leave a durable checkpoint that resumes all verified ranges", await resumed.Verify(default, (_, _) => { }) == checkedEntry.Size);
         }
         string cacheRoot = Path.Combine(root, "DestinationFailure");
-        Directory.CreateDirectory(Path.Combine(cacheRoot, "chunks"));
-        File.WriteAllBytes(Path.Combine(cacheRoot, "chunks", chunk.Md5 + ".zchunk"), encoded);
+        FixtureBytes.Write(Path.Combine(cacheRoot, WorkspaceLayout.ChunksFolder, chunk.Md5 + ".zchunk"), encoded);
         var writeError = new IOException("fixture destination full");
         bool destinationFailed = false;
         try
@@ -328,9 +322,8 @@ internal static class JournalAndResourceIndexTests
         tests.Check("Destination write errors are terminal rather than treated as damaged source caches", destinationFailed);
         string badRoot = Path.Combine(root, "BadStream");
         var bad = TestFixtures.Workspace(badRoot, "genshin", "cn");
-        Directory.CreateDirectory(badRoot);
         string live = Path.Combine(badRoot, "live");
-        File.WriteAllText(live, "original");
+        FixtureBytes.Write(live, "original");
         bool rejected;
         using (var official = new StreamingOfficial(bad.Game, new Handler(encoded)))
         using (var engine = new Engine(bad, _ => { }, source: official))
@@ -341,9 +334,8 @@ internal static class JournalAndResourceIndexTests
         other[0] ^= 1;
         byte[] encodedOther = compressor.Wrap(other).ToArray();
         var splitSettings = TestFixtures.Workspace(Path.Combine(root, "SharedFailure"), "genshin", "cn");
-        Directory.CreateDirectory(splitSettings.Root);
         string failedTarget = Path.Combine(splitSettings.Root, "failed"), survivor = Path.Combine(splitSettings.Root, "survivor");
-        File.WriteAllText(failedTarget, "original");
+        FixtureBytes.Write(failedTarget, "original");
         var slow = chunk with { Id = "slow" };
         var broken = chunk with { Id = "bad", Md5 = Hashes.Digest(other), CompressedSize = encodedOther.Length, CompressedMd5 = new string('0', 32) };
         var owner = entryLarge with { Name = "owner.bin", Size = other.Length + (long)large.Length, Md5 = Hashes.Digest(other.Concat(large).ToArray()), Chunks = [broken, slow with { Offset = other.Length }] };

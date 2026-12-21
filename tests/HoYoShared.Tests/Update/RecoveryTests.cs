@@ -15,9 +15,8 @@ internal static class RecoveryTests
             var identities = new Dictionary<string, string>();
             foreach (var client in settings.Clients)
             {
-                Directory.CreateDirectory(client.Directory);
                 string original = Path.Combine(client.Directory, "original.dat");
-                File.WriteAllText(original, client.Id);
+                FixtureBytes.Write(original, client.Id);
                 identities.Add(client.Id, Native.Stat(original).Id);
             }
             var transaction = TestFixtures.InterruptSwitch(settings);
@@ -66,8 +65,7 @@ internal static class RecoveryTests
                 {
                     if (!message.StartsWith(notification)) return;
                     Directory.Move(path, displaced);
-                    Directory.CreateDirectory(path);
-                    File.WriteAllText(Path.Combine(path, "personal.txt"), "keep");
+                    FixtureBytes.Write(Path.Combine(path, "personal.txt"), "keep");
                 });
                 if (!TestRun.FailsWith<IOException>(replaced.Transactions.Recover)
                     || File.ReadAllText(Path.Combine(path, "personal.txt")) != "keep") return false;

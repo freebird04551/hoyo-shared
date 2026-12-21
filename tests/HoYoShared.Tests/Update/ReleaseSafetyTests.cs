@@ -9,9 +9,8 @@ internal static class ReleaseSafetyTests
         string root = Path.Combine(temporaryRoot, "ReleaseSafety");
         string tree = Path.Combine(root, "cleanup"), child = Path.Combine(tree, "sub"), outside = Path.Combine(root, "outside");
         Directory.CreateDirectory(child);
-        Directory.CreateDirectory(outside);
         string sentinel = Path.Combine(outside, "keep.txt");
-        File.WriteAllText(sentinel, "keep");
+        FixtureBytes.Write(sentinel, "keep");
         bool linked = false;
         try
         {
@@ -81,8 +80,7 @@ internal static class ReleaseSafetyTests
         string index = Path.Combine(root, "BadLibrary", "library.json");
         foreach (string json in new[] { "null", "{\"workspaces\":null}", "{\"workspaces\":[null]}", "{\"workspaces\":[{\"root\":\"E:\\\\Game\"}]}", "{\"selected_game\":\"unknown\"}", "{broken" })
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(index)!);
-            File.WriteAllText(index, json);
+            FixtureBytes.Write(index, json);
             tests.Check("Malformed library records are rejected without overwriting the source", TestRun.FailsWith<IOException>(() => Library.Load(index)) && File.ReadAllText(index) == json);
         }
         Preflight.Check(settings, default, _ => { });

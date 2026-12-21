@@ -170,8 +170,7 @@ internal static class CrashRecoveryTests
             if (attempted || !message.StartsWith("写入客户端版本配置：") || !Directory.Exists(stage)) return;
             attempted = true;
             Directory.Move(stage, stage + ".original");
-            Directory.CreateDirectory(stage);
-            File.WriteAllText(Path.Combine(stage, "config.ini"), "personal");
+            FixtureBytes.Write(Path.Combine(stage, "config.ini"), "personal");
         }))
             tests.Check("A stage swap during preparation cannot overwrite a foreign configuration",
                 await TestRun.FailsWithAsync(engine.Update, e => e is IOException or UnauthorizedAccessException)
@@ -194,8 +193,7 @@ internal static class CrashRecoveryTests
         {
             if (!message.StartsWith("切换目录：") || Directory.Exists(live + ".saved")) return;
             Directory.Move(live, live + ".saved");
-            Directory.CreateDirectory(live);
-            File.WriteAllText(Path.Combine(live, "foreign.txt"), "keep");
+            FixtureBytes.Write(Path.Combine(live, "foreign.txt"), "keep");
         }))
             tests.Check("A client replaced at the switch notification is never moved into backups",
                 await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
@@ -287,8 +285,7 @@ internal static class CrashRecoveryTests
         {
             var settings = Prepare(Path.Combine(root, "Streams", Path.GetFileName(name)), "genshin");
             string live = Path.Combine(settings.ClientDirectory("cn"), name);
-            Directory.CreateDirectory(Path.GetDirectoryName(live)!);
-            if (!File.Exists(live)) File.WriteAllText(live, "Chinese");
+            if (!File.Exists(live)) FixtureBytes.Write(live, "Chinese");
             File.WriteAllText(live + ":notes", "original");
             if (name is "keep.txt" or "unchanged.dll")
             {
@@ -947,8 +944,7 @@ internal static class CrashRecoveryTests
         var settings = TestFixtures.Workspace(root, gameId, "cn", "global");
         foreach (var client in settings.ClientsInOrder)
         {
-            Directory.CreateDirectory(client.Directory);
-            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=1.0.0\nchannel=1\n");
+            FixtureBytes.Write(Path.Combine(client.Directory, "config.ini"), "[General]\ngame_version=1.0.0\nchannel=1\n");
             File.WriteAllText(Path.Combine(client.Directory, client.Info.Executable), "old executable " + client.Info.Id);
             File.WriteAllText(Path.Combine(client.Directory, "unchanged.dll"), "unchanged binary fixture");
             File.WriteAllText(Path.Combine(client.Directory, "keep.txt"), "personal data");
