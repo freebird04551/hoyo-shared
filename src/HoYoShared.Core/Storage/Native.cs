@@ -142,17 +142,16 @@ public static partial class Native
         TryOpen(path, out _, 0x80000000, 0x08200000, share: allowRename ? 5u : 1u);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, [Out] byte[] info, uint size);
-    internal static IEnumerable<string> NamedStreams(SafeFileHandle file)
+    internal static IEnumerable<string> NamedStreams(SafeFileHandle file, byte[] info)
     {
         // FileStreamInfo returns linked FILE_STREAM_INFO records. Never trust a partial list.
-        byte[] info = new byte[4096];
         if (!GetFileInformationByHandleEx(file, 7, info, (uint)info.Length))
             throw new IOException("无法完整读取备份数据流，已保留备份。", new Win32Exception());
         for (int offset = 0; ; )
         {
             int next = BitConverter.ToInt32(info, offset);
-            string name = MemoryMarshal.Cast<byte, char>(info.AsSpan(offset + 24, BitConverter.ToInt32(info, offset + 4))).ToString();
-            if (name != "::$DATA") yield return name;
+            var name = MemoryMarshal.Cast<byte, char>(info.AsSpan(offset + 24, BitConverter.ToInt32(info, offset + 4)));
+            if (!name.SequenceEqual("::$DATA")) yield return name.ToString();
             if (next == 0) yield break;
             offset += next;
         }

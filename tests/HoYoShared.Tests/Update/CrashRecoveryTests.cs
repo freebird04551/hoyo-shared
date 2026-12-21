@@ -67,6 +67,7 @@ internal static class CrashRecoveryTests
             await CheckCopyRedirect(temporaryRoot, tests, managed);
         await CheckRecoveryGuards(temporaryRoot, tests);
         await CheckConfigEncoding(temporaryRoot, tests);
+        await CheckBackupStreams(temporaryRoot, tests);
         CheckLinkedBackups(temporaryRoot, tests, managed: true);
         CheckLinkedBackups(temporaryRoot, tests, managed: false);
         foreach (bool config in new[] { false, true })
@@ -275,6 +276,51 @@ internal static class CrashRecoveryTests
         tests.Check("A committed lossy conversion cannot retire the original config",
             TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && File.Exists(legacy.Layout.TransactionFile)
             && File.ReadAllText(backup, gbk) == source);
+    }
+
+    static async Task CheckBackupStreams(string root, TestRun tests)
+    {
+        var game = GameCatalog.Get("genshin");
+        var cn = game.Client("cn");
+        foreach (string name in new[] { "config.ini", cn.DataDirectory + "/" + game.AudioScanPath, cn.Executable, "keep.txt", "unchanged.dll" })
+        {
+            var settings = Prepare(Path.Combine(root, "Streams", Path.GetFileName(name)), "genshin");
+            string live = Path.Combine(settings.ClientDirectory("cn"), name);
+            Directory.CreateDirectory(Path.GetDirectoryName(live)!);
+            if (!File.Exists(live)) File.WriteAllText(live, "Chinese");
+            File.WriteAllText(live + ":notes", "original");
+            if (name is "keep.txt" or "unchanged.dll")
+            {
+                tests.Check("Cleanup accepts a retained stream on " + name,
+                    await Resume(settings) && File.ReadAllText(live + ":notes") == "original");
+                continue;
+            }
+            using var engine = TestFixtures.CreateIdleEngine(settings, Source(settings));
+            if (name == "config.ini") TestRun.Assert(await TestRun.FailsWithAsync(engine.Update, e => e is IOException));
+            else Interrupt(settings, "committed");
+            var pending = Transaction.Read(settings.Layout)!;
+            string saved = Path.Combine(pending.Items.Single(x => x.Region == "cn").Backup, name);
+            tests.Check("Cleanup preserves an untransferred stream on " + name, pending.Phase == "committed"
+                && TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(settings.Layout.TransactionFile)
+                && File.ReadAllText(saved + ":notes") == "original" && !File.Exists(live + ":notes"));
+            File.Move(saved, Path.Combine(settings.Root, "saved"));
+            engine.Transactions.Recover();
+            tests.Check("Cleanup can resume after saving " + name, !File.Exists(settings.Layout.TransactionFile));
+        }
+        var many = Prepare(Path.Combine(root, "ManyStreams"), "genshin");
+        string file = Path.Combine(many.ClientDirectory("cn"), "keep.txt");
+        for (int i = 0; i < 100; i++) File.WriteAllText(file + ":notes" + i, "keep");
+        Interrupt(many, "committed");
+        string original = Path.Combine(Transaction.Read(many.Layout)!.Items.Single(x => x.Region == "cn").Backup, "keep.txt");
+        using var stop = new CancellationTokenSource();
+        using (var cancelled = TestFixtures.CreateIdleEngine(many, token: stop.Token, report: message =>
+            { if (message.StartsWith("核对备份文件")) stop.Cancel(); }))
+            tests.Check("Cancellation before stream checks preserves the original",
+                TestRun.FailsWith<OperationCanceledException>(cancelled.Transactions.Recover) && File.ReadAllText(original + ":notes0") == "keep");
+        using var recovery = TestFixtures.CreateIdleEngine(many);
+        tests.Check("An incomplete stream inventory never authorizes deletion",
+            TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && File.ReadAllText(original + ":notes99") == "keep"
+            && File.Exists(many.Layout.TransactionFile));
     }
 
     static async Task CheckRecoveryGuards(string root, TestRun tests)

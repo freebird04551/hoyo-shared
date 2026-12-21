@@ -352,6 +352,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         bool cleanup = t.Schema == Transaction.CurrentSchema;
         if (!cleanup) progress.Report("旧事务缺少清理依据，已保留备份：" + c.BackupDir, true);
         var unlinked = new Dictionary<string, string>();
+        byte[] streamInfo = new byte[4096];
         Dictionary<string, (string Root, string Name)>? aliases = null;
         void CheckTarget(string path, (Entry Entry, Native.FileStamp Stamp) target, Native.FileStamp? current)
         {
@@ -412,11 +413,12 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     bool same = present && asset.Stamp.Id == fileId;
                     if (stamp.Id != fileId || !expected.StartsWith($"id:{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal))
                         throw new IOException("备份文件已被替换或修改，请先另存：" + path);
+                    // Only a surviving hard link retains all streams of the original resource.
+                    if (!same && Native.NamedStreams(held, streamInfo).Any())
+                        throw new IOException("旧资源含附加数据流，请先另存备份：" + path);
                     // A broken link changes the backup's ChangeTime too. Require a verified surviving copy.
                     if (!same && expected != "id:" + stamp.Fingerprint && unlinked.GetValueOrDefault(expected) != stamp.Fingerprint)
                     {
-                        if (Native.NamedStreams(held).Any())
-                            throw new IOException("无法确认备份附加数据流安全，已保留备份：" + path);
                         string digest = Hashes.Digest(path, ct);
                         if ((!present || digest != asset.Entry.Md5)
                             && (proof.Retired?.GetValueOrDefault(expected) != digest || !LostAlias(expected)))
@@ -483,15 +485,15 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                         && (config ? proof.Retired?.GetValueOrDefault(original) == ClientProof.ConfigHash(backup, fileId)
                             : SameBytes(held, target, stamp.Length, ct));
                     if (!intact) throw new IOException("备份文件已变化，请先另存备份：" + path);
-                    foreach (string stream in Native.NamedStreams(held))
-                    {
-                        using var saved = Native.TryOpenReadFile(path + stream, allowRename: false);
-                        using var live = Native.TryOpenReadFile(copy + stream, allowRename: false);
-                        if (saved == null || live == null || Native.Stamp(saved).Id != fileId
-                            || Native.Stamp(live).Id != Native.Stamp(target).Id
-                            || !SameBytes(saved, live, RandomAccess.GetLength(saved), ct))
-                            throw new IOException("备份附加数据流与现用文件不符，已保留备份：" + path);
-                    }
+                }
+                foreach (string stream in Native.NamedStreams(held, streamInfo))
+                {
+                    using var saved = Native.TryOpenReadFile(path + stream, allowRename: false);
+                    using var live = Native.TryOpenReadFile(copy + stream, allowRename: false);
+                    if (saved == null || live == null || Native.Stamp(saved).Id != fileId
+                        || Native.Stamp(live).Id != Native.Stamp(target).Id
+                        || !SameBytes(saved, live, RandomAccess.GetLength(saved), ct))
+                        throw new IOException("备份附加数据流与现用文件不符，请先另存备份：" + path);
                 }
                 if (inventory == null) Native.DeleteName(path, fileId);
             }
