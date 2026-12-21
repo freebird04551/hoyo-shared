@@ -387,15 +387,16 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 int split = value.IndexOf('|');
                 return split < 0 ? value : value[..split];
             }
-            bool LostAlias(string original)
+            bool LostAlias(string original, string name)
             {
                 removed ??= t.Items.TakeWhile(x => x != item).Where(x => x.OriginalId != null && backups[x.Backup] == null)
                     .SelectMany(x => t.Proofs[x.Region].Originals.Values).Select(Original).ToHashSet();
                 if (removed.Contains(original)) return true;
-                if (original.StartsWith("id:", StringComparison.Ordinal)) return false;
-                local ??= proof.Originals.Where(p => !p.Value.StartsWith("id:", StringComparison.Ordinal))
+                local ??= proof.Originals.Where(p => !p.Value.StartsWith("id:", StringComparison.Ordinal)
+                        || proof.Retired?.ContainsKey(p.Value) == true)
                     .ToLookup(p => Original(p.Value), p => p.Key);
-                return local[original].Any(key => !Native.IsReparsePoint(Paths.ReadPath(backup, key), out bool exists) && !exists);
+                return local[original].Any(key => !key.Equals(name, StringComparison.OrdinalIgnoreCase)
+                    && !Native.IsReparsePoint(Paths.ReadPath(backup, key), out bool exists) && !exists);
             }
             void RetireFile(string path, string fileId, bool shared, SafeFileHandle? inventory)
             {
@@ -421,7 +422,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     {
                         string digest = Hashes.Digest(path, ct);
                         if ((!present || digest != asset.Entry.Md5)
-                            && (proof.Retired?.GetValueOrDefault(expected) != digest || !LostAlias(expected)))
+                            && (proof.Retired?.GetValueOrDefault(expected) != digest || !LostAlias(expected, name)))
                             throw new IOException("备份内容已变化，请先另存：" + path);
                     }
                     if (inventory != null) return;
@@ -481,7 +482,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                     var stamp = Native.Stamp(held);
                     string original = Original(expected);
                     bool intact = stamp.Id == fileId && original.StartsWith($"{fileId}:{stamp.Length}:{stamp.LastWrite}:", StringComparison.Ordinal)
-                        && LostAlias(original)
+                        && LostAlias(original, name)
                         && (config ? proof.Retired?.GetValueOrDefault(original) == ClientProof.ConfigHash(backup, fileId)
                             : SameBytes(held, target, stamp.Length, ct));
                     if (!intact) throw new IOException("备份文件已变化，请先另存备份：" + path);

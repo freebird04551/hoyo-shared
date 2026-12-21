@@ -70,6 +70,7 @@ internal static class CrashRecoveryTests
         await CheckBackupStreams(temporaryRoot, tests);
         CheckLinkedBackups(temporaryRoot, tests, managed: true);
         CheckLinkedBackups(temporaryRoot, tests, managed: false);
+        CheckLocalAliases(temporaryRoot, tests);
         foreach (bool config in new[] { false, true })
         foreach (string fault in new[] { "normal", "partial", "edited", "stream", "changed-stream", "same-stream" })
         {
@@ -437,6 +438,63 @@ internal static class CrashRecoveryTests
         {
             foreach (var path in new[] { stage, Path.Combine(settings.ClientDirectory("cn"), "Plugins") })
                 if (Native.IsReparsePoint(path)) Directory.Delete(path);
+        }
+    }
+
+    static void CheckLocalAliases(string root, TestRun tests)
+    {
+        foreach (string fault in new[] { "external", "edited", "replaced", "stream", "no-digest", "partial", "restart" })
+        {
+            var settings = Prepare(Path.Combine(root, "LocalAliases", fault), "genshin");
+            string pool = Path.Combine(settings.Root, "old.asset");
+            byte[] bytes = "retired data"u8.ToArray();
+            File.WriteAllBytes(pool, bytes);
+            foreach (var (client, directory) in settings.ClientsInOrder)
+            {
+                if (client.Id != "cn" && fault != "restart") continue;
+                var manifest = TestFixtures.ClientManifest(client, "1.0.0", "/old.blk", bytes,
+                    File.ReadAllBytes(Path.Combine(directory, client.Executable)), "");
+                if (client.Id == "cn")
+                {
+                    manifest.Entries.Add(manifest.Entries[0] with { Name = client.DataDirectory + "/other.blk" });
+                    if (fault == "restart") manifest.Entries.Add(manifest.Entries[0] with { Name = client.DataDirectory + "/third.blk" });
+                }
+                foreach (var file in manifest.Entries.Where(e => e.Name.EndsWith(".blk")))
+                    Native.Link(pool, Paths.Safe(directory, file.Name));
+                Json.Write(settings.Layout.Manifest(client.Id), manifest);
+            }
+            if (fault != "external") File.Delete(pool);
+            Interrupt(settings, "committed");
+            var pending = Transaction.Read(settings.Layout)!;
+            string data = Path.Combine(pending.Items.Single(x => x.Region == "cn").Backup, settings.Game.Client("cn").DataDirectory);
+            string remaining = Path.Combine(data, "other.blk");
+            var stamp = Native.Stat(remaining);
+            File.Delete(fault == "external" ? pool : Path.Combine(data, "old.blk"));
+            TestRun.Assert(Native.Stat(remaining).Fingerprint != stamp.Fingerprint);
+            if (fault == "restart") Interrupt(settings, "backup-removed");
+            using var engine = TestFixtures.CreateIdleEngine(settings);
+            if (fault is "partial" or "restart")
+            {
+                engine.Transactions.Recover();
+                tests.Check("Recovery finishes interrupted same-client alias cleanup after " + fault,
+                    !File.Exists(settings.Layout.TransactionFile) && pending.Items.All(x => !Directory.Exists(x.Backup)));
+                continue;
+            }
+            var time = File.GetLastWriteTimeUtc(remaining);
+            if (fault == "edited") bytes[0]++;
+            if (fault == "replaced") File.Move(remaining, pool);
+            if (fault is "edited" or "replaced") File.WriteAllBytes(remaining, bytes);
+            if (fault == "stream") File.WriteAllText(remaining + ":notes", "keep");
+            if (fault is "edited" or "replaced" or "stream") File.SetLastWriteTimeUtc(remaining, time);
+            if (fault == "no-digest")
+            {
+                pending.Proofs!["cn"].Retired = null;
+                Json.Write(settings.Layout.TransactionFile, pending with { ProofDigest = CatalogSignatures.Digest(pending.Proofs) });
+            }
+            tests.Check("Recovery retains a same-client alias after " + fault,
+                TestRun.FailsWith<IOException>(engine.Transactions.Recover) && File.Exists(settings.Layout.TransactionFile)
+                && File.ReadAllBytes(remaining).SequenceEqual(bytes)
+                && (fault != "stream" || File.ReadAllText(remaining + ":notes") == "keep"));
         }
     }
 
