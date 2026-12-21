@@ -17,10 +17,10 @@ internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] part
         Func<Entry, Chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task>, CancellationToken, Task> transfer, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        long bytes = plan.Changes.Sum(chunk => (long)chunk.Size);
-        if (bytes > MaximumBytes && bytes == plan.UndoBytes)
+        long bytes = plan.Changes.Sum(chunk => (long)chunk.Size), undo = plan.UndoBytes;
+        if (bytes > MaximumBytes && bytes == undo)
             return null;
-        if (bytes <= 0 || bytes != plan.UndoBytes || plan.Changes.Any(chunk => chunk.Size <= 0))
+        if (bytes <= 0 || bytes != undo || plan.Changes.Any(chunk => chunk.Size <= 0))
             throw new ArgumentOutOfRangeException(nameof(plan));
         if (bytes > Limit(io.Policy))
             return null;
@@ -59,7 +59,7 @@ internal sealed class PatchPayloads(IDisposable lease, PatchPayloads.Part[] part
             if (parts.Length == 1)
                 await ReadPart(0, token);
             else
-                await Parallel.ForEachAsync(Enumerable.Range(0, parts.Length), new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, ReadPart);
+                await Parallel.ForAsync(0, parts.Length, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token }, ReadPart);
             return new(lease, parts);
         }
         catch { lease.Dispose(); throw; }
