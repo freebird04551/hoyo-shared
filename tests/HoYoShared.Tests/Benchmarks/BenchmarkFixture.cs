@@ -209,7 +209,7 @@ internal sealed class BenchmarkFixture(string root, string name, bool stress)
         row["requests"] = source?.Requests ?? 0;
         row["downloadBytes"] = source?.Bytes ?? 0;
         row["metadata"] = source?.MetadataCalls ?? 0;
-        var db = new FileInfo(Path.Combine(workspace.DataDir, "resources.db"));
+        var db = new FileInfo(Path.Combine(workspace.DataDir, WorkspaceLayout.ResourceIndex));
         row["indexBytes"] = db.Exists ? db.Length : 0;
     }
 
@@ -232,32 +232,36 @@ internal sealed class BenchmarkFixture(string root, string name, bool stress)
         }
         public Dataset(Workspace workspace, int count, string name, bool alternate)
         {
-            Entry Make(string path, int first, int parts, int size)
+            Entry Make(string path, int first, int parts, int size, int changedChunks = 0)
             {
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-                var chunks = new List<Chunk>();
+                using var hash = parts == 1 ? null : IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+                var chunks = new List<Chunk>(parts);
                 for (int j = 0; j < parts; j++)
                 {
                     int seed = first + j;
-                    if (alternate && (name == "mixed" ? j < 2 && parts == 4 : j == 0 && first < (name switch { "delta10" => 1000, "deltaLarge" => 10000, _ => 100 }))) seed += 20_000_000;
+                    if (alternate && j < changedChunks) seed += 20_000_000;
                     byte[] bytes = Generate(seed, size);
                     string digest = Hashes.Digest(bytes);
                     Payloads[digest] = (seed, size);
-                    hash.AppendData(bytes);
+                    hash?.AppendData(bytes);
                     chunks.Add(new() { Id = digest, Md5 = digest, Offset = (long)j * size, Size = size, CompressedSize = size });
                 }
                 return new() { Name = path, Size = (long)size * parts, Chunks = chunks,
-                    Md5 = Convert.ToHexStringLower(hash.GetHashAndReset()), Download = new() { UrlPrefix = "https://fixture.invalid" } };
+                    Md5 = hash == null ? chunks[0].Md5 : Convert.ToHexStringLower(hash.GetHashAndReset()),
+                    Download = new() { UrlPrefix = "https://fixture.invalid" } };
             }
             (int parts, int size) = name switch
             {
-                "install" => (4, 4 * MiB), "adopt" => (2, 4 * MiB), "patch" => (64, 4 * MiB),
+                "install" or "mixed" => (4, 4 * MiB), "adopt" => (2, 4 * MiB), "patch" => (64, 4 * MiB),
                 "reorder" or "gap" => (64, 16384),
                 "delta1" or "delta10" or "resume" => (4, 16384), "catalog" => (1, 16),
-                "mixed" => (4, 4 * MiB), "deltaLarge" => (4, 256),
+                "deltaLarge" => (4, 256),
                 _ when LocalOnly(name) => (1, 256), _ => (8, MiB / 2)
             };
-            var files = Enumerable.Range(0, count).Select(i => Make($"/StreamingAssets/{i}.blk", i * 100, parts, name == "mixed" && i % 2 == 0 ? 16384 : size)).ToArray();
+            int changedFiles = name switch { "delta10" => 10, "deltaLarge" => 100, "mixed" => count, _ => 1 };
+            int changedChunks = name == "mixed" ? 2 : 1;
+            var files = Enumerable.Range(0, count).Select(i => Make($"/StreamingAssets/{i}.blk", i * 100, parts,
+                name == "mixed" && i % 2 == 0 ? 16384 : size, i < changedFiles ? changedChunks : 0)).ToArray();
             foreach (var (client, _) in workspace.ClientsInOrder)
             {
                 var entries = files.Select(e => e with { Name = client.DataDirectory + e.Name }).ToList();
