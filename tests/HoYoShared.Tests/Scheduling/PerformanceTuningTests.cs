@@ -64,7 +64,7 @@ internal static class PerformanceTuningTests
         }
 
         var maintenanceSettings = At("Maintenance");
-        foreach (string directory in new[] { maintenanceSettings.ClientDirectory("cn"), maintenanceSettings.SharedDir, maintenanceSettings.CacheDir, Path.Combine(maintenanceSettings.DataDir, "manifests") })
+        foreach (string directory in new[] { maintenanceSettings.ClientDirectory("cn"), maintenanceSettings.SharedDir, maintenanceSettings.CacheDir, maintenanceSettings.Layout.Manifests })
             Directory.CreateDirectory(directory);
         string nestedCache = Path.Combine(maintenanceSettings.CacheDir, "nested");
         Directory.CreateDirectory(nestedCache);
@@ -87,7 +87,7 @@ internal static class PerformanceTuningTests
             tests.Check("Cleanup starts with a full scan when no reliable checkpoint exists", !NewScan().CanSkip(manifests));
             Baseline();
             index.Prune([maintenanceSettings.ClientDirectory("cn")]);
-            string database = Path.Combine(maintenanceSettings.DataDir, "resources.db"), identity = Native.Stat(database).Fingerprint;
+            string database = Path.Combine(maintenanceSettings.DataDir, WorkspaceLayout.ResourceIndex), identity = Native.Stat(database).Fingerprint;
             journal.Point = new(1, 0, 20);
             tests.Check("Reliable unchanged coverage skips pool, cache and hash-index cleanup", NewScan().CanSkip(manifests));
             tests.Check("Skipping cleanup does not rewrite its checkpoint", Native.Stat(database).Fingerprint == identity);
@@ -173,7 +173,7 @@ internal static class PerformanceTuningTests
             await Update();
             await Update();
             tests.Check("Unchanged complete maintenance skips the pool walk end to end", !messages.Any(message => message.StartsWith("检查可清理的共享资源", StringComparison.Ordinal)));
-            string bucket = Directory.EnumerateDirectories(Path.Combine(updateSettings.SharedDir, "objects")).First();
+            string bucket = Directory.EnumerateDirectories(updateSettings.Layout.Objects).First();
             string orphan = Path.Combine(bucket, Path.GetFileName(bucket) + new string('0', 30) + ".asset");
             File.WriteAllBytes(orphan, [1, 2, 3]);
             updateJournal.Changes = [new(Native.Stat(orphan).Id, Native.Stat(bucket).Id, Path.GetFileName(orphan), 0x100)];

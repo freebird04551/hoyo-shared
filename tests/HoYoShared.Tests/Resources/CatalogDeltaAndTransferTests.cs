@@ -16,7 +16,7 @@ internal static class CatalogDeltaAndTransferTests
         }
         var first = new Manifest { Entries = [Entry("a", 1), Entry("b", 2), Entry("removed", 3), Entry("empty", 0, 0)] };
         var next = first with { Entries = [first.Entries[0], Entry("b", 8, 48), Entry("new", 4), first.Entries[3]] };
-        foreach (var entry in first.Entries.Concat(next.Entries))
+        foreach (var entry in next.Entries.UnionBy(first.Entries, entry => entry.Name))
             File.WriteAllBytes(Path.Combine(root, entry.Name), new byte[entry.Size]);
         string data = Path.Combine(root, "Data"), database = Path.Combine(data, "resources.db");
         var db = new TestDatabase(database);
@@ -32,7 +32,7 @@ internal static class CatalogDeltaAndTransferTests
             tests.Check("Catalog deltas keep unchanged block rows and only touch changed, added or removed files", audit == "b\nb\nnew\nremoved");
             tests.Check("Catalog deltas retain empty files and remove retired file signatures", db.Read("SELECT name FROM catalog_files ORDER BY name") == "a\nb\nempty\nnew");
             var result = new Dictionary<(string, int), List<LocalChunk>>();
-            index.Add(result, next, root, next.Entries.SelectMany(e => e.Chunks).Select(c => (c.Md5, c.Size)).ToArray(), default);
+            index.Add(result, next, root, TestFixtures.ChunkKeys(next.Entries), default);
             tests.Check("Incremental source catalogs return the current block sizes and digests", result.Count == 3 && result[(next.Entries[1].Md5, 48)].Single().Path == Path.Combine(root, "b") && !result.ContainsKey((first.Entries[1].Md5, 32)));
             string fingerprint = Native.Stat(database).Fingerprint;
             index.Add([], next, root, [], default);
