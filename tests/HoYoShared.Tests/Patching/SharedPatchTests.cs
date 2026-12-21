@@ -131,6 +131,38 @@ internal static class SharedPatchTests
             !File.Exists(scratch) && File.ReadAllText(Directory.EnumerateFiles(pending.Layout.Patches, "*.kept").Single()) == "external edit"
             && Hashes.Digest(Resource(pending, "cn")) == OldDigest);
 
+        var orphan = await Prepare(Path.Combine(temporaryRoot, "MissingPendingId"));
+        Interrupt(orphan, "patch-pending");
+        var layout = orphan.Layout;
+        string temp = Directory.EnumerateFiles(layout.Patches, "*.pending").Single();
+        string sharedId = Native.Stat(Resource(orphan, "cn")).Id, pendingHash = Hashes.Digest(temp);
+        byte[] registration = File.ReadAllBytes(layout.PatchRecords);
+        string[] evidence = [temp, layout.TransactionFile, layout.PatchJournal];
+        var stamps = evidence.Select(Native.Stat).ToArray();
+        foreach (string fault in new[] { "missing", "empty", "truncated" })
+        {
+            if (fault == "missing") File.Delete(layout.PatchRecords);
+            else File.WriteAllBytes(layout.PatchRecords, fault == "empty" ? [] : registration[..^1]);
+            var logStamp = Native.TryStamp(layout.PatchRecords);
+            tests.Check("An unregistered pending backup gives safe retry instructions after " + fault + " registration",
+                TestRun.FailsWith(() => Recover(orphan), e => e is IOException && e.Message.Contains(temp)
+                    && e.Message.Contains("transaction.json") && e.Message.Contains("另存") && e.Message.Contains("检查并更新"))
+                && Old(orphan, sharedId) && evidence.Select(Native.Stat).SequenceEqual(stamps)
+                && Native.TryStamp(layout.PatchRecords) == logStamp);
+        }
+        string unknown = Path.Combine(layout.Patches, "foreign.undo");
+        File.WriteAllText(unknown, "keep");
+        tests.Check("Another unknown backup prevents single-file retry advice",
+            TestRun.FailsWith(() => Recover(orphan), e => e is IOException && e.Message.Contains(unknown) && !e.Message.Contains("另存"))
+            && File.ReadAllText(unknown) == "keep" && File.Exists(temp));
+        File.Delete(unknown);
+        string copy = Path.Combine(temporaryRoot, "saved.pending");
+        File.Move(temp, copy);
+        using (var resume = TestFixtures.CreateIdleEngine(orphan, new Source(true))) await resume.Update();
+        tests.Check("Setting aside only the unregistered file allows a verified patch retry",
+            !File.Exists(layout.TransactionFile) && Native.Stat(copy).Id == stamps[0].Id && Hashes.Digest(copy) == pendingHash
+            && orphan.Clients.All(c => Native.Stat(Resource(orphan, c.Id)).Id == sharedId && Hashes.Digest(Resource(orphan, c.Id)) == NewDigest));
+
         foreach (string step in new[] { "patch-recorded", "patch-backed-up" })
         {
             var guarded = await Prepare(Path.Combine(temporaryRoot, "UndoGuard", step));
@@ -335,7 +367,8 @@ internal static class SharedPatchTests
             byte[] injected = fault == "replaced" ? saved : "personal"u8.ToArray();
             File.WriteAllBytes(path, injected);
             tests.Check("Finished patch cleanup preserves " + fault + " recovery files",
-                TestRun.FailsWith<IOException>(() => Recover(fixture)) && File.ReadAllBytes(path).SequenceEqual(injected) && File.Exists(undo)
+                TestRun.FailsWith(() => Recover(fixture), e => e is IOException && !e.Message.Contains("另存"))
+                && File.ReadAllBytes(path).SequenceEqual(injected) && File.Exists(undo)
                 && File.Exists(fixture.Layout.PatchRecords) && File.Exists(Path.Combine(dir, "journal.finished")));
             if (fault == "edited") File.WriteAllBytes(undo, saved);
             else if (fault == "replaced") File.Move(undo + ".saved", undo, true);

@@ -37,11 +37,18 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
         if (paths.Count(path => Native.TryStat(path)?.Id == info.Id) != info.Links)
             throw new IOException("共享文件包含未识别的引用，请保留恢复数据。");
     }
-    void CheckNames(Dictionary<string, (string? Id, string? Digest)>? backups = null)
+    void CheckNames(Dictionary<string, (string? Id, string? Digest)>? backups = null, string? pending = null)
     {
+        bool unregistered = false;
         foreach (string path in Directory.EnumerateFiles(Root))
             if (Path.GetExtension(path).ToLowerInvariant() is ".pending" or ".undo" && backups?.ContainsKey(path) != true)
-                throw new IOException("发现未登记的补丁备份，已保留：" + path);
+            {
+                if (path != pending) throw new IOException("发现未登记的补丁备份，已保留：" + path);
+                unregistered = true;
+            }
+        if (unregistered)
+            throw new IOException($"补丁日志未登记此临时备份，无法据此确认共享文件的写入状态。已停止恢复并保留文件：{pending}\n" +
+                "请保留 Data\\transaction.json 和 Data\\patches 中的所有文件。确认归属后，仅将上述文件移到游戏和资源目录外另存，再点击「检查并更新」。无法确认时请保持原状。");
     }
     // An unfinished backup has a known file ID but no proof of its contents.
     static void PreservePending(string path, string id) =>
@@ -153,7 +160,6 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
             string last = Undo(header.Transaction, records.Count - 1);
             if (!File.Exists(last)) backups.Add(temp, backups[last]);
         }
-        CheckNames(backups);
         var identities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var record in records)
         {
@@ -178,6 +184,7 @@ internal sealed class SharedPatches(Workspace settings) : IDisposable
                 end = range.Offset + range.Size;
             }
         }
+        CheckNames(backups, finished ? null : temp);
         return new(header.Transaction, records, finished, headerId, journal.ReadFingerprint, backups);
     }
     static string Digest(FileStream file)
