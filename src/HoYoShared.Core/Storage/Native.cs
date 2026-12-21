@@ -50,18 +50,20 @@ public static partial class Native
     static SafeFileHandle Open(string path, uint access = 0, uint flags = 0x02000000, uint share = 7) =>
         TryOpen(path, out int error, access, flags, share) ?? throw new Win32Exception(error, path);
 
+    // Win32 calls do not inherit System.IO's long-path handling.
+    static string NativePath(string path)
+    {
+        if (path.Length < 248 || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+        string full = Path.GetFullPath(path);
+        return full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+    }
+
     // Only a missing file or parent is optional. Preserve the native code for required opens.
     static SafeFileHandle? TryOpen(string p, out int error, uint access = 0, uint flags = 0x02200000, uint share = 7)
     {
         OperationMetrics.Active.Value?.Opened();
-        // CreateFileW does not inherit the runtime's long-path handling.
-        if (p.Length >= 248 && !p.StartsWith(@"\\?\"))
-        {
-            string full = Path.GetFullPath(p);
-            p = full.StartsWith(@"\\") ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
-        }
         error = 0;
-        var handle = CreateFileW(p, access, share, IntPtr.Zero, 3, flags, IntPtr.Zero);
+        var handle = CreateFileW(NativePath(p), access, share, IntPtr.Zero, 3, flags, IntPtr.Zero);
         if (!handle.IsInvalid) return handle;
         error = Marshal.GetLastWin32Error();
         handle.Dispose();
@@ -85,7 +87,7 @@ public static partial class Native
     {
         exists = true;
         OperationMetrics.Active.Value?.Metadata();
-        uint attributes = GetFileAttributesW(path);
+        uint attributes = GetFileAttributesW(NativePath(path));
         if (attributes != uint.MaxValue) return (attributes & (uint)FileAttributes.ReparsePoint) != 0;
         if (Marshal.GetLastWin32Error() is 2 or 3) { exists = false; return false; }
         // Let the runtime handle extended paths or surface an access error.
@@ -244,12 +246,12 @@ public static partial class Native
     {
         if (TryStamp(target, confirmPath: true)?.Id == expectedId) return;
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".link";
-        if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
+        if (!CreateHardLinkW(NativePath(tmp), NativePath(source), IntPtr.Zero))
         {
             int error = Marshal.GetLastWin32Error();
             if (error != 3) throw new Win32Exception(error);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            if (!CreateHardLinkW(tmp, source, IntPtr.Zero))
+            if (!CreateHardLinkW(NativePath(tmp), NativePath(source), IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         try
@@ -295,7 +297,7 @@ public static partial class Native
             }
             Exception? callbackError = null;
             int cancel = 0;
-            bool copied = CopyFileExW(source, tmp, (size, transferred, _, _, _, _, _, destination, _) =>
+            bool copied = CopyFileExW(NativePath(source), NativePath(tmp), (size, transferred, _, _, _, _, _, destination, _) =>
             {
                 if (token.IsCancellationRequested)
                     return 1;
@@ -434,7 +436,7 @@ public static partial class Native
     }
     static void Rename(SafeFileHandle handle, string target, int flags)
     {
-        byte[] name = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(target));
+        byte[] name = System.Text.Encoding.Unicode.GetBytes(NativePath(Path.GetFullPath(target)));
         int offset = (int)Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.Name));
         int size = checked(offset + name.Length + 2);
         IntPtr buffer = Marshal.AllocHGlobal(size);

@@ -79,10 +79,29 @@ internal static class ManifestSaveTests
         string longFile = Path.Combine(deep, "资源.bin"); File.WriteAllBytes(longFile, [1]);
         tests.Check("Native path queries grow beyond the initial buffer without truncation", longFile.Length > 512 && Paths.Equal(Native.FinalPath(@"\\?\" + longFile), longFile));
         tests.Check("Small-buffer native path queries preserve short paths", Paths.Equal(Native.FinalPath(path), path));
+        foreach (int length in new[] { 259, 260, 263 })
+        {
+            // The temporary suffix is a dot, a 32-digit GUID and ".copy".
+            string target = Path.Combine(root, "index").PadRight(length - 38, 'x');
+            Native.Copy(path, target);
+            tests.Check($"Native copy publishes through a {length}-character temporary path",
+                File.ReadAllBytes(target).SequenceEqual(retained) && !Directory.EnumerateFiles(root, "*.copy").Any());
+        }
+        string linked = Path.Combine(deep, "linked.bin");
+        Native.Link(path, linked);
+        using (var stop = new CancellationTokenSource())
+            tests.Check("Cancelling a long-path copy preserves the linked destination and removes its temporary file",
+                TestRun.FailsWith<OperationCanceledException>(() => Native.Copy(longFile, linked, stop.Token, (_, _) => stop.Cancel()))
+                && Native.Stat(linked).Id == Native.Stat(path).Id && !Directory.EnumerateFiles(deep, "*.copy").Any());
+        Native.Copy(longFile, linked);
+        tests.Check("Retrying a long-path copy replaces only the requested link",
+            Native.Stat(linked).Links == 1 && File.ReadAllBytes(linked).SequenceEqual(File.ReadAllBytes(longFile))
+            && File.ReadAllBytes(path).SequenceEqual(retained));
         using (var buffered = Native.TryOpenReadFile(longFile))
         using (var direct = Native.OpenDirectFile(longFile))
             tests.Check("Long paths resolve to the same identity for metadata, buffered and direct reads",
-                buffered != null && Native.TryStamp(longFile, confirmPath: true) is { } stamp
+                buffered != null && !Native.IsReparsePoint(longFile, out bool exists) && exists
+                && Native.TryStamp(longFile, confirmPath: true) is { } stamp
                 && Native.Stamp(buffered).Id == stamp.Id && Native.Stamp(direct).Id == stamp.Id);
         Paths.DeleteTree(Path.Combine(root, "LongPath"), root);
         tests.Check("Guarded cleanup supports ordinary paths longer than MAX_PATH", !Directory.Exists(Path.Combine(root, "LongPath")));
@@ -91,11 +110,16 @@ internal static class ManifestSaveTests
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Integration"), "genshin", "cn");
         TestFixtures.InitializeClients(settings, "0.0.0");
+        string runtime = Path.Combine(settings.ClientDirectory("cn"), Path.GetRelativePath(root, longFile));
+        FixtureBytes.Write(runtime, "runtime");
         var client = manifest with { Entries = [entry with { Name = settings.Game.Client("cn").DataDirectory + "/StreamingAssets/common.blk" },
             TestFixtures.InstallProgram(settings)] };
         using var source = new MultiGameOfficial(settings.Game, new() { ["cn"] = client }, new() { ["original"] = [1, 2, 3] });
         using var engine = TestFixtures.CreateIdleEngine(settings, source);
         await engine.Update();
+        tests.Check("Long runtime paths survive staging, commit and backup cleanup",
+            File.ReadAllText(runtime) == "runtime" && !File.Exists(settings.Layout.TransactionFile)
+            && !Directory.EnumerateFileSystemEntries(settings.BackupDir).Any());
         string legacy = Path.Combine(settings.DataDir, "hashes.json");
         File.WriteAllText(legacy, "legacy");
         using (var unused = new Hashes(settings.DataDir)) { }
