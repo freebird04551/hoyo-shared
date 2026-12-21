@@ -471,7 +471,8 @@ internal static class CrashRecoveryTests
         string prepared = offline.Layout.PendingManifest(pending.Items[0].Region);
         File.Move(prepared, prepared + ".saved");
         var source = new CountingSource(offline.Game);
-        using var recovery = TestFixtures.CreateIdleEngine(offline, source);
+        var messages = new List<string>();
+        using var recovery = TestFixtures.CreateIdleEngine(offline, source, report: messages.Add);
         tests.Check("A missing target manifest preserves the journal and all backups",
             TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && File.Exists(offline.Layout.TransactionFile)
             && pending.Items.All(x => Directory.Exists(x.Backup)));
@@ -479,6 +480,14 @@ internal static class CrashRecoveryTests
         tests.Check("A substituted target manifest cannot authorize cleanup",
             TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && pending.Items.All(x => Directory.Exists(x.Backup)));
         File.Move(prepared + ".saved", prepared, true);
+        using var stop = new CancellationTokenSource();
+        using (var cancelled = TestFixtures.CreateIdleEngine(offline, token: stop.Token, report: message =>
+        {
+            if (message.StartsWith("复核已提交资源")) stop.Cancel();
+        }))
+            tests.Check("Cancelling committed verification keeps the journal and every backup",
+                TestRun.FailsWith<OperationCanceledException>(cancelled.Transactions.Recover)
+                && File.Exists(offline.Layout.TransactionFile) && pending.Items.All(x => Directory.Exists(x.Backup)));
         string dll = Path.Combine(pending.Items.Last().Root, "unchanged.dll");
         File.WriteAllText(dll + ".bad", "unchanged binary fixturX");
         File.Move(dll + ".bad", dll, true);
@@ -496,10 +505,15 @@ internal static class CrashRecoveryTests
                 TestRun.FailsWith<IOException>(late.Transactions.Recover) && File.ReadAllText(dll).EndsWith('X')
                 && pending.Items.All(x => File.Exists(Path.Combine(x.Backup, "unchanged.dll"))) && File.Exists(offline.Layout.TransactionFile));
         File.WriteAllText(dll, "unchanged binary fixture");
+        messages.Clear();
         tests.Check("Offline recovery publishes every target manifest before contacting the network",
             await TestRun.FailsWithAsync(recovery.Update, e => e is InvalidOperationException) && source.Calls == 1
             && !File.Exists(offline.Layout.TransactionFile) && pending.Items.All(x => !Directory.Exists(x.Backup))
             && (await recovery.CheckAsync(true)).Clients.All(x => x.ManifestVersion == "2.0.0" && x.VerifiedFiles == 3));
+        int inventory = messages.FindIndex(x => x.StartsWith("核对备份文件"));
+        tests.Check("Recovery reports each committed scan before backup inventory and deletion",
+            messages.Take(inventory).Count(x => x.StartsWith("复核已提交资源") && x.Contains("3/3 文件") && x.EndsWith("%）")) == pending.Items.Count
+            && inventory < messages.FindIndex(x => x.StartsWith("清理本次更新备份")));
     }
 
     static async Task CheckRestartIdentity(string root, TestRun tests)

@@ -309,18 +309,30 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         ValidateCommitted(t, backups, hashes);
         var published = new List<FileStream>();
         var targets = new Dictionary<string, (Entry Entry, Native.FileStamp Stamp)>(StringComparer.OrdinalIgnoreCase);
+        var verification = new VerificationProgress(context.Log);
+        bool VerifyRecovered(string path, Entry entry)
+        {
+            verification.Begin(entry);
+            if (Hashes.Digest(path, ct, bytes => verification.Read(entry, bytes)) != entry.Md5) return false;
+            verification.Complete(entry);
+            return true;
+        }
         try
         {
             if (t.Schema >= 5)
                 foreach (var item in t.Items)
                 {
                     context.BeforeWrite(true);
-                    progress.Report("保存已安装资源清单：" + c.Game.Client(item.Region).Name, true);
-                    foreach (var entry in CheckManifest(item, t.Proofs![item.Region], catalog, published))
+                    string client = c.Game.Client(item.Region).Name;
+                    progress.Report("保存已安装资源清单：" + client, true);
+                    var files = CheckManifest(item, t.Proofs![item.Region], catalog, published);
+                    var entries = files as IReadOnlyCollection<Entry> ?? files.ToArray();
+                    if (hashes == null) verification.Start("复核已提交资源 · " + client, entries);
+                    foreach (var entry in entries)
                     {
                         string path = Paths.ReadPath(item.Root, entry.Name);
                         if (Native.TryStamp(path, confirmPath: true) is not { } stamp ||
-                            !(hashes?.Matches(path, entry) ?? (Hashes.Digest(path, ct) == entry.Md5)))
+                            !(hashes?.Matches(path, entry) ?? VerifyRecovered(path, entry)))
                             throw new IOException("已提交的资源校验失败，备份已保留：" + entry.Name);
                         targets.Add(path, (entry, stamp));
                     }
@@ -338,7 +350,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         patches.Finish(t.Id, true, () => context.BeforeWrite(true), context.TransactionBoundary);
         context.BeforeWrite(true);
         bool cleanup = t.Schema == Transaction.CurrentSchema;
-        progress.Report(cleanup ? "清理本次更新备份…" : "旧事务缺少清理依据，已保留备份：" + c.BackupDir, true);
+        if (!cleanup) progress.Report("旧事务缺少清理依据，已保留备份：" + c.BackupDir, true);
         var unlinked = new Dictionary<string, string>();
         Dictionary<string, (string Root, string Name)>? aliases = null;
         void CheckTarget(string path, (Entry Entry, Native.FileStamp Stamp) target, Native.FileStamp? current)
@@ -479,7 +491,9 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 }
                 if (inventory == null) Native.DeleteName(path, fileId);
             }
-            Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id, BeforeDelete, RetireFile);
+            progress.Report("核对备份文件：" + c.Game.Client(item.Region).Name, true);
+            Paths.DeleteTree(backup, c.BackupDir, ct, message => { context.BeforeWrite(); progress.Report(message); }, id,
+                () => { progress.Report("清理本次更新备份…", true); BeforeDelete(); }, RetireFile);
             backups[backup] = null;
             context.TransactionBoundary("backup-removed");
         }
