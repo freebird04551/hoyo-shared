@@ -27,7 +27,7 @@ internal sealed record DirectoryPage(GameDefinition Game, Workspace? Config, str
         for (int i = 0; i < game.Clients.Count; i++)
         {
             var client = game.Clients[i];
-            string detected = found?.ClientDirectories.GetValueOrDefault(client.Id, "") ?? "";
+            string detected = found?.ClientDirectories.GetValueOrDefault(client.Id) ?? "";
             string directory = saved == null ? detected : saved.Clients.FirstOrDefault(x => x.Id == client.Id)?.Directory ?? "";
             fields[i] = new(client, directory, suggest ? detected : directory);
             if (directory.Length == 0) continue;
