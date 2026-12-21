@@ -105,12 +105,13 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         size += resources.Rebuilds.Clear(ct, message => progress.Report(message));
         if (complete)
         {
-            string path = c.Layout.VerificationDatabase;
-            long before = File.Exists(path) ? new FileInfo(path).Length : 0;
+            var database = new FileInfo(c.Layout.VerificationDatabase);
+            long before = database.Exists ? database.Length : 0;
             using var hashes = new Hashes(c.DataDir, ct);
             hashes.Keep(CurrentHashFiles(metadata));
             hashes.Save();
-            size += Math.Max(0, before - (File.Exists(path) ? new FileInfo(path).Length : 0));
+            database.Refresh();
+            size += Math.Max(0, before - (database.Exists ? database.Length : 0));
         }
         progress.Report($"下载缓存清理完成：{size / 1048576.0:F1} MiB。", true);
         return size;
