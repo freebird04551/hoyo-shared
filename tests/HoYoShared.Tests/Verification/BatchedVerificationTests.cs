@@ -203,14 +203,13 @@ internal static class BatchedVerificationTests
             index.Put("missing", digest, 7); index.Prepare(["missing"]);
             tests.Check("A batch cache miss cannot hide a later pending verification result", index.Get("missing")?.Size == 7);
         }
-        string beforeIndex = Native.Stat(Path.Combine(indexData, "verification.db")).Fingerprint;
+        string database = Path.Combine(indexData, WorkspaceLayout.VerificationIndex);
+        string beforeIndex = Native.Stat(database).Fingerprint;
         using (var index = new HashIndex(indexData)) index.Prepare([special]);
-        tests.Check("Read-only batches leave existing committed index records intact", TestDatabase.PhysicalHashes(Path.Combine(indexData, "verification.db"))[special] == digest && Native.Stat(Path.Combine(indexData, "verification.db")).Fingerprint == beforeIndex);
+        tests.Check("Read-only batches leave existing committed index records intact",
+            TestDatabase.PhysicalHashes(database)[special] == digest && Native.Stat(database).Fingerprint == beforeIndex);
         return tests.Passed;
     }
-    static bool Exclusive(string path)
-    {
-        try { using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return true; }
-        catch (IOException) { return false; }
-    }
+    static bool Exclusive(string path) => !TestRun.FailsWith<IOException>(() =>
+        File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
 }

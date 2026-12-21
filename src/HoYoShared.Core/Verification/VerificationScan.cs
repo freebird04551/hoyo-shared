@@ -32,7 +32,8 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
                     if (opened.Count == 0) continue;
                     bool fresh = full || incremental?.RequireFresh == true;
                     if (!fresh) hashes.PrepareKeys(opened.Select(x => x.File?.Key).OfType<string>());
-                    var tasks = opened.Select(async item =>
+                    // WhenAll drains every reader even when an individual task fails.
+                    await Task.WhenAll(opened.Select(async item =>
                     {
                         try
                         {
@@ -44,14 +45,12 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
                             progress.Complete(item.Entry);
                         }
                         catch { cancellation.Cancel(); throw; }
-                    }).ToArray();
-                    // WhenAll drains every reader even when an individual task fails.
-                    await Task.WhenAll(tasks);
-                    if (stopOnMismatch && opened.Any(item => !results[item.Index])) break;
+                    }));
+                    if (stopOnMismatch && opened.Any(item => !results[item.Index])) return results;
                 }
                 finally { foreach (var item in opened) item.File?.Dispose(); }
             }
-            if (results.All(ok => ok)) incremental?.Save(entries);
+            if (!results.Contains(false)) incremental?.Save(entries);
             return results;
         }
         finally { progress.End(); }
