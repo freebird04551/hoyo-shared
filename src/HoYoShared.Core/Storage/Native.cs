@@ -342,14 +342,14 @@ public static partial class Native
         }
     }
     // A resumed stage may still have hard links into a live client. Never truncate them.
-    internal static void WriteLines(string target, IEnumerable<string> lines)
+    internal static void WriteLines(string target, IEnumerable<string> lines, System.Text.Encoding? encoding = null)
     {
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".part";
         var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
         {
             using (output)
-            using (var writer = new StreamWriter(output))
+            using (var writer = new StreamWriter(output, encoding))
                 foreach (string line in lines) writer.WriteLine(line);
             Replace(tmp, target);
         }

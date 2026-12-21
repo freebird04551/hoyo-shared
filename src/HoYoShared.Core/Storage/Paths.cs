@@ -1,4 +1,5 @@
 using Microsoft.Win32.SafeHandles;
+using System.Text;
 
 namespace HoYoShared.Core;
 
@@ -160,6 +161,23 @@ public static class Paths
     }
     public static string Version(string root) => ConfigValue(root, "game_version");
     public static string ConfigValue(string root, string key) => ReadConfig(root).GetValueOrDefault(key, "");
+
+    internal static string ConfigText(string path, out Encoding encoding)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false));
+        string text = reader.ReadToEnd();
+        encoding = reader.CurrentEncoding;
+        // Only BOM-less input may fall back to GBK. Never publish a lossy conversion.
+        if (encoding.Preamble.IsEmpty && !System.Text.Unicode.Utf8.IsValid(bytes))
+        {
+            encoding = CodePagesEncodingProvider.Instance.GetEncoding(936)!;
+            text = encoding.GetString(bytes);
+        }
+        if (text.Contains('\0') || !encoding.GetBytes(text).AsSpan().SequenceEqual(bytes.AsSpan(encoding.Preamble.Length)))
+            throw new IOException("配置文件编码无法无损读取，已保留原件：" + path);
+        return text;
+    }
 
     internal static Dictionary<string, string> ReadConfig(string root)
     {

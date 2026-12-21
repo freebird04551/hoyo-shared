@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.ComponentModel;
 using System.Security.AccessControl;
+using System.Text;
 using HoYoShared.Core;
 
 internal static class CrashRecoveryTests
@@ -65,6 +66,7 @@ internal static class CrashRecoveryTests
         foreach (bool managed in new[] { false, true })
             await CheckCopyRedirect(temporaryRoot, tests, managed);
         await CheckRecoveryGuards(temporaryRoot, tests);
+        await CheckConfigEncoding(temporaryRoot, tests);
         CheckLinkedBackups(temporaryRoot, tests, managed: true);
         CheckLinkedBackups(temporaryRoot, tests, managed: false);
         foreach (bool config in new[] { false, true })
@@ -229,6 +231,50 @@ internal static class CrashRecoveryTests
         await CheckInterruptedRecovery(temporaryRoot, tests);
         await CheckWriteFailures(temporaryRoot, tests);
         return tests.Passed;
+    }
+
+    static async Task CheckConfigEncoding(string root, TestRun tests)
+    {
+        var gbk = CodePagesEncodingProvider.Instance.GetEncoding(936)!;
+        const string source = "[General]\ngame_version=1\ngame_version=2\n[User]\nnote=中文\ngame_version=私人\n";
+        foreach (var encoding in new[] { gbk, new UTF8Encoding(false), Encoding.UTF8, Encoding.Unicode, Encoding.BigEndianUnicode })
+        {
+            string label = encoding.WebName + "-" + encoding.Preamble.Length;
+            var settings = Prepare(Path.Combine(root, label), "genshin");
+            string path = Path.Combine(settings.ClientDirectory("cn"), "config.ini");
+            File.WriteAllText(path, source, encoding);
+            bool completed = await Resume(settings);
+            var bytes = File.ReadAllBytes(path);
+            string text = encoding.GetString(bytes, encoding.Preamble.Length, bytes.Length - encoding.Preamble.Length);
+            tests.Check("Update preserves config bytes and unrelated duplicate keys in " + label,
+                completed && bytes.AsSpan().StartsWith(encoding.Preamble) && text.StartsWith("[General]\r\n")
+                && text.EndsWith("[User]\r\nnote=中文\r\ngame_version=私人\r\n") && text.Split("game_version=").Length == 3);
+        }
+        foreach (var encoding in new[] { gbk, Encoding.UTF8, Encoding.Unicode })
+        {
+            var invalid = Prepare(Path.Combine(root, "BrokenEncoding", encoding.WebName), "genshin");
+            string config = Path.Combine(invalid.ClientDirectory("cn"), "config.ini");
+            byte[] broken = [.. encoding.Preamble, .. encoding.GetBytes(source), 0x81];
+            File.WriteAllBytes(config, broken);
+            using var engine = TestFixtures.CreateIdleEngine(invalid, Source(invalid));
+            tests.Check("Invalid config bytes stop the update before switching " + encoding.WebName,
+                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && File.ReadAllBytes(config).SequenceEqual(broken)
+                && Transaction.Read(invalid.Layout)?.Phase == "building");
+        }
+
+        var legacy = Prepare(Path.Combine(root, "LossyConfig"), "genshin");
+        string live = Path.Combine(legacy.ClientDirectory("cn"), "config.ini");
+        File.WriteAllText(live, source, gbk);
+        Interrupt(legacy, "committed");
+        var prior = Transaction.Read(legacy.Layout)!;
+        string backup = Path.Combine(prior.Items.Single(x => x.Region == "cn").Backup, "config.ini");
+        File.WriteAllText(live, File.ReadAllText(live)); // Simulate the old UTF-8 conversion and its valid digest.
+        prior.Proofs!["cn"] = prior.Proofs["cn"] with { ConfigDigest = ClientProof.ConfigHash(legacy.ClientDirectory("cn")) };
+        Json.Write(legacy.Layout.TransactionFile, prior with { ProofDigest = CatalogSignatures.Digest(prior.Proofs) });
+        using var recovery = TestFixtures.CreateIdleEngine(legacy);
+        tests.Check("A committed lossy conversion cannot retire the original config",
+            TestRun.FailsWith<IOException>(recovery.Transactions.Recover) && File.Exists(legacy.Layout.TransactionFile)
+            && File.ReadAllText(backup, gbk) == source);
     }
 
     static async Task CheckRecoveryGuards(string root, TestRun tests)

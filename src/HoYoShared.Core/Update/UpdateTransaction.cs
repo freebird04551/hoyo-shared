@@ -470,6 +470,10 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
                 bool copyIntact = config ? ClientProof.ConfigHash(item.Root) == proof.ConfigDigest
                     : split > 0 && expected.AsSpan(split + 1).SequenceEqual(ClientProof.Stamp(target, copy));
                 if (!copyIntact) throw new IOException("运行文件或配置已变化，请先另存备份：" + path);
+                // Older committed updates could have recorded a valid digest after lossy UTF-8 decoding.
+                if (config && Paths.ConfigText(copy, out _).AsSpan().Count('\uFFFD')
+                    > Paths.ConfigText(path, out _).AsSpan().Count('\uFFFD'))
+                    throw new IOException("现用配置存在解码损失，请先另存备份：" + path);
                 if (config ? current != expected : !expected.AsSpan(0, split).SequenceEqual(current))
                 {
                     var stamp = Native.Stamp(held);

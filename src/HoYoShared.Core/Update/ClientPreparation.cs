@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace HoYoShared.Core;
@@ -8,10 +9,15 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     Workspace c => context.Workspace;
     CancellationToken ct => context.Token;
     StageProgress progress => context.Progress;
-    static void WriteConfig(SwitchItem item, ClientInfo client, Manifest latest)
+    static void WriteConfig(string? config, string stage, ClientInfo client, Manifest latest)
     {
-        string config = Path.Combine(item.Root, "config.ini");
-        var text = File.Exists(config) ? File.ReadLines(config).ToList() : [];
+        Encoding? encoding = null;
+        var text = new List<string>();
+        if (config != null)
+        {
+            using var reader = new StringReader(Paths.ConfigText(config, out encoding));
+            while (reader.ReadLine() is { } line) text.Add(line);
+        }
         int begin = text.FindIndex(x => x.Trim().TrimStart('\uFEFF').Equals("[General]", StringComparison.OrdinalIgnoreCase));
         if (begin < 0)
         {
@@ -38,7 +44,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
             if (values.TryGetValue(key, out string? value))
             {
                 if (!written.Add(key)) text.RemoveAt(i--);
-                else if (item.Region == "bili" || !key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase))
+                else if (client.Id == "bili" || !key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase))
                     text[i] = key + "=" + value;
             }
             else if (key.Equals("wpf_version", StringComparison.OrdinalIgnoreCase) &&
@@ -46,7 +52,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
                 text.RemoveAt(i--);
         }
         text.InsertRange(begin + 1, values.Where(x => !written.Contains(x.Key)).Select(x => x.Key + "=" + x.Value));
-        Native.WriteLines(Paths.Safe(item.Stage, "config.ini"), text);
+        Native.WriteLines(Paths.Safe(stage, "config.ini"), text, encoding);
     }
     IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null,
         Dictionary<string, string>? originals = null)
@@ -185,7 +191,7 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         using var input = Native.TryOpenReadFile(config, allowRename: false);
         if (input != null) originals["config.ini"] = ClientProof.Stamp(input, config);
         else originals.Remove("config.ini");
-        WriteConfig(item, info, catalog[item.Region]);
+        WriteConfig(input == null ? null : config, item.Stage, info, catalog[item.Region]);
         string? audio = c.Game.WriteAudioRecord(item.Stage, info, catalog.Files(item.Region), c.Config.Languages.ToArray());
         if (audio != null)
             originals[audio] = originals.GetValueOrDefault(audio)?.Split('|')[0] + "|" + ClientProof.CopyStamp(item.Stage, audio);
