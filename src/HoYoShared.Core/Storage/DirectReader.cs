@@ -66,7 +66,7 @@ internal static class DirectReader
                     throw new IOException("非缓冲读取期间文件大小发生变化。");
                 Marshal.Copy(aligned, bytes, 0, read);
                 hash.AppendData(bytes, 0, read);
-                if (OperationMetrics.Active.Value is { } metrics) Interlocked.Add(ref metrics.HashBytes, read);
+                OperationMetrics.Active.Value?.Hashed(read);
                 done += read;
                 progress?.Invoke(done);
             }

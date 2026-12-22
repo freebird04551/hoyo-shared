@@ -12,6 +12,7 @@ internal sealed class OperationMetrics
     public long HashBytes, Skipped, Lookups, RebuildBytes, UndoBytes, PeakPayload, PeakTasks, PeakQueue;
     public long NativeOpens, MetadataQueries, DirectoryScans, RuntimeScans, SqlReads;
     public void Opened() => Interlocked.Increment(ref NativeOpens);
+    public void Hashed(int bytes) => Interlocked.Add(ref HashBytes, bytes);
     public void Metadata(int count = 1) => Interlocked.Add(ref MetadataQueries, count);
     public void Scan() => Interlocked.Increment(ref DirectoryScans);
     public void Runtime() => Interlocked.Increment(ref RuntimeScans);

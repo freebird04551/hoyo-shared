@@ -158,7 +158,7 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
                         if (count == 0)
                             break;
                         hash.AppendData(buffer, 0, count);
-                        if (OperationMetrics.Active.Value is { } metrics) Interlocked.Add(ref metrics.HashBytes, count);
+                        OperationMetrics.Active.Value?.Hashed(count);
                         read += count;
                         progress(verified + read, entry.Size);
                     }
