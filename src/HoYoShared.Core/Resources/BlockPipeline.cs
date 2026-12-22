@@ -12,15 +12,12 @@ internal static class BlockPipeline
     public static async Task Decode(Stream input, bool compressed, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
     {
         using var scheduled = input is FileStream local ? new Scheduled(local, io) : null;
-        Stream source = scheduled ?? input;
         try
-        { await BlockFlow.Run(source, compressed, chunk, write, io, token); }
+        { await BlockFlow.Run(scheduled ?? input, compressed, chunk, write, io, token); }
         catch (ZstdException error) { throw new InvalidDataException("资源解压失败或超出官方声明大小。", error); }
     }
     sealed class Scheduled(FileStream input, IoScheduler io) : ReadOnlyStream
     {
-        public override long Length => input.Length;
-        public override long Position => input.Position;
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) =>
             new(io.Read(input.Name, input.Position, () => input.ReadAsync(buffer, token).AsTask(), token, buffer.Length));
     }
@@ -57,8 +54,6 @@ internal sealed class StreamedBlock(string path, long offset, Chunk chunk,
     sealed class Range(SafeFileHandle handle, string path, long start, int size, IoScheduler io) : ReadOnlyStream
     {
         long position;
-        public override long Length => size;
-        public override long Position => position;
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         {
             int wanted = (int)Math.Min(buffer.Length, size - position);

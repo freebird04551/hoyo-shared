@@ -15,8 +15,8 @@ internal static class CatalogBatchAndStreamTests
             new { entry.Size, entry.Md5, Chunks = entry.Chunks.Select(chunk => new { chunk.Offset, chunk.Size, chunk.Md5 }) })))).ToArray();
         tests.Check("Streamed per-file signatures exactly retain the existing JSON digest format", signatures.Files.SequenceEqual(reference));
         tests.Check("Composite catalog signatures are deterministic", signatures.Catalog == CatalogSignatures.Create(metadata, default).Catalog);
-        tests.Check("Renaming a source changes only its catalog identity", signatures.Catalog != CatalogSignatures.Create([metadata[0] with { Name = "other" }, metadata[1]], default).Catalog
-            && signatures.Files.SequenceEqual(CatalogSignatures.Create([metadata[0] with { Name = "other" }, metadata[1]], default).Files));
+        var renamed = CatalogSignatures.Create([metadata[0] with { Name = "other" }, metadata[1]], default);
+        tests.Check("Renaming a source changes only its catalog identity", signatures.Catalog != renamed.Catalog && signatures.Files.SequenceEqual(renamed.Files));
         tests.Check("Catalog composition preserves source ordering", signatures.Catalog != CatalogSignatures.Create(metadata.Reverse().ToArray(), default).Catalog);
         foreach (var changed in new[] { metadata[0] with { Size = 3 }, metadata[0] with { Md5 = "different" }, metadata[0] with { Chunks = [metadata[0].Chunks[0] with { Offset = 1 }] } })
             tests.Check("Streamed catalog signatures include " + (changed.Size != 2 ? "file size" : changed.Md5 != metadata[0].Md5 ? "file digest" : "chunk layout"), signatures.Catalog != CatalogSignatures.Create([changed, metadata[1]], default).Catalog);
@@ -87,7 +87,8 @@ internal static class CatalogBatchAndStreamTests
         }
         using (var compressor = new Compressor())
         {
-            foreach (byte[] raw in new[] { bytes[..(BlockPipeline.PageSize + 123)], new byte[4 * BlockPipeline.PageSize] })
+            byte[] zeros = new byte[4 * BlockPipeline.PageSize];
+            foreach (byte[] raw in new[] { bytes[..(BlockPipeline.PageSize + 123)], zeros })
             {
                 byte[] encoded = compressor.Wrap(raw).ToArray();
                 var expected = new Chunk { Size = raw.Length, Md5 = Hashes.Digest(raw) };
@@ -124,11 +125,12 @@ internal static class CatalogBatchAndStreamTests
             int lanes = Math.Clamp(Environment.ProcessorCount, 1, 8);
             var entered = Enumerable.Range(0, lanes).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            byte[] encodedZeros = compressor.Wrap(new byte[4 * BlockPipeline.PageSize]).ToArray();
+            byte[] encodedZeros = compressor.Wrap(zeros).ToArray();
+            var zeroChunk = TestFixtures.ChunkAt(zeros, 0, zeros.Length);
             var flows = entered.Select(async signal =>
             {
                 using var source = new WaitingSource(encodedZeros, signal, release);
-                await BlockPipeline.Decode(source, true, new() { Size = 4 * BlockPipeline.PageSize, Md5 = Hashes.Digest(new byte[4 * BlockPipeline.PageSize]) }, (_, _, _) => Task.CompletedTask, io, default);
+                await BlockPipeline.Decode(source, true, zeroChunk, (_, _, _) => Task.CompletedTask, io, default);
             }).ToArray();
             bool independent = false;
             try

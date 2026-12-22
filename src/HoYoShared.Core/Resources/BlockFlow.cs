@@ -148,10 +148,9 @@ internal static class BlockFlow
                 try
                 {
                     ct.ThrowIfCancellationRequested();
-                    try
-                    { await write(page.Offset, page.Buffer.AsMemory(0, page.Count), ct).ConfigureAwait(false); }
-                    catch (Exception error) when (error is not OperationCanceledException) { throw new BlockWriteFailure(error); }
+                    await write(page.Offset, page.Buffer.AsMemory(0, page.Count), ct).ConfigureAwait(false);
                 }
+                catch (Exception error) when (error is not OperationCanceledException) { throw new BlockWriteFailure(error); }
                 finally { (decoded ?? incoming).Return(page.Buffer); }
             }
         }
