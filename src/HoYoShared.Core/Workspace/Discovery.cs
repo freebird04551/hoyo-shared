@@ -216,10 +216,10 @@ public static class Discovery
             settings = Workspace.Create(work, game.Id, clients);
         }
         token.ThrowIfCancellationRequested();
-        foreach (var client in clients)
-            if (Directory.Exists(client.Directory) && Directory.EnumerateFileSystemEntries(client.Directory).Any()
-                && !IsChannel(client.Directory, game.Client(client.Id), true))
-                throw new IOException("所选目录与游戏或渠道不匹配：" + client.Id);
+        foreach (var (info, directory) in settings.ClientsInOrder)
+            if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any()
+                && !IsChannel(directory, info, true))
+                throw new IOException("所选目录与游戏或渠道不匹配：" + info.Id);
         using var guard = WorkspaceLease.Acquire(settings);
         token.ThrowIfCancellationRequested();
         if (original != null)

@@ -80,29 +80,26 @@ public sealed class Engine : IDisposable
     async Task<Dictionary<string, bool>> CheckReadiness(ManifestCatalog catalog, Hashes hashes, VerificationProgress verification)
     {
         var scanner = new VerificationScan(hashes, Resources.Scheduler, verification, Resources.Index, Context.Journal);
-        async Task<bool> Valid(ClientInstall client)
+        Context.Log("核对本地资源与官方清单…");
+        var readiness = new Dictionary<string, bool>();
+        foreach (var (info, directory) in c.ClientsInOrder)
         {
-            var manifest = catalog[client.Info.Id];
-            if (Paths.Version(client.Directory) != manifest.Version)
-                return false;
-            var files = catalog.Files(client.Info.Id);
-            var checkedFiles = await scanner.Run(client.Directory, files, "核对" + client.Info.Name, false, true, ct);
+            readiness.Add(info.Id, false);
+            var manifest = catalog[info.Id];
+            if (Paths.Version(directory) != manifest.Version) continue;
+            var checkedFiles = await scanner.Run(directory, catalog.Files(info.Id), "核对" + info.Name, false, true, ct);
             if (checkedFiles.Contains(false))
             {
-                Context.Log($"{client.Info.Name}需要补齐或修复资源。");
-                return false;
+                Context.Log($"{info.Name}需要补齐或修复资源。");
+                continue;
             }
             // Verification may take minutes. Re-read the client's identity before accepting it.
-            var config = Paths.ReadConfig(client.Directory);
-            return config.GetValueOrDefault("game_version", "") == manifest.Version
-                && config.GetValueOrDefault("channel", "") == client.Info.Channel
+            var config = Paths.ReadConfig(directory);
+            readiness[info.Id] = config.GetValueOrDefault("game_version", "") == manifest.Version
+                && config.GetValueOrDefault("channel", "") == info.Channel
                 && (manifest.Sdk == null || config.GetValueOrDefault("sdk_version", "") == manifest.Sdk.Version)
                 && manifest.Plugins.All(p => config.GetValueOrDefault($"plugin_{p.Key}_version") == p.Value.Version);
         }
-        Context.Log("核对本地资源与官方清单…");
-        var readiness = new Dictionary<string, bool>();
-        foreach (var client in c.ClientsInOrder)
-            readiness.Add(client.Info.Id, await Valid(client));
         return readiness;
     }
     async Task<(IReadOnlyList<PatchPlan>, Transaction)> Prepare(Transaction transaction, PreparationSources sources,

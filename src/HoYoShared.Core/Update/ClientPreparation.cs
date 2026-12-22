@@ -12,48 +12,43 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
     static void WriteConfig(string? config, string stage, ClientInfo client, Manifest latest)
     {
         Encoding? encoding = null;
-        var text = new List<string>();
-        if (config != null)
-        {
-            using var reader = new StringReader(Paths.ConfigText(config, out encoding));
-            while (reader.ReadLine() is { } line) text.Add(line);
-        }
-        int begin = text.FindIndex(x => x.Trim().TrimStart('\uFEFF').Equals("[General]", StringComparison.OrdinalIgnoreCase));
-        if (begin < 0)
-        {
-            text.Add("[General]");
-            begin = text.Count - 1;
-        }
+        using var reader = new StringReader(config == null ? "" : Paths.ConfigText(config, out encoding));
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", latest.Version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
         if (latest.Sdk?.Version is { } sdkVersion)
             values["sdk_version"] = sdkVersion;
         foreach (var (id, plugin) in latest.Plugins)
             values[$"plugin_{id}_version"] = plugin.Version;
         values["game_biz"] = client.RecordBiz;
-        bool general = true;
+        var text = new List<string>();
+        int? insertAt = null;
+        bool general = false;
         var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (int i = begin + 1; i < text.Count; i++)
+        while (reader.ReadLine() is { } raw)
         {
-            string line = text[i].Trim().TrimStart('\uFEFF');
+            string line = raw.Trim().TrimStart('\uFEFF');
+            int eq = line.IndexOf('=');
             if (line.StartsWith('['))
             {
                 general = line.Equals("[General]", StringComparison.OrdinalIgnoreCase);
-                continue;
+                if (general) insertAt ??= text.Count + 1;
             }
-            int eq = line.IndexOf('=');
-            if (!general || eq < 0) continue;
-            string key = line[..eq].Trim();
-            if (values.TryGetValue(key, out string? value))
+            else if (general && eq >= 0)
             {
-                if (!written.Add(key)) text.RemoveAt(i--);
-                else if (client.Id == "bili" || !key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase))
-                    text[i] = key + "=" + value;
+                string key = line[..eq].Trim();
+                if (values.TryGetValue(key, out string? value))
+                {
+                    if (!written.Add(key)) continue;
+                    if (client.Id == "bili" || !key.Equals("sub_channel", StringComparison.OrdinalIgnoreCase))
+                        raw = key + "=" + value;
+                }
+                else if (key.Equals("wpf_version", StringComparison.OrdinalIgnoreCase) &&
+                    !line[(eq + 1)..].Trim().StartsWith(latest.Version + ".", StringComparison.Ordinal))
+                    continue;
             }
-            else if (key.Equals("wpf_version", StringComparison.OrdinalIgnoreCase) &&
-                !line[(eq + 1)..].Trim().StartsWith(latest.Version + ".", StringComparison.Ordinal))
-                text.RemoveAt(i--);
+            text.Add(raw);
         }
-        text.InsertRange(begin + 1, values.Where(x => !written.Contains(x.Key)).Select(x => x.Key + "=" + x.Value));
+        if (insertAt == null) text.Add("[General]");
+        text.InsertRange(insertAt ?? text.Count, values.Where(x => !written.Contains(x.Key)).Select(x => x.Key + "=" + x.Value));
         Native.WriteLines(Paths.Safe(stage, "config.ini"), text, encoding);
     }
     IEnumerable<(string Path, string Name)> RuntimeFiles(string root, IReadOnlySet<string> tracked, Action<string>? visited = null,
