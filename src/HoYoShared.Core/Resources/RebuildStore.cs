@@ -144,13 +144,13 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
                     token.ThrowIfCancellationRequested();
                     var chunk = chunks[i];
                     bool previous = completed[i];
-                    if (ranges != null)
+                    if (!previous && ranges != null)
+                    {
                         while (rangeIndex < ranges.Count && ranges[rangeIndex].Offset + ranges[rangeIndex].Length <= chunk.Offset)
                             rangeIndex++;
-                    if (ranges == null || rangeIndex < ranges.Count && ranges[rangeIndex].Offset < chunk.Offset + chunk.Size)
-                        completed[i] = true;
-                    if (!completed[i])
-                        continue;
+                        if (rangeIndex == ranges.Count || ranges[rangeIndex].Offset >= chunk.Offset + chunk.Size)
+                            continue;
+                    }
                     int read = 0;
                     while (read < chunk.Size)
                     {
@@ -163,10 +163,9 @@ internal sealed class RebuildStore(Workspace settings, BlockReuse reuse)
                         progress(verified + read, entry.Size);
                     }
                     int digestSize = hash.GetHashAndReset(digest);
-                    if (read != chunk.Size || Convert.ToHexStringLower(digest.AsSpan(0, digestSize)) != chunk.Md5)
-                    { completed[i] = false; if (previous) changed.Add(i); continue; }
-                    if (!previous)
-                        changed.Add(i);
+                    completed[i] = read == chunk.Size && Convert.ToHexStringLower(digest.AsSpan(0, digestSize)) == chunk.Md5;
+                    if (completed[i] != previous) changed.Add(i);
+                    if (!completed[i]) continue;
                     verified += chunk.Size;
                     reuse.Register(DataPath, [chunk]);
                 }

@@ -7,8 +7,6 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
     readonly LocalChunkReader localChunks = new();
     readonly ChunkCache chunkCache = new(context.Workspace.CacheDir);
     public BlockReuse Reuse => reuse;
-    Workspace c => context.Workspace;
-    StageProgress progress => context.Progress;
     Official official => context.Official;
     IoScheduler io => reuse.Scheduler;
 
@@ -40,7 +38,8 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
             }
             catch (IOException) { }
         }
-        if (await io.Run(c.CacheDir, () => chunkCache.Read(chunk, token, (read, total) => progress.Bytes($"读取缓存块 · {entry.Name}", read, total)), token) is { } cached)
+        if (await io.Run(context.Workspace.CacheDir, () => chunkCache.Read(chunk, token,
+            (read, total) => context.Progress.Bytes($"读取缓存块 · {entry.Name}", read, total)), token) is { } cached)
             return cached;
         var (file, ch) = cnProviders.GetValueOrDefault((chunk.Md5, chunk.Size), (entry, chunk));
         byte[] data = await io.Network(() => official.DownloadChunk(file, ch, token), token, ch.CompressedSize);
@@ -70,7 +69,7 @@ internal sealed class ChunkResolver(WorkspaceContext context, BlockReuse reuse) 
                     foreach (var (location, registered) in Locations(chunk, index))
                     {
                         bool partial = registered && location.Path.EndsWith(".data", StringComparison.OrdinalIgnoreCase)
-                            && Paths.Inside(location.Path, c.Layout.Rebuild);
+                            && Paths.Inside(location.Path, context.Workspace.Layout.Rebuild);
                         try
                         {
                             using var source = new StreamedBlock(location.Path, location.Offset, chunk, writable: partial);
