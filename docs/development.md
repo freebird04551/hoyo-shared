@@ -16,6 +16,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 dotnet run --project tests/HoYoShared.Tests -c Release
 dotnet run --project tests/HoYoShared.UiTests -c Release
 ./tests/Test-Release.ps1  # Release 构建后独立验证发布目录冲突
+./tests/Test-SingleInstance.ps1  # PowerShell 7.3+，先关闭已有窗口，再验证并发启动和最小化还原
 ~~~
 
 测试使用隔离目录、真实 NTFS 硬链接和模拟网络，覆盖共享策略、游戏隔离、分类资源、渠道组件、事务恢复、网络停滞、取消、复制／清理中断、目录配置变动和界面消息压力。测试不会操作用户真实游戏。
