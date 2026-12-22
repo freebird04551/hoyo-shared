@@ -99,18 +99,18 @@
                                 <TextBox x:Name="work" VerticalContentAlignment="Center" TabIndex="0" AutomationProperties.Name="资源目录"
                                          ToolTip="{StaticResource DirectoryTip}" AutomationProperties.HelpText="{Binding Text, ElementName=resourceHint}" />
                             </DockPanel>
-                            <TextBlock x:Name="resourceHint" Text="首次请选择与游戏位于同一 NTFS 分区的空目录，用于存放共享资源、缓存和校验记录。" FontSize="11" Margin="0,0,0,10"
+                            <TextBlock x:Name="resourceHint" Text="客户端请选择含游戏主程序的目录。不维护的区服请留空，选择空目录将安装该服。&#10;首次使用请选择与游戏位于同一 NTFS 分区的空目录作为资源目录。" FontSize="11" Margin="0,0,0,10"
                                        TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}" />
                             <WrapPanel>
                                 <Button Content="重新识别" Click="Rediscover" />
-                                <Button Content="保存目录" Click="Save" />
+                                <Button x:Name="saveDirectories" Content="保存目录" Click="Save" />
                             </WrapPanel>
                             <TextBlock x:Name="versions" TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0" Foreground="{StaticResource TextSecondary}" />
                         </StackPanel>
                     </Expander>
                 </Border>
                 <WrapPanel x:Name="actions" Grid.Row="1" Margin="0,12,0,6">
-                    <Button x:Name="update" Style="{StaticResource PrimaryButton}" Tag="{x:Static core:ManagerAction.Update}" Click="RunAction" />
+                    <Button x:Name="update" Tag="{x:Static core:ManagerAction.Update}" Click="RunAction" />
                     <Button Content="本地检查" Tag="{x:Static core:ManagerAction.Check}" Click="RunAction" />
                     <Button Content="完整校验" Tag="{x:Static core:ManagerAction.Verify}" Click="RunAction" />
                     <Button Content="实际磁盘占用" Tag="{x:Static core:ManagerAction.Usage}" Click="RunAction" />

@@ -25,15 +25,15 @@ public sealed partial class MainWindow : Window
     readonly string? explicitRoot;
     CancellationTokenSource? cancellation;
     CancellationTokenSource? softwareCancellation;
-    internal Func<Workspace, ManagerAction, Action<string>, CancellationToken, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
-    internal Func<string?, string?, CancellationToken, DiscoveryResult> DirectoryFinder { get; init; } = Discovery.Find;
+    internal Func<Workspace, ManagerAction, Action<string>, CancellationToken, Action<IReadOnlyList<ClientInstall>>, Task<OperationResult>> OperationExecutor { get; init; } = ManagerActions.ExecuteAsync;
+    internal Func<string?, string?, CancellationToken, bool, DiscoveryResult> DirectoryFinder { get; init; } = Discovery.Find;
     internal Func<DirectoryPage, string, ClientPath[], CancellationToken, Workspace> SettingsSaver { get; init; } =
         (page, root, paths, token) => Discovery.Use(page.Game.Id, root, paths, token, (page.Root, page.Config));
     internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
     internal Action<Window, string> ShowError { get; init; } = (window, message) =>
         MessageBox.Show(window, message, "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
-    internal Func<Window, bool> ConfirmDiscard { get; init; } = window =>
-        MessageBox.Show(window, "目录修改尚未保存，是否放弃这些修改？", "HoYo Shared",
+    internal Func<Window, string, bool> Confirm { get; init; } = (window, text) =>
+        MessageBox.Show(window, text, "HoYo Shared",
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
     internal Action OpenReleasePage { get; init; } = () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SoftwareUpdates.ReleasePage) { UseShellExecute = true });
     public MainWindow(string? root = null, string? gameId = null)
@@ -46,6 +46,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         WindowAppearance.Initialize(this);
         ApplyPage(current);
+        setup.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => { if (!Busy) RefreshControls(); }));
+        RefreshControls();
         softwareUpdate.ToolTip = "当前版本 " + SoftwareUpdates.CurrentVersion;
         games.ItemsSource = GameCatalog.All.Select(item => new GameTab(item,
             new BitmapImage(new Uri($"pack://application:,,,/HoYoShared;component/GameIcons/{item.Id}.png")))).ToArray();
@@ -120,17 +122,18 @@ public sealed partial class MainWindow : Window
         try
         {
             if (Busy) return;
-            if ((work.Text != current.Root || current.Fields.Any(field => field.Edited)) && !ConfirmDiscard(this)) return;
+            if ((work.Text != current.Root || current.Fields.Any(field => field.Edited)) && !Confirm(this, "目录修改尚未保存，是否放弃这些修改？")) return;
             if (switchingTo != null) locations.Header = $"正在切换至{switchingTo.Name}…";
             await RunTask("正在查找游戏…", (_, token) => Task.Run(() => DirectoryPage.Load(
-                DirectoryFinder(explicitRoot, target?.Id, token), suggestNewClients), token), page =>
+                DirectoryFinder(explicitRoot, target?.Id, token, suggestNewClients), suggestNewClients), token), page =>
             {
                 cancellation!.Token.ThrowIfCancellationRequested();
                 ApplyPage(page);
                 locations.IsExpanded = true;
                 if (page.Config == null) Append(page.Notes.Append("请选择游戏目录并保存。"));
                 else if (page.Notes.Count > 0) Append(page.Notes);
-                StatusText.Text = page.Config == null ? "请设置目录" : page.Recovery == false ? "就绪" : "请检查更新状态";
+                StatusText.Text = page.Config == null ? "请设置目录" : page.Recovery != false ? "请检查更新状态"
+                    : page.Fields.Any(x => x.Changed) ? "识别到新目录，请核对后保存" : "就绪";
             }, pageSwitch: switchingTo != null);
         }
         finally
@@ -144,6 +147,9 @@ public sealed partial class MainWindow : Window
     {
         var displayed = current;
         string root = work.Text;
+        var moves = string.Join("\n", displayed.Fields.Select(x => x.Move).OfType<string>());
+        if (moves.Length > 0 && !Confirm(this, $"确认重新关联已迁移的客户端？不会移动或删除文件。\n{moves}"))
+            return Task.CompletedTask;
         var paths = displayed.Fields.Select(x => new ClientPath(x.Id, x.Directory)).ToArray();
         return RunTask("正在保存…", (_, token) => Task.Run(() => DirectoryPage.Saved(SettingsSaver(displayed, root, paths, token)), token), page =>
         {
@@ -173,8 +179,6 @@ public sealed partial class MainWindow : Window
         }
         fields.ItemsSource = page.Fields;
         work.Text = page.Root;
-        versions.Text = page.Versions;
-        update.Content = "检查并更新" + (page.Config?.ScopeName ?? "已选区服");
         ShowRecovery(page.Recovery);
         QueueHeightFit();
     }
@@ -308,9 +312,9 @@ public sealed partial class MainWindow : Window
             string? failure = null;
             try
             {
-                var result = await Task.Run(() => OperationExecutor(selected, action, report, token), token);
+                var result = await Task.Run(() => OperationExecutor(selected, action, report, token, ConfirmInstall), token);
                 if (result is UpdateResult && !closeRequested)
-                    versions.Text = await Task.Run(() => DirectoryPage.ReadVersions(current.Fields));
+                    current = current with { Versions = await Task.Run(() => DirectoryPage.ReadVersions(current.Fields)) };
                 return result;
             }
             catch (Exception e) when (action is ManagerAction.Update or ManagerAction.Check or ManagerAction.Verify)
@@ -336,11 +340,25 @@ public sealed partial class MainWindow : Window
             Append(ResultSummary.Format(selected, result));
         }, "已取消，可稍后重试。");
     }
+    void ConfirmInstall(IReadOnlyList<ClientInstall> targets) => Dispatcher.Invoke(() =>
+    {
+        var operation = cancellation!;
+        string paths = string.Join("\n", targets.Select(x => $"{x.Info.Name}：{x.Directory}"));
+        if (!operation.IsCancellationRequested && !Confirm(this, $"以下目录为空或不存在，将安装对应客户端，可能需要大量下载和磁盘空间。是否继续？\n{paths}"))
+            operation.Cancel();
+        operation.Token.ThrowIfCancellationRequested();
+    });
     void RefreshControls()
     {
+        bool unsaved = current.Config == null || work.Text != current.Root || current.Fields.Any(x => x.Changed);
+        versions.Text = !unsaved ? current.Versions : current.Fields.Any(x => x.Directory.Length > 0)
+            ? "目录未保存，请确认各服位置后点击“保存目录”。" : "目录未保存，请先通过官方启动器安装至少一个区服，再选择游戏目录。";
+        update.Content = unsaved ? "请先保存目录" : "检查并更新" + current.Config!.ScopeName;
+        saveDirectories.Style = (Style)FindResource(unsaved ? "PrimaryButton" : typeof(Button));
+        update.Style = (Style)FindResource(unsaved ? typeof(Button) : "PrimaryButton");
         setup.IsEnabled = releasePage.IsEnabled = !Busy;
         foreach (var button in actions.Children.OfType<Button>())
-            button.IsEnabled = button == cancel ? Busy : !Busy;
+            button.IsEnabled = button == cancel ? Busy : !Busy && !unsaved;
         softwareUpdate.IsEnabled = !Busy && softwareCancellation == null;
         foreach (var item in games.Items)
             if (games.ItemContainerGenerator.ContainerFromItem(item) is TabItem tab)

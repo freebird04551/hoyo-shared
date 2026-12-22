@@ -67,7 +67,7 @@ internal static class SoftwareUpdateTests
             {
                 SoftwareUpdateChecker = token => { calls++; return check.WaitAsync(token); }, OpenReleasePage = () => opened++,
                 SettingsSaver = (_, _, _, _) => throw new Exception("Software checks must not save game settings"),
-                OperationExecutor = async (_, _, report, token) => { report("维护进行中…"); await maintenance.Task.WaitAsync(token); return new UsageResult(0, 0, 0, 0, 0); }
+                OperationExecutor = async (_, _, report, token, _) => { report("维护进行中…"); await maintenance.Task.WaitAsync(token); return new UsageResult(0, 0, 0, 0, 0); }
             };
             ShowOffscreen(window);
             await Until(() => calls == 1, 10);

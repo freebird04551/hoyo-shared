@@ -162,41 +162,59 @@ public static class Program
             var detected = first.Clients.ToDictionary(c => c.Id, c => c.Directory);
             int saves = 0, runs = 0, finds = 0, prompts = 0;
             bool discard = false;
+            string question = "";
             var noUpdate = Task.FromResult(new Version(0, 0, 0));
             window = new MainWindow(first.Root)
             {
                 SoftwareUpdateChecker = _ => noUpdate,
-                ConfirmDiscard = _ => { prompts++; return discard; },
-                DirectoryFinder = (_, _, _) => { finds++; return new(first.GameId, first.Root, null, detected, []); },
+                Confirm = (_, text) => { prompts++; question = text; return discard; },
+                DirectoryFinder = (_, _, _, suggest) => { finds++; return new(first.GameId, first.Root, saves > 0 && suggest ? first : null, detected, []); },
                 SettingsSaver = (_, _, _, _) => { saves++; return first; },
-                OperationExecutor = (_, _, _, _) => { runs++; return Task.FromResult<OperationResult>(new UpdateResult("mixed", 0, 0, 0)); }
+                OperationExecutor = (_, _, _, _, confirm) =>
+                {
+                    if (!Directory.Exists(detected["global"])) confirm([first.ClientsInOrder[1]]);
+                    runs++;
+                    return Task.FromResult<OperationResult>(new UpdateResult("mixed", 0, 0, 0));
+                }
             };
             ShowOffscreen(window);
             await Until(() => window.StatusText.Text == "请设置目录");
+            Assert("First use highlights save before any action", !window.update.IsEnabled && window.resourceHint.Text.Contains("留空")
+                && window.resourceHint.Text.Contains("主程序") && window.versions.Text.Contains("未保存"));
             Assert("First setup explains the empty resource directory and volume requirement", Descendants<TextBlock>(Locations(window))
                 .Any(t => t.IsVisible && t.Text.Contains("首次") && t.Text.Contains("空目录") && t.Text.Contains("同一 NTFS 分区")));
             foreach (var action in Enum.GetValues<ManagerAction>()) await window.Operate(action);
             Assert("All maintenance actions require an explicit first save", saves == 0 && runs == 0 && window.StatusText.Text.Contains("保存目录"));
             Click(Button(window, "保存目录"));
             await Until(() => window.StatusText.Text == "已保存");
+            Assert("Saved empty destinations are distinct from unselected channels", window.update.IsEnabled
+                && window.versions.Text.Contains("国际服 待安装") && window.versions.Text.Contains("B服 未选择"));
+            await window.Operate(ManagerAction.Update);
+            Assert("Declining installation lists the region, destination and possible download before cancelling",
+                prompts == 1 && runs == 0 && window.StatusText.Text == "已取消" && question.Contains("国际服") && question.Contains(detected["global"])
+                && question.Contains("下载") && !question.Contains("B服"));
+            prompts = 0;
             foreach (var (id, path) in detected)
                 File.WriteAllText(Path.Combine(Directory.CreateDirectory(path).FullName, "config.ini"),
                     "[General]\ngame_version=" + (id == "cn" ? "7.3.0" : "7.2.0"));
             await window.Operate(ManagerAction.Update);
-            Assert("A mixed update refreshes both client versions without rediscovery", window.versions.Text == "官服 7.3.0 · 国际服 7.2.0" && saves == 1 && finds == 1);
+            Assert("A mixed update refreshes both client versions without rediscovery", window.versions.Text == "官服 7.3.0 · 国际服 7.2.0 · B服 未选择" && saves == 1 && finds == 1);
             using (File.Open(Path.Combine(detected["global"], "config.ini"), FileMode.Open, FileAccess.Read, FileShare.None))
                 await window.Operate(ManagerAction.Update);
             Assert("An unreadable version cannot turn a successful update into a failure",
-                window.versions.Text == "官服 7.3.0 · 国际服 读取失败" && window.StatusText.Text == "检查更新完成");
+                window.versions.Text == "官服 7.3.0 · 国际服 读取失败 · B服 未选择" && window.StatusText.Text == "检查更新完成");
             var editor = Descendants<TextBox>(window).First(t => t.DataContext is ClientField);
             string original = editor.Text;
             editor.Text += "-edit";
+            Assert("Editing hides stale versions and disables maintenance", !window.update.IsEnabled && window.versions.Text.Contains("未保存"));
             window.games.SelectedValue = GameCatalog.Get("starrail");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert("Declining a game switch keeps unsaved client input", prompts == 1 && finds == 1
                 && Equals(window.games.SelectedValue, first.Game) && editor.Text == original + "-edit");
             editor.Text = original;
+            Assert("Reverting an edit restores the refreshed version", window.update.IsEnabled && window.versions.Text.Contains("7.3.0"));
             window.work.Text += "-edit";
+            Assert("Editing the resource root also blocks actions", !window.update.IsEnabled && !Button(window, "完整校验").IsEnabled);
             var tab = Descendants<TabItem>(window.games).First(t => !t.IsSelected);
             tab.IsSelected = true;
             tab.Focus();
@@ -209,6 +227,20 @@ public static class Program
             await Rediscover(window);
             await Rediscover(window);
             Assert("Accepted discard restores detected input without a second prompt", prompts == 4 && finds == 3 && window.work.Text == first.Root);
+            detected["cn"] = Path.Combine(root, "Moved");
+            await Rediscover(window);
+            discard = false;
+            Click(Button(window, "保存目录"));
+            await Until(() => !window.cancel.IsEnabled);
+            Assert("Suggested moves require confirmation with both paths", prompts == 5 && saves == 1 && !window.update.IsEnabled
+                && question.Contains(first.ClientDirectory("cn")) && question.Contains(detected["cn"]));
+            detected["cn"] = first.ClientDirectory("cn");
+            detected["bili"] = Path.Combine(root, "ExtraClient");
+            Directory.CreateDirectory(first.DataDir);
+            File.WriteAllText(first.Layout.TransactionFile, "keep");
+            await Rediscover(window);
+            Assert("Rediscovery cannot block recovery with an extra channel", window.update.IsEnabled && window.recovery.IsVisible
+                && window.versions.Text.Contains("B服 未选择") && File.ReadAllText(first.Layout.TransactionFile) == "keep");
             window.Close();
             var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
             Json.Write(settings.Layout.ConfigFile, settings.Config);
@@ -217,7 +249,7 @@ public static class Program
             {
                 SoftwareUpdateChecker = _ => noUpdate,
                 ShowError = (_, message) => discoveryError = message,
-                DirectoryFinder = (path, game, token) =>
+                DirectoryFinder = (path, game, token, suggest) =>
                 {
                     if (game == "zzz") throw new IOException("模拟识别失败");
                     if (game == "starrail")
@@ -231,9 +263,9 @@ public static class Program
                         discoveryStarted.TrySetResult();
                         discoveryContinue.Task.Wait(token);
                     }
-                    return Discovery.Find(path, game, token);
+                    return Discovery.Find(path, game, token, suggest);
                 },
-                OperationExecutor = async (_, action, report, token) =>
+                OperationExecutor = async (_, action, report, token, _) =>
                 {
                     requested = action; late = report;
                     report("核对官服：1/100 文件");
@@ -525,7 +557,6 @@ public static class Program
                 foreach (var row in Descendants<DockPanel>(window))
                     if (row.Children.OfType<TextBlock>().FirstOrDefault()?.Text is { } label && examples.TryGetValue(label, out string? path))
                         row.Children.OfType<TextBox>().Single().Text = path;
-                window.versions.Text = "官服 7.2.0 · 国际服 7.2.0 · B服 7.2.0";
                 taskLog.Text = "";
                 SavePreview(window, preview);
             }
@@ -542,7 +573,7 @@ public static class Program
                 SoftwareUpdateChecker = _ => release.Task,
                 ShowError = (_, message) => recoveryError = message,
                 SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Workspace.Load(root); },
-                OperationExecutor = (workspace, action, _, _) => Task.FromResult<OperationResult>(
+                OperationExecutor = (workspace, action, _, _, _) => Task.FromResult<OperationResult>(
                     action == ManagerAction.Update && Transaction.Read(workspace.Layout) == null
                         ? new UpdateResult("1", 0, 0, 0) : clean with { PendingTransaction = true })
             };
@@ -578,6 +609,8 @@ public static class Program
             await Rediscover(window);
             Assert("Invalid recovery paths cannot imply readiness", window.recovery.IsVisible && window.recovery.Text.Contains("无法确认"));
             Directory.Delete(settings.Layout.TransactionFile);
+            // The simulated successful recovery must leave its clients in place for rediscovery.
+            foreach (var client in settings.Clients) Directory.CreateDirectory(client.Directory);
             string retained = Path.Combine(Directory.CreateDirectory(settings.BackupDir).FullName, "personal.txt");
             File.WriteAllText(retained, "keep");
             await window.Operate(ManagerAction.Update);
@@ -601,7 +634,7 @@ public static class Program
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => noUpdate,
-                OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); throw new InvalidOperationException(); }
+                OperationExecutor = async (_, _, _, token, _) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); throw new InvalidOperationException(); }
             };
             window.Closed += (_, _) => closed = true;
             ShowOffscreen(window); await Until(() => window.StatusText.Text.Contains("就绪"));
@@ -725,6 +758,10 @@ public static class Program
         Assert("Missing file records explain the required first action", missing.Contains("先运行") && !missing.Contains("正常"));
         string usage = string.Join('\n', ResultSummary.Format(settings, new UsageResult(1, 1, 0, 0, 1073741824L)));
         Assert("Disk usage is shown as a readable deduplicated size", usage.Contains("GiB") && usage.Contains("去重") && !usage.Contains("allocated_bytes"));
+        string shared = string.Join('\n', ResultSummary.Format(settings, new UpdateResult("1", 1, 1L << 30, 2L << 30)));
+        Assert("Shared size and estimated savings differ for three clients", shared.Contains("共享 1.00 GiB") && shared.Contains("预计减少 2.00 GiB"));
+        Assert("Usage includes backups and checks explain link repair", usage.Contains("备份") && usage.Contains("缓存")
+            && ResultSummary.Format(settings, new CheckResult([new("cn", "1", "1", 2, [])], false)).Any(x => x.Contains("共享关系") && x.Contains("检查并更新")));
         Assert("Empty cache cleanup has a clear result", ResultSummary.Format(settings, new ClearCacheResult(0)).Single().Contains("没有可清理"));
     }
 }

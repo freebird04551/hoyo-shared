@@ -31,7 +31,7 @@ internal static class ResultSummary
         switch (result)
         {
             case UpdateResult update:
-                yield return $"资源已就绪，共享 {update.SharedBytes / 1073741824.0:F2} GiB（{update.SharedFiles} 项）。";
+                yield return $"资源已就绪，共享 {update.SharedBytes / 1073741824.0:F2} GiB（{update.SharedFiles} 项），预计减少 {update.SavedBytes / 1073741824.0:F2} GiB 重复占用。";
                 yield break;
             case CheckResult check:
                 bool failed = false;
@@ -59,9 +59,10 @@ internal static class ResultSummary
                     yield return "有未完成的更新，请先按窗口底部提示处理。" + (failed ? "恢复后再核对并修复异常文件。" : "");
                 else if (failed) yield return "点击“检查并更新”修复异常文件。";
                 else if (IsIncomplete(check)) yield return "请退出游戏和启动器，先运行“检查并更新”刷新清单。";
+                else yield return "已按本地清单核对文件内容。需要修复共享关系时，请运行“检查并更新”。";
                 yield break;
             case UsageResult usage:
-                yield return $"实际占用：{usage.AllocatedGib:F2} GiB（已去重）。";
+                yield return $"实际占用：{usage.AllocatedGib:F2} GiB（已去重，含游戏、共享资源、缓存和备份）。";
                 yield break;
             case ClearCacheResult(var removed):
                 yield return removed == 0 ? "没有可清理的缓存。" : $"已清理 {removed / 1048576.0:F1} MiB 缓存。";

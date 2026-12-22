@@ -36,12 +36,12 @@ public static class Discovery
         return cps.Length == 0 || client.Overseas == hoyoverse;
     }
 
-    public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default)
+    public static DiscoveryResult Find(string? explicitRoot = null, string? gameId = null, CancellationToken token = default, bool suggestMoves = false)
     {
         token.ThrowIfCancellationRequested();
-        return FindFrom(Workspace.OpenIfConfigured(explicitRoot), gameId, token);
+        return FindFrom(Workspace.OpenIfConfigured(explicitRoot), gameId, token, suggestMoves);
     }
-    public static DiscoveryResult FindFrom(Workspace? specified, string? gameId, CancellationToken token = default)
+    public static DiscoveryResult FindFrom(Workspace? specified, string? gameId, CancellationToken token = default, bool suggestMoves = false)
     {
         List<ClientPath> candidates = [];
         List<string> notes = [];
@@ -174,6 +174,15 @@ public static class Discovery
         string work = config?.Root ?? (candidates.Count == 0 ? "" : WorkspaceLayout.SuggestRoot(game.Id, candidates[0].Directory, token));
         var paths = game.Clients.ToDictionary(x => x.Id, x => config?.Clients.FirstOrDefault(c => c.Id == x.Id)?.Directory
             ?? candidates.FirstOrDefault(c => c.Id == x.Id)?.Directory ?? "");
+        if (suggestMoves && config != null && config.Layout.HasRecoveryFiles() == false)
+            foreach (var (info, directory) in config.ClientsInOrder)
+            {
+                if (Directory.Exists(directory)) continue;
+                var found = candidates.Where(x => x.Id == info.Id && HasClientFiles(x.Directory, info, false)).ToArray();
+                if (found.Length == 1) paths[info.Id] = found[0].Directory;
+                notes.Add($"{info.Name}原目录未找到：{directory}。" + (found.Length == 1
+                    ? $"候选目录：{paths[info.Id]}。请核对后保存。" : "如已迁移，请手动选择新目录后保存。"));
+            }
         if (candidates.Count == 0)
             notes.Add("未找到此游戏的安装目录，可手动选择；至少需要一个完整客户端。");
         return new(game.Id, work, config, paths, notes.Distinct().ToList());
