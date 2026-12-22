@@ -58,11 +58,13 @@ dotnet $tests --benchmark "$run/paired" extended auto $baseline
 
 调度进程在场景初始化前和每次正式采样前观察 250 毫秒。系统 CPU 使用率达到 20%、临时目录所在卷忙碌率达到 25% 或可用物理内存低于 1 GiB 时暂停，直到一个观察窗口恢复正常。等待时间不计入操作耗时。每次最多等 60 秒。
 
-工作进程收到请求后正常执行到结束。调度进程每 500 毫秒及请求结束时采样，覆盖本轮准备、执行和断言。`utcMs` 为请求发出时的 Unix 毫秒，`externalCpuPct` 为扣除当前工作进程后的 CPU 使用率峰值估计，`minFreeMiB` 为最低可用内存。卷忙碌率峰值 `diskBusyPct` 达到 25% 时，工作进程返回后额外观察 250 毫秒，`diskAfterPct` 仍达到 25% 才标记磁盘干扰。卷级统计无法区分延迟写回和其他应用，也可能漏掉操作结束前消失的短时负载。
+工作进程收到请求后正常执行到结束。调度进程每 500 毫秒及请求结束时采样，覆盖本轮准备、执行和断言。`utcMs` 为请求发出时的 Unix 毫秒，`externalCpuPct` 为扣除当前工作进程后的 CPU 使用率峰值估计，`minFreeMiB` 为最低可用内存。卷忙碌率峰值 `diskBusyPct` 达到 25% 时，工作进程返回后额外观察 250 毫秒。`diskAfterPct` 仍达到 25% 则标记磁盘干扰，低于 25% 则记录 `suspectedDisk=1`。后者可能来自基准自身的读写，单凭此标记不排除、不补测。
 
-原始 CSV 和 JSON 保留所有正式尝试。`interference` 各位分别为 CPU 1、磁盘 2、内存 4，可相加。任一侧有标记时整对 `excluded=1`，按原顺序重新采集，`sample` 为唯一尝试序号。单版仅排除受影响的那次。等待超时或连续三次受干扰时停止并返回退出码 2。正式采样阶段会保存已有行，含未配完的一侧。JSON 的 `requested` 和 `accepted` 分别记录目标和有效次数，`summary` 只统计有效行。
+原始 CSV 和 JSON 保留所有正式尝试。`interference` 各位分别为 CPU 1、磁盘 2、内存 4，可相加。任一侧的 `interference` 非零时整对 `excluded=1`，按原顺序重新采集，`sample` 为唯一尝试序号。单版仅排除受影响的那次。等待超时或连续三次受干扰时停止并返回退出码 2。正式采样阶段会保存已有行，含未配完的一侧。JSON 的 `requested` 和 `accepted` 分别记录目标和有效次数，`summary` 只统计有效行。
 
-比较脚本以有效对计算中位数和 P95，输出 `Pairs` 和 `Excluded`。未完成的批次标为 `Inconclusive`。被排除的完整配对仍检查请求、下载量与许可，未标记的慢样本一律保留。旧结果没有环境标记，建议与新批次分开分析。可单独运行 `./tests/Test-Benchmarks.ps1` 验证统计逻辑。
+比较脚本以全部有效对（`Pairs`）计算中位数、P95 和判定结果。`Suspected` 统计有效对中至少一侧疑似的对数。`FilteredPairs` 和 `Filtered*` 耗时及变化率另行排除这些整对，对应 JSON 的 `without_suspected`。若全部疑似，过滤后的耗时留空，JSON 返回空数组。旧结果没有疑似标记，建议分开分析。
+
+`Excluded` 仅统计已排除的尝试。未完成的批次标为 `Inconclusive`。被排除的完整配对仍检查请求、下载量与许可，未标记的慢样本一律保留。可单独运行 `./tests/Test-Benchmarks.ps1` 验证统计逻辑。
 
 ### 指标与场景
 

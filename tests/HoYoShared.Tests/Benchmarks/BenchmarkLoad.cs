@@ -82,6 +82,7 @@ internal sealed class BenchmarkLoad : IDisposable
         row["externalCpuPct"] = cpu;
         row["diskBusyPct"] = disk;
         row["diskAfterPct"] = after;
+        row["suspectedDisk"] = disk >= DiskLimit && after < DiskLimit ? 1 : 0;
         row["minFreeMiB"] = free;
         row["interference"] = Flags(cpu, after, free);
         return row;

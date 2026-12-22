@@ -37,6 +37,7 @@ internal static class Benchmark
             using var load = new BenchmarkLoad();
             if (!load.WaitForIdle()) return 2;
             var runs = new List<Dictionary<string, double>>();
+            var unflagged = new List<Dictionary<string, double>>();
             string current = typeof(Benchmark).Assembly.Location;
             // Balance fixture age and JIT warmup by reversing launch order on repeat runs.
             using var early = reverse ? new Runner(current, name) : null;
@@ -87,25 +88,29 @@ internal static class Benchmark
                     pair.Add(row);
                 }
                 bool excluded = pair.Count != size || pair.Any(r => r["interference"] != 0);
+                bool suspected = pair.Any(r => r["suspectedDisk"] != 0);
+                if (!excluded && !suspected) unflagged.AddRange(pair);
                 foreach (var row in pair) row["excluded"] = excluded ? 1 : 0;
                 runs.AddRange(pair);
                 if (pair.Count != size) break;
                 if (excluded) retries++;
                 else { accepted++; retries = 0; }
                 string times = string.Join(" / ", pair.OrderBy(r => r["candidate"]).Select(r => r["ms"].ToString("F2")));
-                Console.WriteLine($"{name} {accepted}/{count}: {times} ms{(excluded ? " (interference, excluded)" : "")}");
+                string note = excluded ? " (interference, excluded)" : suspected ? " (suspected disk, retained)" : "";
+                Console.WriteLine($"{name} {accepted}/{count}: {times} ms{note}");
             }
             var columns = runs.SelectMany(r => r.Keys).Distinct().ToArray();
             string file = Path.Combine(output, name);
             File.WriteAllLines(file + ".csv", runs.Select(r => string.Join(',', columns.Select(c => r.GetValueOrDefault(c)))).Prepend(string.Join(',', columns)));
-            var summary = runs.Where(r => r["excluded"] == 0).GroupBy(r => r["candidate"]).Select(group =>
+            static IEnumerable<object> Summary(IEnumerable<Dictionary<string, double>> rows) => rows.GroupBy(r => r["candidate"]).Select(group =>
             {
                 double[] ms = group.Select(r => r["ms"]).Order().ToArray();
                 int n = ms.Length;
                 return new { candidate = group.Key, count = n, median = (ms[n / 2] + ms[(n - 1) / 2]) / 2, p95 = ms[(int)Math.Ceiling(n * .95) - 1] };
             });
             bool sameVersion = baseline != null && Path.GetFullPath(args[3]).Equals(current, StringComparison.OrdinalIgnoreCase);
-            Json.Write(file + ".json", new { name, seed, reverse, sameVersion, warmups, requested = count, accepted, summary, runs });
+            Json.Write(file + ".json", new { name, seed, reverse, sameVersion, warmups, requested = count, accepted,
+                summary = Summary(runs.Where(r => r["excluded"] == 0)), withoutSuspected = Summary(unflagged), runs });
             if (accepted < count)
             {
                 Console.Error.WriteLine($"{name}: system busy, saved {accepted}/{count} clean samples.");

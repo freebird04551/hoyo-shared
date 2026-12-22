@@ -53,51 +53,59 @@ foreach ($group in ($files | Group-Object BaseName)) {
             $pair
         }
     })
-    if (!$pairs.Count) {
-        [pscustomobject]@{
-            Scenario = $name; Mode = if ($aa) { 'AA' } else { 'AB' }; Verdict = 'Inconclusive'
-            Pairs = 0; Excluded = $excluded
-            BaselineMs = $null; CandidateMs = $null; MedianPct = $null; SecondVsFirstPct = $null
-            BaselineP95Ms = $null; CandidateP95Ms = $null; P95Pct = $null; WorkingSetPct = $null
-            Review = (@($flags) + 'samples') -join ','
+    if ($pairs.Count -lt $required) { [void]$flags.Add('samples') }
+    if ($pairs.Count) {
+        $before = @($pairs.Group | Where-Object candidate -EQ 0)
+        $after = @($pairs.Group | Where-Object candidate -EQ 1)
+        $m0, $p0 = Get-SampleStatistics $before.ms
+        $m1, $p1 = Get-SampleStatistics $after.ms
+        $w0, $null = Get-SampleStatistics $before.workingSet
+        $w1, $null = Get-SampleStatistics $after.workingSet
+        if (Test-Drift $m0 $m1 $limit) { [void]$flags.Add('median') }
+        if (Test-Drift $p0 $p1 1.10) { [void]$flags.Add('P95') }
+        if (Test-Drift $w0 $w1 1.05) { [void]$flags.Add('memory') }
+        $first, $null = Get-SampleStatistics ($pairs | ForEach-Object { $_.Group[0].ms })
+        $second, $null = Get-SampleStatistics ($pairs | ForEach-Object { $_.Group[1].ms })
+        if ($aa -and (Test-Drift $first $second $limit)) { [void]$flags.Add('order') }
+        foreach ($path in $ControlDirectory) {
+            $control = Join-Path $path "$name.json"
+            if (!(Test-Path -LiteralPath $control -PathType Leaf) -or (& $PSCommandPath -Directory $control -SameVersion).Review) {
+                [void]$flags.Add('control')
+            }
         }
-        continue
     }
-    $before = @($pairs.Group | Where-Object candidate -EQ 0)
-    $after = @($pairs.Group | Where-Object candidate -EQ 1)
-    $m0, $p0 = Get-SampleStatistics $before.ms
-    $m1, $p1 = Get-SampleStatistics $after.ms
-    $w0, $null = Get-SampleStatistics $before.workingSet
-    $w1, $null = Get-SampleStatistics $after.workingSet
-    if ($after.Count -lt $required) { [void]$flags.Add('samples') }
-    if (Test-Drift $m0 $m1 $limit) { [void]$flags.Add('median') }
-    if (Test-Drift $p0 $p1 1.10) { [void]$flags.Add('P95') }
-    if (Test-Drift $w0 $w1 1.05) { [void]$flags.Add('memory') }
-    $first, $null = Get-SampleStatistics ($pairs | ForEach-Object { $_.Group[0].ms })
-    $second, $null = Get-SampleStatistics ($pairs | ForEach-Object { $_.Group[1].ms })
-    if ($aa -and (Test-Drift $first $second $limit)) { [void]$flags.Add('order') }
-    foreach ($path in $ControlDirectory) {
-        $control = Join-Path $path "$name.json"
-        if (!(Test-Path -LiteralPath $control -PathType Leaf) -or (& $PSCommandPath -Directory $control -SameVersion).Review) {
-            [void]$flags.Add('control')
-        }
+    # Filter whole pairs for comparison only. The verdict still uses all accepted pairs.
+    $filtered = @($pairs | Where-Object { $_.Group.suspectedDisk -notcontains 1 })
+    if ($filtered.Count -and $filtered.Count -eq $pairs.Count) {
+        $fm0, $fp0, $fm1, $fp1 = $m0, $p0, $m1, $p1
+    } elseif ($filtered.Count) {
+        $fm0, $fp0 = Get-SampleStatistics ($filtered.Group | Where-Object candidate -EQ 0).ms
+        $fm1, $fp1 = Get-SampleStatistics ($filtered.Group | Where-Object candidate -EQ 1).ms
     }
     [pscustomobject]@{
         Scenario = $name
         Mode = if ($aa) { 'AA' } else { 'AB' }
-        Verdict = if ($flags.Contains('control') -or $flags.Contains('incomplete')) { 'Inconclusive' }
+        Verdict = if (!$pairs.Count -or $flags.Contains('control') -or $flags.Contains('incomplete')) { 'Inconclusive' }
                   elseif ($aa) { if ($flags.Count) { 'Recheck' } else { 'Stable' } }
                   elseif ($flags.Count) { 'Review' } else { 'Pass' }
-        Pairs = $after.Count
+        Pairs = $pairs.Count
         Excluded = $excluded
-        BaselineMs = [Math]::Round($m0, 2)
-        CandidateMs = [Math]::Round($m1, 2)
-        MedianPct = Get-ChangePercent $m0 $m1
-        SecondVsFirstPct = Get-ChangePercent $first $second
-        BaselineP95Ms = [Math]::Round($p0, 2)
-        CandidateP95Ms = [Math]::Round($p1, 2)
-        P95Pct = Get-ChangePercent $p0 $p1
-        WorkingSetPct = Get-ChangePercent $w0 $w1
+        BaselineMs = if ($pairs.Count) { [Math]::Round($m0, 2) }
+        CandidateMs = if ($pairs.Count) { [Math]::Round($m1, 2) }
+        MedianPct = if ($pairs.Count) { Get-ChangePercent $m0 $m1 }
+        SecondVsFirstPct = if ($pairs.Count) { Get-ChangePercent $first $second }
+        BaselineP95Ms = if ($pairs.Count) { [Math]::Round($p0, 2) }
+        CandidateP95Ms = if ($pairs.Count) { [Math]::Round($p1, 2) }
+        P95Pct = if ($pairs.Count) { Get-ChangePercent $p0 $p1 }
+        WorkingSetPct = if ($pairs.Count) { Get-ChangePercent $w0 $w1 }
+        Suspected = $pairs.Count - $filtered.Count
+        FilteredPairs = $filtered.Count
+        FilteredBaselineMs = if ($filtered.Count) { [Math]::Round($fm0, 2) }
+        FilteredCandidateMs = if ($filtered.Count) { [Math]::Round($fm1, 2) }
+        FilteredMedianPct = if ($filtered.Count) { Get-ChangePercent $fm0 $fm1 }
+        FilteredBaselineP95Ms = if ($filtered.Count) { [Math]::Round($fp0, 2) }
+        FilteredCandidateP95Ms = if ($filtered.Count) { [Math]::Round($fp1, 2) }
+        FilteredP95Pct = if ($filtered.Count) { Get-ChangePercent $fp0 $fp1 }
         Review = $flags -join ','
     }
 }
