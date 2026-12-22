@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.16.0
 
+- Finish pending updates with the original executable before upgrading. Completed v4 workspaces can be reused without moving game files or clearing the cache.
+- Show unfinished updates and affected files in the window. Preserve unsaved directory edits when a game switch is declined and avoid duplicate confirmation prompts.
+- Display the full prerelease version. Offer a stable release to a matching release candidate without prompting users who already have the stable version.
+- Recheck runtime copies during directory switches and preserve recovery data if a file, its identity or its alternate data streams change.
 - Directory transactions now use schema 6 to detect in-place edits to backups. Committed schema 5 transactions still publish verified manifests and retain backups. Workspace configuration remains at v4.
 - Recheck client resources before retiring backups and block conflicting ownership when a registered workspace loses its settings during recovery.
 

@@ -1,5 +1,7 @@
 # HoYo Shared · 米游资源管理器
 
+**0.16.0 正式公测版** · Windows 10/11 x64 · [升级说明](docs/upgrade.md) · [验收范围与已知限制](docs/acceptance/v0.16.0.md)
+
 让同一款游戏的多个区服共用相同资源，减少重复磁盘占用。
 
 提供资源共享与更新、文件校验、磁盘占用统计和下载缓存清理。公共资源优先从官服下载，不常驻后台。
@@ -10,11 +12,16 @@
 
 ## 开始使用
 
-从 [下载页面](https://github.com/freebird04551/hoyo-shared/releases) 获取 Windows 64 位压缩包，解压运行 HoYoShared.exe。适用于 Windows 10/11，无需另装 .NET。
+使用独立的 `HoYoShared.exe` 即可运行，无需另装 .NET。`HoYoShared-v0.16.0-windows-x64.zip` 另含使用说明和许可证。公开发布的版本可在 [GitHub Releases](https://github.com/freebird04551/hoyo-shared/releases) 查看。
 
-当前版本未签名，可使用发布目录中的 `SHA256SUMS.txt` 核对文件。
+当前版本未签名。运行前，在下载目录打开 PowerShell，按收到的文件选择对应命令，将结果与同一版本 `SHA256SUMS.txt` 中对应文件名的摘要逐位比对。若不一致，请勿运行。
 
-**替换程序前，请先用原版本完成未结束的更新。** 已完成更新的 v4 工作区可直接继续使用。当前程序写入第 6 版目录事务。第 3～5 版已提交事务会保留备份，切换中的旧事务可能需要用原版本恢复。第 2 版事务仍需用原版本恢复。使用 0.12.x 或更早版本的用户还需重新选择现有客户端和同一 NTFS 分区上的空资源目录。详见[配置与升级](docs/upgrade.md)。
+~~~powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared.exe
+Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared-v0.16.0-windows-x64.zip
+~~~
+
+**替换程序前，请先用原版本完成未结束的更新。** 已完成更新的 v4 工作区可直接继续使用。使用 0.12.x 或更早版本的用户需重新选择现有客户端及空资源目录。旧事务恢复和候选版升级步骤见[配置与升级](docs/upgrade.md)。
 
 1. 点击顶部游戏标签，确认各区服的游戏目录。不需要维护的区服可留空。
 2. 首次配置时选择空目录保存共享资源和缓存，点击「保存目录」。
@@ -91,7 +98,7 @@ Windows 可能重复累加共享文件的大小。请使用「实际磁盘占用
 
 **遇到问题如何反馈？**
 
-记录所选游戏、操作步骤和错误提示。工作区可写且没有未完成事务时，错误日志保存在资源目录的 Data/logs/hoyo-last-error.log，可用于排查；公开日志前请检查个人路径。项目反馈入口见 [GitHub](https://github.com/freebird04551/hoyo-shared)。
+请记录软件版本、游戏与区服、操作步骤和完整错误提示。工作区可写且没有未完成事务时，可查看资源目录的 `Data/logs/hoyo-last-error.log`。提交到 [GitHub Issues](https://github.com/freebird04551/hoyo-shared/issues) 前，请遮盖用户名和个人路径，避免公开上传工作区或启动器记录。
 
 QQ 反馈群：**1139914486**。
 
