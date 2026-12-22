@@ -148,7 +148,8 @@ internal static class ChunkCacheAndReadWindowTests
         }
         MultiGameOfficial CompressedSource() => new(resume.Game, [], new() { [chunk.Id] = encoded });
         var resource = new Entry { Name = "resumed.bin", Size = bytes.Length, Md5 = chunk.Md5, Chunks = [chunk], Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
-        string output = Path.Combine(resume.Root, "output.bin"); Directory.CreateDirectory(resume.Root); File.WriteAllText(output, "original");
+        string output = Path.Combine(resume.Root, "output.bin");
+        FixtureBytes.Write(output, "original");
         using (var cancel = new CancellationTokenSource())
         using (var source = CompressedSource())
         using (var engine = new Engine(resume, message => { if (message.Contains("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))

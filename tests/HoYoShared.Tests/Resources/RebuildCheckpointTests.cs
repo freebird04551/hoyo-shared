@@ -107,8 +107,7 @@ internal static class RebuildCheckpointTests
             tests.Check("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
         }
         string cancelledTarget = Path.Combine(cancelled.Root, "target.bin");
-        Directory.CreateDirectory(cancelled.Root);
-        File.WriteAllText(cancelledTarget, "live original");
+        FixtureBytes.Write(cancelledTarget, "live original");
         using (var cancel = new CancellationTokenSource())
         using (var source = Source(cancelled.Game))
         using (var engine = new Engine(cancelled, text => { if (text.StartsWith("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))

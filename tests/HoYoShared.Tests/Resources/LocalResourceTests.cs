@@ -42,8 +42,7 @@ internal static class LocalResourceTests
             string dest = Path.Combine(root, "rebuilt.dat");
             await engine.RebuildStandalone(entry, dest, index);
             tests.Check("Reconstruct from local chunks without network", File.ReadAllBytes(dest).SequenceEqual(bytes));
-            Directory.CreateDirectory(Path.Combine(settings.CacheDir, "chunks"));
-            File.WriteAllBytes(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
+            FixtureBytes.Write(Path.Combine(settings.CacheDir, "chunks", md5 + ".chunk"), bytes);
             string cached = Path.Combine(root, "cached.dat");
             await engine.RebuildStandalone(entry, cached, []);
             tests.Check("Verified cached chunks without network", File.ReadAllBytes(cached).SequenceEqual(bytes));

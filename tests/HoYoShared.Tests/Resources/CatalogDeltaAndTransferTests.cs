@@ -154,11 +154,10 @@ internal static class CatalogDeltaAndTransferTests
         var bytes = FixtureBytes.Seeded(1240, 64 * 4096);
         var chunks = Enumerable.Range(0, 64).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.DigestMemory(bytes.AsMemory(i * 4096, 4096)) }).ToList();
         var entryMixed = new Entry { Name = "mixed", Size = bytes.Length, Md5 = Hashes.Digest(bytes), Chunks = chunks };
-        string partial;
+        string target = Path.Combine(workspace, "target");
         using (var reuse = new BlockReuse())
-        using (var session = new RebuildStore(settings, reuse).Open(entryMixed, Path.Combine(workspace, "target")))
+        using (var session = new RebuildStore(settings, reuse).Open(entryMixed, target))
         {
-            partial = session.DataPath;
             await Task.WhenAll(chunks.Select(async (chunk, i) =>
             {
                 var block = bytes.AsMemory((int)chunk.Offset, chunk.Size);
@@ -169,15 +168,16 @@ internal static class CatalogDeltaAndTransferTests
             }));
             session.Checkpoint();
             session.CloseData();
-            tests.Check("Concurrent buffered and offset writes retain every byte across skipped empty flushes", Hashes.Digest(partial) == entryMixed.Md5);
+            tests.Check("Concurrent buffered and offset writes retain every byte across skipped empty flushes", Hashes.Digest(session.DataPath) == entryMixed.Md5);
             bool rejected = await TestRun.FailsWithAsync(
                 () => session.WriteRange(0, 0, bytes.AsMemory(0, 4096), default), error => error is IOException);
             tests.Check("The offset fast path still rejects already committed chunks", rejected);
         }
         using (var reuse = new BlockReuse())
-        using (var session = new RebuildStore(settings, reuse).Open(entryMixed, Path.Combine(workspace, "target")))
+        using (var session = new RebuildStore(settings, reuse).Open(entryMixed, target))
         {
-            tests.Check("Mixed-write checkpoints remain durable and fully reusable after reopening", await session.Verify(default, (_, _) => { }) == bytes.Length && chunks.Select((_, i) => session.Contains(i)).All(value => value));
+            tests.Check("Mixed-write checkpoints remain durable and fully reusable after reopening",
+                await session.Verify(default, (_, _) => { }) == bytes.Length && Enumerable.Range(0, chunks.Count).All(session.Contains));
         }
         return tests.Passed;
     }

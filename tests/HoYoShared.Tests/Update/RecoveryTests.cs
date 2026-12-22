@@ -97,8 +97,7 @@ internal static class RecoveryTests
                 Directory.Move(item.Root, item.Backup);
                 Directory.Move(item.Stage, item.Root);
                 var client = settings.Game.Client(item.Region);
-                Directory.CreateDirectory(Path.Combine(item.Root, client.DataDirectory));
-                File.WriteAllText(Path.Combine(item.Root, client.DataDirectory, "asset"), "data");
+                FixtureBytes.Write(Path.Combine(item.Root, client.DataDirectory, "asset"), "data");
                 File.WriteAllText(Path.Combine(item.Root, client.Executable), "program");
                 File.WriteAllText(Path.Combine(item.Root, "config.ini"),
                     $"[General]\ngame_version=2.0.0\nchannel={client.Channel}\ngame_biz={client.RecordBiz}\n");
