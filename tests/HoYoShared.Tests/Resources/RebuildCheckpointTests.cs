@@ -196,31 +196,31 @@ internal static class RebuildCheckpointTests
         byte[] raw = Enumerable.Range(0, 64).SelectMany(_ => blocks.SelectMany(x => x)).ToArray();
         using var compressor = new Compressor();
         byte[] encoded = compressor.Wrap(raw).ToArray();
+        var chunk = new Chunk { Id = "block", Size = raw.Length, Md5 = Hashes.Digest(raw), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
+        var compressedFile = new Entry { Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
+        var badChecksum = chunk with { CompressedMd5 = new string('0', 32) };
         foreach (bool knownLength in new[] { false, true })
         {
             using var source = new StreamingOfficial(protectedSettings.Game,
                 new StreamHandler(_ => new Fragments(encoded), knownLength ? encoded.Length : null));
-            var chunk = new Chunk { Id = "block", Size = raw.Length, Md5 = Hashes.Digest(raw), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
-            var file = new Entry { Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
-            async Task<byte[]> Download(Chunk requested)
+            async Task<bool> DownloadMatches(Chunk requested)
             {
-                using var output = new MemoryStream();
-                await source.StreamChunk(file, requested, (_, bytes, token) => output.WriteAsync(bytes, token).AsTask(), new IoScheduler(), default);
-                return output.ToArray();
+                using var output = new MemoryStream(raw.Length);
+                await source.StreamChunk(compressedFile, requested, (_, bytes, token) => output.WriteAsync(bytes, token).AsTask(), new IoScheduler(), default);
+                return output.Matches(raw);
             }
-            tests.Check("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", (await Download(chunk)).SequenceEqual(raw));
-            var corrupt = chunk with { CompressedMd5 = new string('0', 32) };
+            tests.Check("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", await DownloadMatches(chunk));
             tests.Check("Streaming compressed-checksum failures never return decoded payloads",
-                await TestRun.FailsWithAsync(() => Download(corrupt), error => error is InvalidDataException));
+                await TestRun.FailsWithAsync(() => DownloadMatches(badChecksum), error => error is InvalidDataException));
             tests.Check("Bounded chunk reads decode " + (knownLength ? "known" : "unknown") + " response lengths",
-                (await source.DownloadChunk(file, chunk, default)).SequenceEqual(raw));
+                (await source.DownloadChunk(compressedFile, chunk, default)).SequenceEqual(raw));
             tests.Check("Bounded chunk reads reject corrupt compressed checksums",
-                await TestRun.FailsWithAsync(() => source.DownloadChunk(file, corrupt, default), error => error is InvalidDataException));
+                await TestRun.FailsWithAsync(() => source.DownloadChunk(compressedFile, badChecksum, default), error => error is InvalidDataException));
             tests.Check("Bounded reads reject extra bytes in uncompressed responses",
-                await TestRun.FailsWithAsync(() => source.DownloadChunk(file with { Download = file.Download with { Compression = 0 } },
+                await TestRun.FailsWithAsync(() => source.DownloadChunk(compressedFile with { Download = compressedFile.Download with { Compression = 0 } },
                     chunk with { Size = encoded.Length - 1, CompressedMd5 = "" }, default), e => e is InvalidDataException));
             tests.Check("Streaming decompression refuses output larger than the declared resource",
-                await TestRun.FailsWithAsync(() => Download(chunk with { Size = 4 * 1024 * 1024 }), error => error is InvalidDataException));
+                await TestRun.FailsWithAsync(() => DownloadMatches(chunk with { Size = 4 * 1024 * 1024 }), error => error is InvalidDataException));
         }
         foreach (bool removeRecord in new[] { false, true })
         {

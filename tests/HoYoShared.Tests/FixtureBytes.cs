@@ -7,6 +7,9 @@ internal static class FixtureBytes
         return bytes;
     }
 
+    public static bool Matches(this MemoryStream output, ReadOnlySpan<byte> expected) =>
+        output.TryGetBuffer(out var written) && written.AsSpan().SequenceEqual(expected);
+
     public static void Write(string path, string text) => Write(path, System.Text.Encoding.UTF8.GetBytes(text));
 
     public static void Write(string path, byte[] bytes)

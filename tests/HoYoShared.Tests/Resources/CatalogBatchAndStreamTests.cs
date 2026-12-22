@@ -84,7 +84,7 @@ internal static class CatalogBatchAndStreamTests
                 overlapped = !flow.IsCompleted && source.Position <= 2L * BlockPipeline.PageSize;
             }
             finally { release.TrySetResult(); await flow; }
-            tests.Check("Reads overlap a blocked destination without exceeding the two-page raw buffer bound", overlapped && output.ToArray().SequenceEqual(bytes));
+            tests.Check("Reads overlap a blocked destination without exceeding the two-page raw buffer bound", overlapped && output.Matches(bytes));
         }
         using (var compressor = new Compressor())
         {
@@ -95,7 +95,7 @@ internal static class CatalogBatchAndStreamTests
                 using var source = new MemoryStream(encoded, false);
                 using var output = new MemoryStream();
                 await BlockPipeline.Decode(source, true, expected, (_, page, token) => output.WriteAsync(page, token).AsTask(), io, default);
-                tests.Check("Bounded streaming decode retains " + (raw[0] == 0 ? "high compression" : "fragmented output") + " content and its partial final page", output.ToArray().SequenceEqual(raw));
+                tests.Check("Bounded streaming decode retains " + (raw[0] == 0 ? "high compression" : "fragmented output") + " content and its partial final page", output.Matches(raw));
                 foreach (byte[] invalid in new[] { encoded[..^1], encoded.Concat(new byte[] { 1, 2, 3 }).ToArray() })
                 {
                     using var broken = new MemoryStream(invalid, false);
@@ -120,7 +120,7 @@ internal static class CatalogBatchAndStreamTests
                 var expected = bytes.AsMemory(0, 2 * BlockPipeline.PageSize);
                 await BlockPipeline.Decode(source, true, new() { Size = expected.Length, Md5 = Hashes.DigestMemory(expected) },
                     (_, page, token) => output.WriteAsync(page, token).AsTask(), io, default);
-                tests.Check("Streaming decode retains concatenated compressed frames", output.TryGetBuffer(out var written) && written.AsSpan().SequenceEqual(expected.Span));
+                tests.Check("Streaming decode retains concatenated compressed frames", output.Matches(expected.Span));
             }
             int lanes = Math.Clamp(Environment.ProcessorCount, 1, 8);
             var entered = Enumerable.Range(0, lanes).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();

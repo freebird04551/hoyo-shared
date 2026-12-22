@@ -257,7 +257,7 @@ internal static class JournalAndResourceIndexTests
             bool early = false;
             int maximum = 0;
             await official.StreamChunk(entryLarge, chunk, async (offset, bytes, token) => { if (offset == 0) early = handler.ReadBytes < encoded.Length; maximum = Math.Max(maximum, bytes.Length); output.Position = offset; await output.WriteAsync(bytes, token); }, io, default);
-            tests.Check("Large compressed chunks reach their destination before the full response is buffered", early && maximum <= BlockPipeline.PageSize && output.ToArray().SequenceEqual(large));
+            tests.Check("Large compressed chunks reach their destination before the full response is buffered", early && maximum <= BlockPipeline.PageSize && output.Matches(large));
         }
         var settings = TestFixtures.Workspace(Path.Combine(root, "Streaming"), "genshin", "cn");
         string first = Path.Combine(settings.Root, "first"), second = Path.Combine(settings.Root, "second");

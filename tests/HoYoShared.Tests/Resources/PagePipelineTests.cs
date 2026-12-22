@@ -15,7 +15,7 @@ internal static class PagePipelineTests
             var writes = new List<(long Offset, int Size)>();
             await BlockPipeline.Copy(input, chunk, async (offset, data, token) => { writes.Add((offset, data.Length)); await output.WriteAsync(data, token); }, io, default);
             tests.Check("Short reads coalesce into complete destination pages at fragment size " + fragment,
-                writes.SequenceEqual([(0L, BlockPipeline.PageSize), ((long)BlockPipeline.PageSize, BlockPipeline.PageSize), (2L * BlockPipeline.PageSize, 123)]) && output.ToArray().SequenceEqual(bytes));
+                writes.SequenceEqual([(0L, BlockPipeline.PageSize), ((long)BlockPipeline.PageSize, BlockPipeline.PageSize), (2L * BlockPipeline.PageSize, 123)]) && output.Matches(bytes));
         }
         using (var input = new Fragmented(bytes[..(BlockPipeline.PageSize + 123)], 4093))
         {
