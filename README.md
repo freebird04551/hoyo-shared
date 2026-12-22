@@ -1,6 +1,6 @@
 # HoYo Shared · 米游资源管理器
 
-**0.16.2 正式版** · Windows 10/11 x64 · [升级说明](docs/upgrade.md) · [0.16.1 验收范围与已知限制](docs/acceptance/v0.16.1.md)
+**0.16.2 正式版** · Windows 10/11 x64 · [升级说明](docs/upgrade.md) · [发布文件、验收范围与已知限制](docs/acceptance/v0.16.2.md)
 
 让同一款游戏的多个区服共用相同资源，减少重复磁盘占用。
 
@@ -16,7 +16,7 @@
 
 使用独立的 `HoYoShared.exe` 即可运行，无需另装 .NET。`HoYoShared-v0.16.2-windows-x64.zip` 另含使用说明和许可证。公开发布的版本可在 [GitHub Releases](https://github.com/freebird04551/hoyo-shared/releases) 查看。
 
-当前版本未签名。运行前，在下载目录打开 PowerShell，按收到的文件选择对应命令，将结果与同一版本 `SHA256SUMS.txt` 中对应文件名的摘要逐位比对。若不一致，请勿运行。
+当前版本未签名。运行前，在下载目录打开 PowerShell，按收到的文件选择对应命令，将结果与同一批构建的 `SHA256SUMS.txt` 中对应文件名的摘要逐位比对。若不一致，请勿运行。0.16.2 最终版的摘要见[验收报告](docs/acceptance/v0.16.2.md#发布文件与源码)。
 
 ~~~powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared.exe
@@ -85,6 +85,10 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared-v0.16.2-windows-x64.zip
 **官方启动器更新后怎么办？**
 
 官方启动器替换文件可能打断共享关系；原地修改共享文件则可能同时影响其他服。请等待官方更新完成并退出启动器，再运行「检查并更新」，完成后再启动其他服。
+
+**不同区服的 `UnityPlayer.dll` 不一样，需要手动替换吗？**
+
+不需要。官方启动器可能为不同渠道提供不同的文件插件。升级到 0.16.2 后，先退出游戏和启动器，执行一次「检查并更新」以获取各服的插件信息。之后「本地检查」和「完整校验」会使用各服保存的摘要。请勿从其他服复制 DLL 覆盖当前文件。
 
 **如何卸载游戏？**
 

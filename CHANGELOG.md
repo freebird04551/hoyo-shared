@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.2
+
+- Apply official file plugins for the selected game and channel. Keep plugin files independent across clients and leave packages that require an installer to the official launcher.
+- Save the effective file digests for offline checks. A plugin version change can keep a matching DLL without downloading it again.
+- Release the first client file handle before repairing shared links and recheck the target before replacement.
+- Finish pending updates with the original executable. Existing v4 workspaces need no migration. Run `update` once after upgrading to refresh plugin metadata.
+
 ## 0.16.1
 
 - Reuse the existing window in the same Windows user session. Launching again restores a minimized window and preserves unsaved edits. CLI commands still run independently.
