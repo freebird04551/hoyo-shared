@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -172,6 +174,8 @@ public static class Program
             };
             ShowOffscreen(window);
             await Until(() => Footer(window).Text == "请设置目录");
+            Assert("First setup explains the empty resource directory and volume requirement", Descendants<TextBlock>(Locations(window))
+                .Any(t => t.IsVisible && t.Text.Contains("首次") && t.Text.Contains("空目录") && t.Text.Contains("同一 NTFS 分区")));
             foreach (var action in Enum.GetValues<ManagerAction>()) await window.Operate(action);
             Assert("All maintenance actions require an explicit first save", saves == 0 && runs == 0 && Footer(window).Text.Contains("保存目录"));
             Click(Button(window, "保存目录"));
@@ -286,15 +290,39 @@ public static class Program
             Assert("The interface has no game launch, uninstall or shortcut actions", !Descendants<Button>(window).Any(x => x.Content is string s && (s.StartsWith("启动") || s.Contains("卸载") || s.Contains("快捷方式"))));
             Assert("Maintenance, verification, usage and cache controls remain", Button(window, "检查并更新三服").IsEnabled && Button(window, "完整校验").IsEnabled && Button(window, "实际磁盘占用").IsEnabled && Button(window, "清理下载缓存").IsEnabled);
             Locations(window).IsExpanded = true; window.UpdateLayout();
-            var bili = Descendants<DockPanel>(window).Single(x => x.Children.OfType<TextBlock>().Any(t => t.Text == "B服客户端")).Children.OfType<TextBox>().Single();
             var header = Descendants<System.Windows.Controls.Primitives.ToggleButton>(Locations(window)).Single();
-            var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(header)!;
-            var toggle = (System.Windows.Automation.Provider.IToggleProvider)peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Toggle);
+            var browse = Descendants<Button>(Locations(window)).Where(b => Equals(b.Content, "选择")).ToArray();
+            string[] names = ["官服客户端", "国际服客户端", "B服客户端", "资源目录"];
+            Assert("Directory editors and browse buttons announce their distinct targets", browse.Length == names.Length &&
+                browse.Zip(names).All(pair => pair.First.Tag is TextBox box && UIElementAutomationPeer.CreatePeerForElement(box)?.GetName() == pair.Second
+                    && UIElementAutomationPeer.CreatePeerForElement(pair.First)?.GetName() == "选择" + pair.Second));
+            Control[] order = [header, .. browse.SelectMany(b => new Control[] { (TextBox)b.Tag, b }), Button(window, "重新识别")];
+            var steps = order.Zip(order.Skip(1));
+            Assert("Tab visits each directory before its browse button and Shift+Tab reverses the order", header.Focus()
+                && steps.All(s => s.First.MoveFocus(new(FocusNavigationDirection.Next)) && s.Second.IsKeyboardFocused)
+                && steps.Reverse().All(s => s.Second.MoveFocus(new(FocusNavigationDirection.Previous)) && s.First.IsKeyboardFocused));
+            static TextBlock DirectoryTip(TextBox box)
+            {
+                var tip = (ToolTip)box.ToolTip;
+                tip.PlacementTarget = box;
+                return (TextBlock)tip.Content;
+            }
+            Assert("Every directory tooltip shows the current path", browse.Select(b => (TextBox)b.Tag)
+                .All(box => box.Text.Length > 0 && DirectoryTip(box).Text == box.Text));
+            var bili = Descendants<DockPanel>(window).Single(x => x.Children.OfType<TextBlock>().Any(t => t.Text == "B服客户端")).Children.OfType<TextBox>().Single();
+            var pathTip = DirectoryTip(bili);
+            bili.Text = Path.Combine(root, new string('a', 300), "B服");
+            pathTip.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert("Long edited paths wrap without losing the final folder", pathTip.Text == bili.Text
+                && pathTip.DesiredSize.Width <= window.ActualWidth && pathTip.DesiredSize.Height > pathTip.FontSize * 2);
+            var peer = UIElementAutomationPeer.CreatePeerForElement(header)!;
+            var toggle = (System.Windows.Automation.Provider.IToggleProvider)peer.GetPattern(PatternInterface.Toggle);
             toggle.Toggle(); window.UpdateLayout();
             Assert("The styled setup header collapses its editable content", !Locations(window).IsExpanded && !bili.IsVisible);
             toggle.Toggle(); window.UpdateLayout();
             Assert("The styled setup header reopens its editable content", Locations(window).IsExpanded && bili.IsVisible);
             bili.Text = "";
+            Assert("Clearing a client restores the optional channel hint", DirectoryTip(bili).Text.Contains("留空"));
             bool rejected = false;
             try { await window.Operate(ManagerAction.Update); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }
             Assert("Unsaved directory changes cannot update the previous profile", rejected && requested == null);

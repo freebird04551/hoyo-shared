@@ -99,8 +99,8 @@ public sealed partial class MainWindow : Window
     }
     async void Browse(object sender, RoutedEventArgs e) => await Handle(async () =>
     {
-        var editor = (TextBox)((Button)sender).Tag;
-        var dialog = new OpenFolderDialog { Title = "选择" + ((editor.DataContext as ClientField)?.Title ?? "资源目录") };
+        if (sender is not Button { Tag: TextBox editor } button) throw new InvalidOperationException();
+        var dialog = new OpenFolderDialog { Title = System.Windows.Automation.AutomationProperties.GetName(button) };
         if (Directory.Exists(editor.Text)) dialog.InitialDirectory = editor.Text;
         if (dialog.ShowDialog(this) != true) return;
         string directory = dialog.FolderName;

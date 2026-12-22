@@ -18,9 +18,24 @@
             </Style>
             <Style x:Key="BrowseButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                 <Setter Property="Content" Value="选择" />
+                <Setter Property="AutomationProperties.Name" Value="{Binding Tag.(AutomationProperties.Name), RelativeSource={RelativeSource Self}, StringFormat='选择{0}'}" />
                 <Setter Property="Margin" Value="8,0,0,0" />
                 <Setter Property="Padding" Value="12,6,12,6" />
             </Style>
+            <ToolTip x:Key="DirectoryTip" x:Shared="False" DataContext="{Binding PlacementTarget, RelativeSource={RelativeSource Self}}">
+                <TextBlock MaxWidth="440" TextWrapping="Wrap">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Text" Value="{Binding Text}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Text}" Value="">
+                                    <Setter Property="Text" Value="{Binding (AutomationProperties.HelpText)}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </ToolTip>
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel Background="{StaticResource WindowBackground}">
@@ -65,24 +80,26 @@
                 <Border x:Name="directoryCard" Style="{StaticResource Card}">
                     <Expander x:Name="locations" Header="游戏与资源目录" IsExpanded="True">
                         <StackPanel x:Name="setup">
-                            <ItemsControl x:Name="fields">
+                            <ItemsControl x:Name="fields" IsTabStop="False">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <DockPanel Margin="0,0,0,8">
+                                        <DockPanel Margin="0,0,0,8" KeyboardNavigation.TabNavigation="Local">
                                             <TextBlock Text="{Binding Title}" Width="88" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
                                             <Button DockPanel.Dock="Right" Style="{StaticResource BrowseButton}" Tag="{Binding ElementName=editor}" Click="Browse" />
                                             <TextBox x:Name="editor" Text="{Binding Directory, UpdateSourceTrigger=PropertyChanged}" VerticalContentAlignment="Center"
-                                                     ToolTip="选择该服的游戏文件夹，不使用的区服留空。" />
+                                                     TabIndex="0" ToolTip="{StaticResource DirectoryTip}" AutomationProperties.Name="{Binding Title}"
+                                                     AutomationProperties.HelpText="选择该服的游戏文件夹，不使用的区服留空。" />
                                         </DockPanel>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <DockPanel Margin="0,0,0,8">
+                            <DockPanel Margin="0,0,0,8" KeyboardNavigation.TabNavigation="Local">
                                 <TextBlock Text="资源目录" Width="88" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
                                 <Button DockPanel.Dock="Right" Style="{StaticResource BrowseButton}" Tag="{Binding ElementName=work}" Click="Browse" />
-                                <TextBox x:Name="work" VerticalContentAlignment="Center" />
+                                <TextBox x:Name="work" VerticalContentAlignment="Center" TabIndex="0" AutomationProperties.Name="资源目录"
+                                         ToolTip="{StaticResource DirectoryTip}" AutomationProperties.HelpText="{Binding Text, ElementName=resourceHint}" />
                             </DockPanel>
-                            <TextBlock Text="存放共享资源、缓存和校验记录，须与游戏位于同一 NTFS 分区。" FontSize="11" Margin="0,0,0,10"
+                            <TextBlock x:Name="resourceHint" Text="首次请选择与游戏位于同一 NTFS 分区的空目录，用于存放共享资源、缓存和校验记录。" FontSize="11" Margin="0,0,0,10"
                                        TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}" />
                             <WrapPanel>
                                 <Button Content="重新识别" Click="Rediscover" />
