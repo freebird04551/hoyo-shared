@@ -73,7 +73,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             if (Native.TryStat(c.Layout.TransactionFile, confirmPath: true) is not { Links: 1 } file || file.Id != t.FileId)
                 throw new IOException("更新期间事务记录发生变化，已停止操作。");
         }
-        const string invalid = "更新恢复信息无法读取。为保护现有文件，已停止操作，请提供错误日志。";
+        const string invalid = "更新恢复信息无法读取，已停止操作。请保留备份和恢复记录，反馈此错误提示。";
         if (!Guid.TryParseExact(t.Id, "N", out _) || t.Items is not { Count: > 0 } || t.Items.Count > c.Clients.Count)
             throw new IOException(invalid);
         var remaining = c.Clients.ToDictionary(client => client.Id, client => client.Directory);
@@ -289,7 +289,7 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         foreach (var x in t.Items)
         {
             if (Native.DirectoryId(x.Stage) != null || !Prepared(x.Root, t, x, hashes))
-                throw new IOException("无法确认更新后的游戏目录，备份已保留。请提供错误日志。");
+                throw new IOException("无法确认更新后的游戏目录，备份已保留。请保留恢复记录，反馈此错误提示。");
             string? id = BackupIdentity(x);
             if (id != null && !backups.ContainsKey(x.Backup)) Transaction.StageOwner(x.Backup, x.Region, c.GameId);
             // A previous process may already have removed some committed backups.

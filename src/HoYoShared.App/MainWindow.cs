@@ -153,13 +153,13 @@ public sealed partial class MainWindow : Window
         });
     });
 
-    void ShowRecovery(bool? pending)
+    void ShowRecovery(bool? pending, string? failure = null)
     {
         recovery.Visibility = pending == false ? Visibility.Collapsed : Visibility.Visible;
         if (pending == false) return;
-        recovery.Text = pending == true
-            ? "有未完成的更新，请保持游戏和启动器关闭，点击“检查并更新”继续。"
-            : "无法确认更新状态，请保持游戏和启动器关闭，检查资源目录后重新识别。";
+        if (pending == null) recovery.Text = "无法确认更新状态，请保持游戏和启动器关闭，检查资源目录后重新识别。";
+        else if (failure == null) recovery.Text = "有未完成的更新，请关闭游戏和启动器，用原版本点击“检查并更新”继续。";
+        else recovery.Text = "请保持游戏和启动器关闭，保留备份和恢复记录。" + (failure.Length <= 80 ? failure : "详情见任务记录。");
     }
     void ApplyPage(DirectoryPage page)
     {
@@ -305,6 +305,7 @@ public sealed partial class MainWindow : Window
         Append(selected.Game.Name + " · " + task + "…");
         await RunTask(task + "…", async (report, token) =>
         {
+            string? failure = null;
             try
             {
                 var result = await Task.Run(() => OperationExecutor(selected, action, report, token), token);
@@ -312,7 +313,23 @@ public sealed partial class MainWindow : Window
                     versions.Text = await Task.Run(() => DirectoryPage.ReadVersions(current.Fields));
                 return result;
             }
-            finally { if (!closeRequested) ShowRecovery(await Task.Run(selected.Layout.HasRecoveryFiles)); }
+            catch (Exception e) when (action is ManagerAction.Update or ManagerAction.Check or ManagerAction.Verify)
+            {
+                if (e is not OperationCanceledException || !token.IsCancellationRequested) failure = UserMessages.Error(e);
+                throw;
+            }
+            finally
+            {
+                if (!closeRequested)
+                {
+                    var layout = selected.Layout;
+                    var (pending, backups) = await Task.Run(() => (layout.HasRecoveryFiles(),
+                        action == ManagerAction.Update ? layout.HasBackupEntries() : false));
+                    if (pending != true || failure != null || !recovery.IsVisible) ShowRecovery(pending, failure);
+                    if (pending == false && backups != false)
+                        Append((backups == true ? "备份目录仍有内容" : "无法确认备份目录状态") + "，核对前请勿删除：" + layout.BackupDir);
+                }
+            }
         }, result =>
         {
             StatusText.Text = ResultSummary.Status(task, result);

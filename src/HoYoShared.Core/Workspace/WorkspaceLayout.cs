@@ -55,6 +55,13 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
     internal string ObjectPath(string digest) => Paths.Safe(SharedDir, ObjectName(digest));
     public string TransactionFile => Path.Combine(DataDir, "transaction.json");
 
+    public bool? HasBackupEntries()
+    {
+        try { return Native.DirectoryId(BackupDir) != null && Directory.EnumerateFileSystemEntries(BackupDir).Any(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        { return null; }
+    }
+
     // Display hint only. Recovery still validates ownership and contents under the lease.
     public bool? HasRecoveryFiles()
     {

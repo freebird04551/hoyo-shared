@@ -536,12 +536,15 @@ public static class Program
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var saveGate = new ManualResetEventSlim();
             int uiThread = Environment.CurrentManagedThreadId, saveThread = uiThread;
+            string? recoveryError = null;
             window = new MainWindow(root)
             {
                 SoftwareUpdateChecker = _ => release.Task,
+                ShowError = (_, message) => recoveryError = message,
                 SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Workspace.Load(root); },
-                OperationExecutor = (_, action, _, _) => Task.FromResult<OperationResult>(action == ManagerAction.Update
-                    ? new UpdateResult("1", 0, 0, 0) : clean with { PendingTransaction = true })
+                OperationExecutor = (workspace, action, _, _) => Task.FromResult<OperationResult>(
+                    action == ManagerAction.Update && Transaction.Read(workspace.Layout) == null
+                        ? new UpdateResult("1", 0, 0, 0) : clean with { PendingTransaction = true })
             };
             ShowOffscreen(window);
             await Until(() => !window.cancel.IsEnabled && !window.softwareUpdate.IsEnabled);
@@ -553,6 +556,14 @@ public static class Program
                 window.recovery.Text.Contains("检查并更新") && window.StatusText.Text.Contains("未完成的更新")
                 && window.softwareUpdate.ToolTip is string tip && !tip.Contains("下载替换")
                 && File.ReadAllText(settings.Layout.TransactionFile) == "untouched");
+            Click(window.update);
+            await Until(() => recoveryError != null);
+            string blocked = window.recovery.Text;
+            Assert("Rejected recovery keeps the original-version advice instead of suggesting another retry",
+                recoveryError!.Contains("原版本") && blocked.Contains("原版本") && !blocked.Contains("检查并更新")
+                && File.ReadAllText(settings.Layout.TransactionFile) == "untouched");
+            await window.Operate(ManagerAction.Check);
+            Assert("A read-only check cannot undo recovery guidance", window.recovery.Text == blocked);
             File.Delete(settings.Layout.TransactionFile);
             foreach (string name in new[] { "journal.json", "journal.finished", "journal.records", "1.undo", "1.pending" })
             {
@@ -567,8 +578,12 @@ public static class Program
             await Rediscover(window);
             Assert("Invalid recovery paths cannot imply readiness", window.recovery.IsVisible && window.recovery.Text.Contains("无法确认"));
             Directory.Delete(settings.Layout.TransactionFile);
+            string retained = Path.Combine(Directory.CreateDirectory(settings.BackupDir).FullName, "personal.txt");
+            File.WriteAllText(retained, "keep");
             await window.Operate(ManagerAction.Update);
             Assert("Successful recovery removes the warning", !window.recovery.IsVisible && window.StatusText.Text == "检查更新完成");
+            Assert("Retained backups remain visible after progress ends", window.log.Text.Contains(settings.BackupDir)
+                && window.log.Text.Contains("勿删除") && File.ReadAllText(retained) == "keep");
             bool closed = false;
             window.Closed += (_, _) => closed = true;
             await Rediscover(window);
