@@ -26,6 +26,7 @@ internal static class RebuildCheckpointTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "RebuildCheckpoint");
         var entry = Resource();
+        byte[] content = FixtureBytes.Concat(blocks);
         var reversed = entry with { Chunks = [.. entry.Chunks.AsEnumerable().Reverse()] };
         TestRun.Assert(ManifestParser.Validate(reversed).SequenceEqual(entry.Chunks) && reversed.Chunks[0] == entry.Chunks[^1]);
         foreach (bool swapData in new[] { true, false })
@@ -38,7 +39,7 @@ internal static class RebuildCheckpointTests
                 if (inserted != null || !message.StartsWith("校验重建文件：")) return;
                 inserted = swapData ? Directory.EnumerateFiles(fixture.Layout.Rebuild, "*.data").Single() : destination;
                 if (swapData) File.Move(inserted, inserted + ".saved");
-                File.WriteAllBytes(inserted, FixtureBytes.Concat(blocks));
+                File.WriteAllBytes(inserted, content);
                 insertedId = Native.Stat(inserted).Id;
             }, source: Source(fixture.Game));
             tests.Check(swapData ? "Reconstruction refuses a byte-identical replacement of the partial file"
@@ -182,7 +183,7 @@ internal static class RebuildCheckpointTests
         await Task.WhenAll(Enumerable.Range(0, 12).Select(i => scheduler.Run(Path.Combine(root, i + ".bin"), Work, default)));
         tests.Check("Seek-heavy storage serializes disk operations across files", peak == 1 && active == 0);
 
-        byte[] raw = Enumerable.Range(0, 64).SelectMany(_ => blocks.SelectMany(x => x)).ToArray();
+        byte[] raw = FixtureBytes.Concat(Enumerable.Repeat(content, 64));
         using var compressor = new Compressor();
         byte[] encoded = compressor.Wrap(raw).ToArray();
         var chunk = new Chunk { Id = "block", Size = raw.Length, Md5 = Hashes.Digest(raw), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };

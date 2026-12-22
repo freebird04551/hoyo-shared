@@ -14,9 +14,10 @@ internal static class SharedPatchTests
         readonly byte[] executable = Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable");
         readonly string executableId = updated ? "exe-new" : "exe-old";
         public readonly List<(bool IsResource, string Url)> Requests = [];
-        public static byte[] Bytes(bool updated)
+        public static byte[] Bytes(bool updated, bool second = false)
         {
             var bytes = FixtureBytes.Seeded(14531, BlockSize * 8);
+            if (second) bytes[0] ^= 71;
             if (updated)
                 bytes.AsSpan(BlockSize * 2, BlockSize).Fill(137);
             return bytes;
@@ -513,16 +514,15 @@ internal static class SharedPatchTests
             && Hashes.Digest(secondPath) == secondBefore && File.Exists(damagedUndo));
         File.WriteAllBytes(first, Source.Bytes(true));
         Recover(multiple);
-        byte[] secondOld = Source.Bytes(false);
-        secondOld[0] ^= 71;
+        string oldSecondDigest = Hashes.Digest(Source.Bytes(false, second: true));
         tests.Check("A repaired multi-file undo restores both shared objects", Old(multiple, multiIdentity) && multiple.Clients.All(client =>
-            Hashes.Digest(Paths.Safe(client.Directory, multiple.Game.Client(client.Id).DataDirectory + "/StreamingAssets/second.blk")) == Hashes.Digest(secondOld)));
+            Hashes.Digest(Paths.Safe(client.Directory, multiple.Game.Client(client.Id).DataDirectory + "/StreamingAssets/second.blk")) == oldSecondDigest));
         var cold = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ColdPlan"));
         using (var source = new Source(true))
         using (var hashes = new Hashes(Path.Combine(cold.Root, "EmptyHashes"), progress: (_, _) => throw new Exception("Planning read file contents")))
         {
-            var plans = PatchPlanner.Create(cold, new(cold, source.Manifests(cold)), hashes,
-                new Transaction(Guid.NewGuid().ToString("N"), "building", []), default);
+            var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
+            var plans = PatchPlanner.Create(cold, new(cold, source.Manifests(cold)), hashes, transaction, default);
             tests.Check("Cold-cache patch planning performs metadata checks without reading file contents", plans.Count == 1 && plans[0].SourceKey == null);
             foreach (bool oldName in new[] { false, true })
             {
@@ -534,7 +534,7 @@ internal static class SharedPatchTests
                         Md5 = oldName ? plans[0].Previous.Md5 : file.Md5 });
                 }
                 tests.Check("Patch planning avoids additional references to the " + (oldName ? "old" : "new") + " pool name",
-                    PatchPlanner.Create(cold, new(cold, catalog), hashes, new Transaction(Guid.NewGuid().ToString("N"), "building", []), default).Count == 0);
+                    PatchPlanner.Create(cold, new(cold, catalog), hashes, transaction, default).Count == 0);
             }
         }
         var merged = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "Converging"), second: true);
@@ -558,13 +558,14 @@ internal static class SharedPatchTests
             var io = new IoScheduler();
             using var occupied = io.TryReserve(io.Policy.PayloadBytes - 32 * 1024);
             var transaction = new Transaction(Guid.NewGuid().ToString("N"), "building", []);
-            var plans = PatchPlanner.Create(limited, new(limited, source.Manifests(limited)), hashes, transaction, default);
+            var catalog = new ManifestCatalog(limited, source.Manifests(limited));
+            var plans = PatchPlanner.Create(limited, catalog, hashes, transaction, default);
             await patches.Apply(plans, transaction.Id, hashes, io, (_, chunk, write, token) =>
                 write(0, Source.Bytes(true).AsMemory((int)chunk.Offset, chunk.Size), token), () => { }, _ => { }, new StageProgress(_ => { }), default);
             tests.Check("A constrained aggregate budget retains the full-read patch fallback", Hashes.Digest(Resource(limited, "cn")) == NewDigest);
             patches.Finish(transaction.Id, false, () => { });
             tests.Check("The full-read fallback still restores the original shared bytes", Old(limited, limitedIdentity));
-            plans = PatchPlanner.Create(limited, new(limited, source.Manifests(limited)), hashes, transaction, default);
+            plans = PatchPlanner.Create(limited, catalog, hashes, transaction, default);
             tests.Check("An interrupted streamed patch leaves a verified prefix", await TestRun.FailsWithAsync(() =>
                 patches.Apply(plans, transaction.Id, hashes, io, async (_, chunk, write, token) =>
                 {
@@ -625,16 +626,13 @@ internal static class SharedPatchTests
         tests.Check("Snapshot-only journals are rejected with live bytes and undo intact", legacyRejected &&
             Native.Stat(Resource(legacy, "cn")).Id == legacyIdentity && Hashes.Digest(Resource(legacy, "cn")) == legacyBytes &&
             Hashes.Digest(legacyHeader) == snapshot && Directory.EnumerateFiles(legacy.Layout.Patches, "*.undo").Any());
-        byte[] expectedSecond = Source.Bytes(true);
-        expectedSecond[0] ^= 71;
-        string secondDigest = Hashes.Digest(expectedSecond);
+        string secondDigest = Hashes.Digest(Source.Bytes(true, second: true));
         foreach (bool limitedSpace in new[] { false, true })
         {
             var repair = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", limitedSpace ? "ColdRepairSpace" : "ColdRepair"), second: true);
             string firstIdentity = Native.Stat(Resource(repair, "cn")).Id;
             string Second(string client) => Paths.Safe(repair.ClientDirectory(client), repair.Game.Client(client).DataDirectory + "/StreamingAssets/second.blk");
-            byte[] damaged = Source.Bytes(false);
-            damaged[0] ^= 71;
+            byte[] damaged = Source.Bytes(false, second: true);
             damaged[BlockSize] ^= 39;
             File.WriteAllBytes(Second("cn"), damaged);
             File.Delete(repair.Layout.VerificationDatabase);

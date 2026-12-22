@@ -107,7 +107,7 @@ internal static class ChunkRequestTests
         {
             Chunk = new() { Id = "shared", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = bytes.Length };
             const int repeats = 4;
-            string digest = Hashes.Digest(Enumerable.Repeat(bytes, repeats).SelectMany(x => x).ToArray());
+            string digest = Hashes.Digest(FixtureBytes.Concat(Enumerable.Repeat(bytes, repeats)));
             Manifest = new() { Version = "1.0.0", Entries = Enumerable.Range(0, 2).Select(i => new Entry
             {
                 Name = game.Client("cn").DataDirectory + "/StreamingAssets/" + i + ".blk", Size = repeats * bytes.Length, Md5 = digest,

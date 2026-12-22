@@ -413,8 +413,8 @@ internal static class CrashRecoveryTests
         string input = Path.Combine(settings.ClientDirectory(managed ? "global" : "cn"), name);
         FixtureBytes.Write(input, "original");
         if (managed)
-            foreach (var client in settings.ClientsInOrder)
-                (await source.Metadata(client.Info.Id, [], "", default)).Entries.Add(TestFixtures.FileEntry(name, "original"u8.ToArray()));
+            foreach (var client in settings.Clients)
+                source[client.Id].Entries.Add(TestFixtures.FileEntry(name, "original"u8.ToArray()));
         string stage = Path.Combine(settings.Layout.Stage("cn"), "Plugins");
         string outside = Directory.CreateDirectory(Path.Combine(root, "Outside" + managed)).FullName;
         string sentinel = Path.Combine(outside, "local.dll");
