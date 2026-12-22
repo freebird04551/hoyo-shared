@@ -65,16 +65,26 @@ internal sealed class SharedPool(WorkspaceContext context)
     }
     void Repair(IEnumerable<(ClientPath Client, Entry Entry)> group, Hashes hashes)
     {
-        var entries = group.Select(x => (Path: Paths.Safe(x.Client.Directory, x.Entry.Name), x.Entry)).ToArray();
-        using var first = hashes.VerifyForPublish(entries[0].Path, entries[0].Entry)
-            ?? throw new IOException("共享文件校验失败。");
-        foreach (var item in entries.AsSpan(1))
-            if (!hashes.Matches(item.Path, item.Entry)) throw new IOException("共享文件校验失败。");
-        string obj = Publish(first, entries[0].Entry, hashes);
+        var entries = group.Select(x =>
+        {
+            string path = Paths.Safe(x.Client.Directory, x.Entry.Name);
+            var stamp = Native.TryStamp(path, confirmPath: true) ?? throw new IOException("共享文件已丢失：" + path);
+            return (Path: path, x.Entry, Stamp: stamp);
+        }).ToArray();
+        string obj;
+        // An existing pool object may need to replace the first file too. Close its read handle before relinking.
+        using (var first = hashes.VerifyForPublish(entries[0].Path, entries[0].Entry)
+            ?? throw new IOException("共享文件校验失败。"))
+        {
+            foreach (var item in entries.AsSpan(1))
+                if (!hashes.Matches(item.Path, item.Entry)) throw new IOException("共享文件校验失败。");
+            obj = Publish(first, entries[0].Entry, hashes);
+        }
         foreach (var item in entries)
         {
             context.BeforeWrite();
-            hashes.LinkVerified(obj, item.Path, item.Entry);
+            using var source = hashes.VerifyForPublish(obj, item.Entry) ?? throw new IOException("共享来源校验失败。");
+            source.Publish(item.Path, link: true, expectedTarget: item.Stamp);
         }
     }
     public void Collect()

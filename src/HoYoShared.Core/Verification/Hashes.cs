@@ -313,13 +313,13 @@ public sealed class Hashes : IDisposable
             Current();
             return true;
         }
-        public void Publish(string target, bool link, bool replace = true)
+        public void Publish(string target, bool link, bool replace = true, Native.FileStamp? expectedTarget = null)
         {
             if (!verified || published)
                 throw new InvalidOperationException("校验结果不可发布。");
             Current();
             if (link)
-                Native.LinkVerified(source, target, info.Id);
+                Native.LinkVerified(source, target, info.Id, expectedTarget: expectedTarget);
             else
                 Native.MovePrivateFile(source, target, info.Id, replace);
             RememberPublication(target);

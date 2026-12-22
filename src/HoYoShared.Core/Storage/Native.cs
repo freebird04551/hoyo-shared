@@ -241,7 +241,7 @@ public static partial class Native
         return new(stamp.Id, stamp.Fingerprint, s.Length, s.Allocation, s.Links);
     }
     public static void Link(string source, string target) => LinkVerified(source, target, Stat(source).Id);
-    internal static void LinkVerified(string source, string target, string expectedId, bool replace = true)
+    internal static void LinkVerified(string source, string target, string expectedId, bool replace = true, FileStamp? expectedTarget = null)
     {
         if (TryStamp(target, confirmPath: true)?.Id == expectedId) return;
         string tmp = target + "." + Guid.NewGuid().ToString("N") + ".link";
@@ -260,6 +260,9 @@ public static partial class Native
             ConfirmPath(handle, tmp);
             if (Stamp(handle).Id != expectedId)
                 throw new IOException("共享来源在创建硬链接时发生变化。");
+            // Relinking a sibling can change ChangeTime without changing this file's contents.
+            if (expectedTarget != null && TryStamp(target, confirmPath: true)?.ContentStamp != expectedTarget.ContentStamp)
+                throw new IOException("共享目标在校验后发生变化：" + target);
             Rename(handle, target, replace ? 0x41 : 0);
         }
         catch

@@ -72,6 +72,21 @@ internal static class MaintenanceTests
         { Context = { IdleCheck = () => { if (active) throw new IOException("fixture game started"); } } })
             tests.Check("A game started during verification prevents same-version relinking", await TestRun.FailsWithAsync(engine.Update, Expected)
                 && Native.Stat(globalAsset).Id == separateId && Native.Stat(cnAsset).Id != separateId);
+        Native.Copy(globalAsset, cnAsset);
+        var catalog = new ManifestCatalog(settings, new Dictionary<string, Manifest> { ["cn"] = cn, ["global"] = global });
+        var repair = new SharedPool(new(settings, _ => { }, default, source));
+        using (var hashes = new Hashes(Path.Combine(root, "ColdRepair"), progress: (file, read) =>
+        {
+            if (file != global.Entries[1] || read != 0) return;
+            File.Move(cnAsset, cnAsset + ".original");
+            Write(cnAsset, "late data");
+        }))
+            tests.Check("Relinking preserves a first client replaced while checking its peer",
+                Rejected(() => repair.Share(catalog, hashes, cn.Version)) && File.ReadAllText(cnAsset) == "late data");
+        File.Move(cnAsset + ".original", cnAsset, true);
+        await Update(settings, source);
+        tests.Check("An existing pool relinks an independent first client as well as its peer",
+            Native.Stat(cnAsset).Id == Native.Stat(globalAsset).Id && Native.Stat(cnAsset).Links == 3);
 
         var upgrade = SettingsAt("UpgradeGuard");
         await Update(upgrade, source);
