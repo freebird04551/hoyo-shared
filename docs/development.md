@@ -26,6 +26,17 @@ dotnet run --project tests/HoYoShared.UiTests -c Release
 
 常规测试包含真实子进程终止后的恢复验证。管理员终端可执行 `./scripts/Test-LowDisk.ps1`，仅在隔离的小型测试 VHD 中验证真实磁盘已满行为。流程见 [测试与发布](release-acceptance.md)。
 
+## 真实游戏验收清单
+
+在仓库根目录用 Python 3 标准库离线复核 r10 格式的验收记录。脚本只读证据目录，不访问清单中记录的游戏路径。将示例目录换成本轮验收目录。
+
+~~~powershell
+python -B scripts/compare_acceptance.py work/r10-final-f18d0ee-6ac4
+python -B -m unittest discover -s tests -p test_compare_acceptance.py
+~~~
+
+保留采集时的原始大小。对比 `before-inventory.json` 和 `after-inventory.json` 时，仅当两边均为普通目录且路径、修改时间、属性、文件 ID 和链接数一致，才忽略并统计目录大小差异。普通文件大小仍须一致，遇到重解析点或记录缺失即失败。另核对关键文件与各服运行文件的已存 SHA256，以及启动器记录。退出码 0 表示通过，1 表示差异或证据读取失败。
+
 ## 离线性能基准
 
 在 Windows x64 的本地 NTFS 卷上为临时目录留出数 GiB 空间。关闭其他高负载任务，在仓库根目录运行。常规测试不会启动基准。以下示例使用独立的基线源码目录，要求本地 Git 有 `f98f081` 这次提交。该提交在 `11e61ad` 上增加了计量和测试入口。
