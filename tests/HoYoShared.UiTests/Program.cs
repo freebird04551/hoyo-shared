@@ -306,12 +306,18 @@ public static class Program
             Assert("Maintenance remains busy while work is pending", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新三服").IsEnabled);
             Assert("Game maintenance retains its disabled control appearance", ChromeOpacity(Button(window, "保存目录")) == 0.38 && ChromeOpacity(bili) == 0.45);
             Assert("Running tasks block other game pages without disabling cancellation", Descendants<TabItem>(window).Where(x => !x.IsSelected).All(x => !x.IsEnabled) && Button(window, "取消任务").IsEnabled);
+            string detail = "完整校验国际服：2560/3052 文件 · 89.81/146.97 GiB（61.1%） · 处理 3169.4 MiB/s · 约剩 19 秒 · " + new string('a', 150) + ".blk";
+            late!(detail);
+            await Until(() => Footer(window).Text.Contains("已等待"));
+            Assert("Long progress keeps waiting time and stage visible with the full file in the tooltip",
+                Footer(window).Text.StartsWith("已等待") && Footer(window).Text.Contains("完整校验国际服：2560/3052")
+                && !Footer(window).Text.Contains("aaaa") && Footer(window).ToolTip is TextBlock tipText && tipText.Text == detail);
             gate.SetResult();
             await Until(() => !Button(window, "取消任务").IsEnabled);
             Assert("Completion clears the processing footer and leaves the manager open", Footer(window).Text == "检查更新完成" && window.IsVisible);
             string completion = Footer(window).Text;
             late!("stale progress"); await Task.Delay(100);
-            Assert("Old progress cannot overwrite completion", Footer(window).Text == completion);
+            Assert("Old progress cannot overwrite completion", Footer(window).Text == completion && Footer(window).ToolTip == null);
             Assert("Update results stay in the log while file progress does not", taskLog.Text.Contains("共享 1.00 GiB") && !taskLog.Text.Contains("核对官服"));
             mode = "timeout";
             bool networkTimeout = false;
@@ -355,10 +361,11 @@ public static class Program
             var buffer = new ProgressBuffer();
             await Task.WhenAll(Enumerable.Range(0, 4).Select(worker => Task.Run(() => { for (int i = 0; i < 5000; i++) buffer.Report($"worker {worker}: {i}"); })));
             var drained = buffer.Drain(true); buffer.Report("late");
-            Assert("Concurrent progress keeps the latest report and rejects messages after completion", drained?.EndsWith(": 4999") == true && buffer.Drain() == null);
+            Assert("Concurrent progress keeps the latest report and rejects messages after completion", drained?.Summary.EndsWith(": 4999") == true && buffer.Drain() == null);
             var oversized = new ProgressBuffer();
             for (int i = 0; i < 1000; i++) oversized.Report(i + new string('x', 5000));
-            Assert("Oversized progress messages have bounded layout cost", oversized.Drain(true)!.Length <= ProgressBuffer.MaxLineLength + 1);
+            Assert("Oversized progress messages have bounded layout cost",
+                oversized.Drain(true) is { Summary.Length: <= 141, Detail.Length: <= 4097 });
             var picker = Descendants<TabControl>(window).Single();
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
             Locations(window).IsExpanded = true;
@@ -431,7 +438,9 @@ public static class Program
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             var directoryCard = (Border)Locations(window).Parent;
             Assert("Long directory cards retain their full natural height without an internal scrolling crop", directoryCard.Parent is Grid && directoryCard.ActualHeight >= directoryCard.DesiredSize.Height - 1 && double.IsPositiveInfinity(contentScroll.MaxHeight));
+            Assert("Short windows point to offscreen actions", Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text.Contains("向下滚动")));
             contentScroll.ScrollToEnd(); window.UpdateLayout();
+            Assert("Scrolling to the actions clears the downward hint", !Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text.Contains("向下滚动")));
             var logPosition = logCard.TranslatePoint(new Point(0, logCard.ActualHeight), (UIElement)window.Content);
             var footerPosition = Footer(window).TranslatePoint(new Point(0, 0), (UIElement)window.Content);
             Assert("Short windows scroll the whole page to show complete task records", contentScroll.ScrollableHeight > 0 && Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) <= 1 && logPosition.Y < footerPosition.Y);

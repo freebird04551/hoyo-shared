@@ -3,7 +3,7 @@ namespace HoYoShared.App;
 // Keep only live progress; task results are appended to the log separately.
 internal sealed class ProgressBuffer
 {
-    internal const int MaxLineLength = 140;
+    const int MaxLineLength = 140, MaxDetailLength = 4096;
     readonly object gate = new();
     string? latest;
     bool accepting = true;
@@ -12,22 +12,22 @@ internal sealed class ProgressBuffer
     {
         lock (gate)
         {
-            if (!accepting)
-                return;
-            int end = message.IndexOf('\n');
-            var summary = message.AsSpan(0, end < 0 ? message.Length : end).TrimEnd('\r');
-            latest = summary.Length > MaxLineLength ? message[..MaxLineLength] + "…" : message[..summary.Length];
+            if (accepting) latest = message.Length <= MaxDetailLength ? message : message[..MaxDetailLength] + "…";
         }
     }
-    public string? Drain(bool finish = false)
+    public (string Summary, string Detail)? Drain(bool finish = false)
     {
         lock (gate)
         {
             if (finish)
                 accepting = false;
-            string? batch = latest;
+            if (latest is not { } message) return null;
             latest = null;
-            return batch;
+            int end = message.IndexOfAny('\r', '\n');
+            if (end >= 0) message = message[..end];
+            if (message.Length <= MaxLineLength) return (message, message);
+            int split = message.AsSpan(0, MaxLineLength).LastIndexOf(" · ");
+            return (message[..(split > 0 ? split : MaxLineLength)] + "…", message);
         }
     }
 }

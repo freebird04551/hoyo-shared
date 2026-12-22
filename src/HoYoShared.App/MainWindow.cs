@@ -55,7 +55,12 @@ public sealed partial class MainWindow : Window
         void FitLogHeight() => logCard.Height = Math.Max(logCard.MinHeight,
             scroll.ViewportHeight - FixedPageHeight());
         body.SizeChanged += (_, _) => FitLogHeight();
-        scroll.ScrollChanged += (_, e) => { if (e.ViewportHeightChange != 0) FitLogHeight(); };
+        scroll.ScrollChanged += (_, e) =>
+        {
+            if (e.ViewportHeightChange != 0) FitLogHeight();
+            double top = actions.TranslatePoint(default, scroll).Y;
+            scrollHint.Text = top < -1 ? "↑ 向上滚动" : top + actions.ActualHeight > scroll.ViewportHeight + 1 ? "↓ 向下滚动" : "";
+        };
         games.SelectionChanged += async (_, e) =>
         {
             if (e.Source == games && games.SelectedValue is GameDefinition selected && selected.Id != current.Game.Id)

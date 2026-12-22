@@ -32,6 +32,8 @@
                         Margin="8,0,0,0" Click="OpenRelease" Visibility="Collapsed" />
                 <Button x:Name="softwareUpdate" DockPanel.Dock="Right" Content="检查软件更新" Style="{StaticResource LinkButton}"
                         Margin="8,0,0,0" Click="CheckRelease" />
+                <TextBlock x:Name="scrollHint" DockPanel.Dock="Right" FontSize="11" VerticalAlignment="Center"
+                           Foreground="{StaticResource Accent}" ToolTip="滚动页面可查看操作和取消按钮" />
                 <TextBlock Text="●" FontSize="8" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,7,0" />
                 <TextBlock x:Name="StatusText" Text="正在查找游戏…" FontSize="11" TextTrimming="CharacterEllipsis"
                            Foreground="{StaticResource TextSecondary}" />
