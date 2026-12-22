@@ -53,7 +53,6 @@ public static class Program
         window.Show();
     }
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
-    internal static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     internal static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     static Task Rediscover(Window window)
     {
@@ -173,39 +172,36 @@ public static class Program
                 OperationExecutor = (_, _, _, _) => { runs++; return Task.FromResult<OperationResult>(new UpdateResult("mixed", 0, 0, 0)); }
             };
             ShowOffscreen(window);
-            await Until(() => Footer(window).Text == "请设置目录");
+            await Until(() => window.StatusText.Text == "请设置目录");
             Assert("First setup explains the empty resource directory and volume requirement", Descendants<TextBlock>(Locations(window))
                 .Any(t => t.IsVisible && t.Text.Contains("首次") && t.Text.Contains("空目录") && t.Text.Contains("同一 NTFS 分区")));
             foreach (var action in Enum.GetValues<ManagerAction>()) await window.Operate(action);
-            Assert("All maintenance actions require an explicit first save", saves == 0 && runs == 0 && Footer(window).Text.Contains("保存目录"));
+            Assert("All maintenance actions require an explicit first save", saves == 0 && runs == 0 && window.StatusText.Text.Contains("保存目录"));
             Click(Button(window, "保存目录"));
-            await Until(() => Footer(window).Text == "已保存");
+            await Until(() => window.StatusText.Text == "已保存");
             foreach (var (id, path) in detected)
                 File.WriteAllText(Path.Combine(Directory.CreateDirectory(path).FullName, "config.ini"),
                     "[General]\ngame_version=" + (id == "cn" ? "7.3.0" : "7.2.0"));
-            var labels = Descendants<TextBlock>(window).Single(t => t.Name == "versions");
             await window.Operate(ManagerAction.Update);
-            Assert("A mixed update refreshes both client versions without rediscovery", labels.Text == "官服 7.3.0 · 国际服 7.2.0" && saves == 1 && finds == 1);
+            Assert("A mixed update refreshes both client versions without rediscovery", window.versions.Text == "官服 7.3.0 · 国际服 7.2.0" && saves == 1 && finds == 1);
             using (File.Open(Path.Combine(detected["global"], "config.ini"), FileMode.Open, FileAccess.Read, FileShare.None))
                 await window.Operate(ManagerAction.Update);
             Assert("An unreadable version cannot turn a successful update into a failure",
-                labels.Text == "官服 7.3.0 · 国际服 读取失败" && Footer(window).Text == "检查更新完成");
-            var selection = Descendants<TabControl>(window).Single();
+                window.versions.Text == "官服 7.3.0 · 国际服 读取失败" && window.StatusText.Text == "检查更新完成");
             var editor = Descendants<TextBox>(window).First(t => t.DataContext is ClientField);
             string original = editor.Text;
             editor.Text += "-edit";
-            selection.SelectedValue = GameCatalog.Get("starrail");
+            window.games.SelectedValue = GameCatalog.Get("starrail");
             Assert("Declining a game switch keeps unsaved client input", prompts == 1 && finds == 1
-                && Equals(selection.SelectedValue, first.Game) && editor.Text == original + "-edit");
+                && Equals(window.games.SelectedValue, first.Game) && editor.Text == original + "-edit");
             editor.Text = original;
-            var resource = Descendants<TextBox>(window).Single(t => t.Name == "work");
-            resource.Text += "-edit";
+            window.work.Text += "-edit";
             await Rediscover(window);
-            Assert("Declining rediscovery keeps the edited root", prompts == 2 && finds == 1 && resource.Text == first.Root + "-edit");
+            Assert("Declining rediscovery keeps the edited root", prompts == 2 && finds == 1 && window.work.Text == first.Root + "-edit");
             discard = true;
             await Rediscover(window);
             await Rediscover(window);
-            Assert("Accepted discard restores detected input without a second prompt", prompts == 3 && finds == 3 && resource.Text == first.Root);
+            Assert("Accepted discard restores detected input without a second prompt", prompts == 3 && finds == 3 && window.work.Text == first.Root);
             window.Close();
             var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
             Json.Write(settings.Layout.ConfigFile, settings.Config);
@@ -253,8 +249,8 @@ public static class Program
                 }
             };
             ShowOffscreen(window);
-            await Until(() => Footer(window).Text.Contains("就绪"));
-            var contentScroll = Descendants<ScrollViewer>(window).Single(x => x.Content is Grid);
+            await Until(() => window.StatusText.Text.Contains("就绪"));
+            var contentScroll = window.scroll;
             Assert("Expanded setup, actions and the complete log fit when the screen permits", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             var taskLog = Descendants<TextBox>(window).Single(x => x.IsReadOnly);
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
@@ -280,9 +276,8 @@ public static class Program
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             double heightGrowth = window.ActualHeight - normalActualHeight;
             Assert($"Increasing window height expands the task log (window +{heightGrowth:0.#}, log +{taskLog.ActualHeight - normalLogHeight:0.#})", heightGrowth > 1 && taskLog.ActualHeight >= normalLogHeight + heightGrowth - 2);
-            var logCard = Descendants<Border>(window).Single(x => x.Child is DockPanel panel && panel.Children.Contains(taskLog));
-            var pageBody = (Grid)logCard.Parent;
-            Assert("Task records fill the page down to its bottom edge", Math.Abs(logCard.TranslatePoint(new Point(0, logCard.ActualHeight), pageBody).Y - pageBody.ActualHeight) <= 1);
+            Assert("Task records fill the page down to its bottom edge", window.logCard.IsAncestorOf(taskLog)
+                && Math.Abs(window.logCard.TranslatePoint(new Point(0, window.logCard.ActualHeight), window.body).Y - window.body.ActualHeight) <= 1);
             window.Height = normalHeight;
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             Assert("Reducing window height restores the compact task log", Math.Abs(taskLog.ActualHeight - normalLogHeight) <= 2);
@@ -301,16 +296,14 @@ public static class Program
             Assert("Tab visits each directory before its browse button and Shift+Tab reverses the order", header.Focus()
                 && steps.All(s => s.First.MoveFocus(new(FocusNavigationDirection.Next)) && s.Second.IsKeyboardFocused)
                 && steps.Reverse().All(s => s.Second.MoveFocus(new(FocusNavigationDirection.Previous)) && s.First.IsKeyboardFocused));
-            static TextBlock DirectoryTip(TextBox box)
+            Assert("Every directory tooltip shows the current path", browse.Select(b => (TextBox)b.Tag).All(box =>
             {
                 var tip = (ToolTip)box.ToolTip;
                 tip.PlacementTarget = box;
-                return (TextBlock)tip.Content;
-            }
-            Assert("Every directory tooltip shows the current path", browse.Select(b => (TextBox)b.Tag)
-                .All(box => box.Text.Length > 0 && DirectoryTip(box).Text == box.Text));
+                return box.Text.Length > 0 && ((TextBlock)tip.Content).Text == box.Text;
+            }));
             var bili = Descendants<DockPanel>(window).Single(x => x.Children.OfType<TextBlock>().Any(t => t.Text == "B服客户端")).Children.OfType<TextBox>().Single();
-            var pathTip = DirectoryTip(bili);
+            var pathTip = (TextBlock)((ToolTip)bili.ToolTip).Content;
             bili.Text = Path.Combine(root, new string('a', 300), "B服");
             pathTip.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Assert("Long edited paths wrap without losing the final folder", pathTip.Text == bili.Text
@@ -322,7 +315,7 @@ public static class Program
             toggle.Toggle(); window.UpdateLayout();
             Assert("The styled setup header reopens its editable content", Locations(window).IsExpanded && bili.IsVisible);
             bili.Text = "";
-            Assert("Clearing a client restores the optional channel hint", DirectoryTip(bili).Text.Contains("留空"));
+            Assert("Clearing a client restores the optional channel hint", pathTip.Text.Contains("留空"));
             bool rejected = false;
             try { await window.Operate(ManagerAction.Update); } catch (IOException e) when (e.Message.Contains("保存目录")) { rejected = true; }
             Assert("Unsaved directory changes cannot update the previous profile", rejected && requested == null);
@@ -337,62 +330,62 @@ public static class Program
             Json.Write(settings.Layout.ConfigFile, settings.Config);
             bili.Text = settings.ClientDirectory("bili"); Locations(window).IsExpanded = false;
             Click(Button(window, "检查并更新三服"));
-            await Until(() => Footer(window).Text.Contains("核对官服"));
+            await Until(() => window.StatusText.Text.Contains("核对官服"));
             Assert("Maintenance remains busy while work is pending", Button(window, "取消任务").IsEnabled && !Button(window, "检查并更新三服").IsEnabled);
             Assert("Game maintenance retains its disabled control appearance", ChromeOpacity(Button(window, "保存目录")) == 0.38 && ChromeOpacity(bili) == 0.45);
             Assert("Running tasks block other game pages without disabling cancellation", Descendants<TabItem>(window).Where(x => !x.IsSelected).All(x => !x.IsEnabled) && Button(window, "取消任务").IsEnabled);
             string detail = "完整校验国际服：2560/3052 文件 · 89.81/146.97 GiB（61.1%） · 处理 3169.4 MiB/s · 约剩 19 秒 · " + new string('a', 150) + ".blk";
             late!(detail);
-            await Until(() => Footer(window).Text.Contains("已等待"));
+            await Until(() => window.StatusText.Text.Contains("已等待"));
             Assert("Long progress keeps waiting time and stage visible with the full file in the tooltip",
-                Footer(window).Text.StartsWith("已等待") && Footer(window).Text.Contains("完整校验国际服：2560/3052")
-                && !Footer(window).Text.Contains("aaaa") && Footer(window).ToolTip is TextBlock tipText && tipText.Text == detail);
+                window.StatusText.Text.StartsWith("已等待") && window.StatusText.Text.Contains("完整校验国际服：2560/3052")
+                && !window.StatusText.Text.Contains("aaaa") && window.StatusText.ToolTip is TextBlock tipText && tipText.Text == detail);
             gate.SetResult();
             await Until(() => !Button(window, "取消任务").IsEnabled);
-            Assert("Completion clears the processing footer and leaves the manager open", Footer(window).Text == "检查更新完成" && window.IsVisible);
-            string completion = Footer(window).Text;
+            Assert("Completion clears the processing footer and leaves the manager open", window.StatusText.Text == "检查更新完成" && window.IsVisible);
+            string completion = window.StatusText.Text;
             late!("stale progress"); await Task.Delay(100);
-            Assert("Old progress cannot overwrite completion", Footer(window).Text == completion && Footer(window).ToolTip == null);
+            Assert("Old progress cannot overwrite completion", window.StatusText.Text == completion && window.StatusText.ToolTip == null);
             Assert("Update results stay in the log while file progress does not", taskLog.Text.Contains("共享 1.00 GiB") && !taskLog.Text.Contains("核对官服"));
             mode = "timeout";
             bool networkTimeout = false;
             try { await window.Operate(ManagerAction.Check); } catch (OperationCanceledException) { networkTimeout = true; }
-            Assert("Network timeout is not presented as user cancellation", networkTimeout && Footer(window).Text.Contains("操作失败") && !Button(window, "取消任务").IsEnabled);
+            Assert("Network timeout is not presented as user cancellation", networkTimeout && window.StatusText.Text.Contains("操作失败") && !Button(window, "取消任务").IsEnabled);
             mode = "normal";
             await window.Operate(ManagerAction.Usage);
-            Assert("Disk usage remains callable independently", requested == ManagerAction.Usage && Footer(window).Text == "统计占用完成");
+            Assert("Disk usage remains callable independently", requested == ManagerAction.Usage && window.StatusText.Text == "统计占用完成");
             await window.Operate(ManagerAction.ClearCache);
-            Assert("Cache cleanup remains callable independently", requested == ManagerAction.ClearCache && Footer(window).Text == "清理缓存完成");
+            Assert("Cache cleanup remains callable independently", requested == ManagerAction.ClearCache && window.StatusText.Text == "清理缓存完成");
             await window.Operate(ManagerAction.Verify);
-            Assert("Full verification remains callable independently", requested == ManagerAction.Verify && Footer(window).Text.Contains("完整校验通过"));
+            Assert("Full verification remains callable independently", requested == ManagerAction.Verify && window.StatusText.Text.Contains("完整校验通过"));
             ClientCheck bad = new("cn", "1", "1", 10, ["a.blk", "b.blk"]), missing = new("global", "1", null, null, []);
             check = new([bad], false);
             await window.Operate(ManagerAction.Check);
-            Assert("Local check shows the failure count in the footer", Footer(window).Text.Contains("异常 2"));
+            Assert("Local check shows the failure count in the footer", window.StatusText.Text.Contains("异常 2"));
             check = new([missing], false);
             await window.Operate(ManagerAction.Verify);
-            Assert("Missing records never look like successful verification", Footer(window).Text.Contains("无法完整校验"));
+            Assert("Missing records never look like successful verification", window.StatusText.Text.Contains("无法完整校验"));
             check = new([bad, missing], true);
             await window.Operate(ManagerAction.Check);
             Assert("Mixed results prioritize recovery without hiding incomplete checks or failures",
-                Footer(window).Text.StartsWith("有未完成的更新") && Footer(window).Text.Contains("无法完整校验")
-                && Footer(window).Text.Contains("异常 2") && taskLog.Text.Contains("需修复：b.blk"));
+                window.StatusText.Text.StartsWith("有未完成的更新") && window.StatusText.Text.Contains("无法完整校验")
+                && window.StatusText.Text.Contains("异常 2") && taskLog.Text.Contains("需修复：b.blk"));
             mode = "flood";
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Click(Button(window, "检查并更新三服"));
             await floodReady.Task.WaitAsync(TimeSpan.FromSeconds(10));
             bool input = false;
-            await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
-            await Until(() => Footer(window).Text.Contains("30000/30000"));
+            await window.Dispatcher.InvokeAsync(() => input = true, DispatcherPriority.Input);
+            await Until(() => window.StatusText.Text.Contains("30000/30000"));
             string log = taskLog.Text;
             Assert("Thirty thousand messages do not starve UI input", input && watch.Elapsed < TimeSpan.FromSeconds(10));
             Assert("Visible logs stay bounded", log.Length <= PageLog.CharacterLimit && log.Split('\n').Length <= PageLog.LineLimit + 1);
             Assert("Progress bursts do not fill the task log or discard completed summaries", !log.Contains("整理共享资源") && log.Contains("实际占用：1.00 GiB"));
             Click(Button(window, "取消任务"));
             await Until(() => !Button(window, "取消任务").IsEnabled);
-            Assert("Cancellation remains responsive after a message burst", Footer(window).Text == "已取消");
-            completion = Footer(window).Text; late!("late after cancellation"); await Task.Delay(100);
-            Assert("Late progress cannot overwrite cancellation", Footer(window).Text == completion);
+            Assert("Cancellation remains responsive after a message burst", window.StatusText.Text == "已取消");
+            completion = window.StatusText.Text; late!("late after cancellation"); await Task.Delay(100);
+            Assert("Late progress cannot overwrite cancellation", window.StatusText.Text == completion);
             var buffer = new ProgressBuffer();
             await Task.WhenAll(Enumerable.Range(0, 4).Select(worker => Task.Run(() => { for (int i = 0; i < 5000; i++) buffer.Report($"worker {worker}: {i}"); })));
             var drained = buffer.Drain(true); buffer.Report("late");
@@ -401,7 +394,7 @@ public static class Program
             for (int i = 0; i < 1000; i++) oversized.Report(i + new string('x', 5000));
             Assert("Oversized progress messages have bounded layout cost",
                 oversized.Drain(true) is { Summary.Length: <= 141, Detail.Length: <= 4097 });
-            var picker = Descendants<TabControl>(window).Single();
+            var picker = window.games;
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
             Locations(window).IsExpanded = true;
             taskLog.Focus();
@@ -457,7 +450,7 @@ public static class Program
             Click(Button(window, "取消任务"));
             await Until(() => !Button(window, "取消任务").IsEnabled);
             Assert("A late discovery result cannot replace the page after cancellation",
-                Equals(picker.SelectedValue, settings.Game) && window.IsAncestorOf(bili) && Footer(window).Text == "已取消");
+                Equals(picker.SelectedValue, settings.Game) && window.IsAncestorOf(bili) && window.StatusText.Text == "已取消");
             discoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             picker.SelectedValue = GameCatalog.Get("honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -482,9 +475,11 @@ public static class Program
             Assert("Short windows point to offscreen actions", Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text.Contains("向下滚动")));
             contentScroll.ScrollToEnd(); window.UpdateLayout();
             Assert("Scrolling to the actions clears the downward hint", !Descendants<TextBlock>(window).Any(t => t.IsVisible && t.Text.Contains("向下滚动")));
-            var logPosition = logCard.TranslatePoint(new Point(0, logCard.ActualHeight), (UIElement)window.Content);
-            var footerPosition = Footer(window).TranslatePoint(new Point(0, 0), (UIElement)window.Content);
-            Assert("Short windows scroll the whole page to show complete task records", contentScroll.ScrollableHeight > 0 && Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) <= 1 && logPosition.Y < footerPosition.Y);
+            var logPosition = window.logCard.TranslatePoint(new Point(0, window.logCard.ActualHeight), (UIElement)window.Content);
+            var footerPosition = window.StatusText.TranslatePoint(new Point(0, 0), (UIElement)window.Content);
+            var footer = ((DockPanel)window.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom);
+            Assert("Short windows scroll the whole page to show complete task records", footer.IsAncestorOf(window.StatusText)
+                && contentScroll.ScrollableHeight > 0 && Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) <= 1 && logPosition.Y < footerPosition.Y);
             window.Height = longerPageHeight;
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             if (Environment.GetEnvironmentVariable("HOYO_SHARED_LONG_PAGE_PREVIEW") is { Length: > 0 } longPreview)
@@ -494,7 +489,7 @@ public static class Program
             }
             Assert("Game pages keep their logs separate", !taskLog.Text.Contains("实际占用：1.00 GiB"));
             picker.SelectedValue = GameCatalog.Get("genshin");
-            await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled) && Footer(window).Text.Contains("就绪"));
+            await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled) && window.StatusText.Text.Contains("就绪"));
             Assert($"Returning to a shorter game page shrinks excess height ({window.Height:0.#} vs {longerPageHeight:0.#}, scroll {contentScroll.ScrollableHeight:0.#})", window.Height < longerPageHeight || contentScroll.ScrollableHeight > 1);
             Assert("Returning to a game restores its completed results", taskLog.Text.Contains("实际占用：1.00 GiB"));
             double expandedHeight = window.Height;
@@ -516,7 +511,7 @@ public static class Program
                 foreach (var row in Descendants<DockPanel>(window))
                     if (row.Children.OfType<TextBlock>().FirstOrDefault()?.Text is { } label && examples.TryGetValue(label, out string? path))
                         row.Children.OfType<TextBox>().Single().Text = path;
-                Descendants<TextBlock>(window).Single(x => x.FontSize == 11 && x.Text.Contains("官服") && x.Text.Contains("国际服")).Text = "官服 7.2.0 · 国际服 7.2.0 · B服 7.2.0";
+                window.versions.Text = "官服 7.2.0 · 国际服 7.2.0 · B服 7.2.0";
                 taskLog.Text = "";
                 SavePreview(window, preview);
             }
@@ -536,13 +531,12 @@ public static class Program
             };
             ShowOffscreen(window);
             await Until(() => !Button(window, "取消任务").IsEnabled && !Button(window, "检查软件更新").IsEnabled);
-            var warning = Descendants<TextBlock>(window).Single(t => t.Name == "recovery");
-            Assert("Recovery markers prevent readiness on startup", warning.IsVisible && Footer(window).Text != "就绪");
+            Assert("Recovery markers prevent readiness on startup", window.recovery.IsVisible && window.StatusText.Text != "就绪");
             await window.Operate(ManagerAction.Check);
             release.SetResult(new Version(99, 0, 0));
             await Until(() => Button(window, "前往 GitHub").IsVisible);
             Assert("A late software notification preserves recovery guidance even when all files match",
-                warning.Text.Contains("检查并更新") && Footer(window).Text.Contains("未完成的更新")
+                window.recovery.Text.Contains("检查并更新") && window.StatusText.Text.Contains("未完成的更新")
                 && Button(window, "检查软件更新").ToolTip is string tip && !tip.Contains("下载替换")
                 && File.ReadAllText(settings.Layout.TransactionFile) == "untouched");
             File.Delete(settings.Layout.TransactionFile);
@@ -551,26 +545,26 @@ public static class Program
                 string path = Path.Combine(settings.Layout.Patches, name);
                 File.WriteAllText(path, "untouched");
                 await Rediscover(window);
-                Assert("Rediscovery warns without altering " + name, warning.IsVisible && warning.Text.Contains("未完成的更新")
-                    && Footer(window).Text != "就绪" && File.ReadAllText(path) == "untouched");
+                Assert("Rediscovery warns without altering " + name, window.recovery.IsVisible && window.recovery.Text.Contains("未完成的更新")
+                    && window.StatusText.Text != "就绪" && File.ReadAllText(path) == "untouched");
                 File.Delete(path);
             }
             Directory.CreateDirectory(settings.Layout.TransactionFile);
             await Rediscover(window);
-            Assert("Invalid recovery paths cannot imply readiness", warning.IsVisible && warning.Text.Contains("无法确认"));
+            Assert("Invalid recovery paths cannot imply readiness", window.recovery.IsVisible && window.recovery.Text.Contains("无法确认"));
             Directory.Delete(settings.Layout.TransactionFile);
             await window.Operate(ManagerAction.Update);
-            Assert("Successful recovery removes the warning", !warning.IsVisible && Footer(window).Text == "检查更新完成");
+            Assert("Successful recovery removes the warning", !window.recovery.IsVisible && window.StatusText.Text == "检查更新完成");
             bool closed = false;
             window.Closed += (_, _) => closed = true;
             await Rediscover(window);
-            Assert("Rediscovery after recovery restores readiness", Footer(window).Text == "就绪");
+            Assert("Rediscovery after recovery restores readiness", window.StatusText.Text == "就绪");
             Click(Button(window, "保存目录"));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            input = false; await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
+            input = false; await window.Dispatcher.InvokeAsync(() => input = true, DispatcherPriority.Input);
             Assert("Configuration I/O stays off the UI thread", input && saveThread != uiThread);
-            await Until(() => Footer(window).Text.Contains("已等待"));
-            Assert("Silent steps show elapsed waiting rather than fake progress", !Footer(window).Text.Contains("100%"));
+            await Until(() => window.StatusText.Text.Contains("已等待"));
+            Assert("Silent steps show elapsed waiting rather than fake progress", !window.StatusText.Text.Contains("100%"));
             window.Close(); Assert("Closing waits for atomic configuration writes", !closed); saveGate.Set();
             await Until(() => closed); Assert("The window closes automatically after safe completion", closed);
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -581,7 +575,7 @@ public static class Program
                 OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); throw new InvalidOperationException(); }
             };
             window.Closed += (_, _) => closed = true;
-            ShowOffscreen(window); await Until(() => Footer(window).Text.Contains("就绪"));
+            ShowOffscreen(window); await Until(() => window.StatusText.Text.Contains("就绪"));
             var running = window.Operate(ManagerAction.Usage); await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             window.Close(); await running; await Until(() => closed);
             Assert("Closing running maintenance cancels and exits without a second click", closed);
