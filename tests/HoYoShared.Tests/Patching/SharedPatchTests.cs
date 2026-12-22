@@ -13,6 +13,7 @@ internal static class SharedPatchTests
             "YuanShen_Data/Plugins/PCGameSDK.dll", Encoding.UTF8.GetBytes("independent login fixture"));
         readonly byte[] executable = Encoding.UTF8.GetBytes(updated ? "new executable" : "old executable");
         readonly string executableId = updated ? "exe-new" : "exe-old";
+        readonly Dictionary<string, ReadOnlyMemory<byte>> payloads = [];
         public readonly List<(bool IsResource, string Url)> Requests = [];
         public static byte[] Bytes(bool updated, bool second = false)
         {
@@ -22,46 +23,45 @@ internal static class SharedPatchTests
                 bytes.AsSpan(BlockSize * 2, BlockSize).Fill(137);
             return bytes;
         }
-        byte[] ResourceBytes(string client)
+        Chunk Register(byte[] bytes, int offset, int size)
         {
-            byte[] resource = Bytes(updated && !(divergent && client == "global"));
-            return updated && resized ? [.. resource, 123] : resource;
+            var block = bytes.AsMemory(offset, size);
+            string digest = Hashes.DigestMemory(block), id = "resource-" + digest;
+            payloads[id] = block;
+            return new() { Id = id, Offset = offset, Size = size, Md5 = digest, CompressedSize = size };
         }
         public Dictionary<string, Manifest> Manifests(Workspace workspace) =>
             workspace.Clients.ToDictionary(c => c.Id, c => Manifest(c.Id));
         public Manifest Manifest(string client)
         {
-            byte[] resource = ResourceBytes(client);
+            byte[] resource = Bytes(updated && !(divergent && client == "global"));
+            if (updated && resized) resource = [.. resource, 123];
             var chunks = new List<Chunk>();
             int step = updated && moved ? BlockSize / 2 : BlockSize;
             for (int offset = 0; offset < resource.Length; offset += step)
-            {
-                int size = Math.Min(step, resource.Length - offset);
-                string digest = Hashes.DigestMemory(resource.AsMemory(offset, size));
-                chunks.Add(new() { Id = "resource-" + digest, Offset = offset, Size = size, Md5 = digest, CompressedSize = size });
-            }
+                chunks.Add(Register(resource, offset, Math.Min(step, resource.Length - offset)));
             var info = GameCatalog.Get("genshin").Client(client);
             var manifest = new Manifest
             {
                 Version = updated ? "2.0.0" : "1.0.0",
                 Sdk = info.NeedsChannelSdk ? new() { Version = "1.0.0", Url = "https://fixture.mihoyo.com/sdk.zip", Size = sdk.Length, Md5 = Hashes.Digest(sdk) } : null,
-                Entries = [new() { Name = info.DataDirectory + "/StreamingAssets/shared.blk", Size = resource.Length, Md5 = wrongDigest ? new string('a', 32) : Hashes.Digest(resource), Chunks = chunks,
+                Entries = [new() { Name = info.DataDirectory + "/StreamingAssets/shared.blk", Size = resource.Length, Md5 = Hashes.Digest(resource), Chunks = chunks,
                     Download = new() { UrlPrefix = "https://fixture.mihoyo.com/" + client } },
                     TestFixtures.FileEntry(info.Executable, executable, chunkId: executableId)]
             };
             if (second)
             {
-                byte[] bytes = resource.ToArray();
-                if (!converge) bytes[0] ^= 71;
-                var first = chunks[0];
-                string digest = Hashes.DigestMemory(bytes.AsMemory(0, first.Size));
-                manifest.Entries.Insert(1, manifest.Entries[0] with
+                var copy = manifest.Entries[0] with { Name = info.DataDirectory + "/StreamingAssets/second.blk", Chunks = [.. chunks] };
+                if (!converge)
                 {
-                    Name = info.DataDirectory + "/StreamingAssets/second.blk",
-                    Md5 = Hashes.Digest(bytes),
-                    Chunks = [first with { Id = "resource-" + digest, Md5 = digest }, .. chunks.Skip(1)]
-                });
+                    byte[] bytes = resource.ToArray();
+                    bytes[0] ^= 71;
+                    copy.Chunks[0] = Register(bytes, 0, chunks[0].Size);
+                    copy = copy with { Md5 = Hashes.Digest(bytes) };
+                }
+                manifest.Entries.Insert(1, copy);
             }
+            if (wrongDigest) manifest.Entries[0] = manifest.Entries[0] with { Md5 = new string('a', 32) };
             return manifest;
         }
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(Manifest(region));
@@ -72,17 +72,8 @@ internal static class SharedPatchTests
             if (id == "sdk.zip")
                 return Task.FromResult(sdk);
             if (id == executableId) return Task.FromResult(executable);
-            foreach (string client in new[] { "cn", "global" })
-                foreach (var entry in Manifest(client).Entries)
-                    foreach (var chunk in entry.Chunks)
-                        if (chunk.Id == id)
-                        {
-                            byte[] resource = ResourceBytes(client);
-                            if (!converge && entry.Name.EndsWith("/second.blk", StringComparison.Ordinal))
-                                resource[0] ^= 71;
-                            return Task.FromResult(corrupt ? new byte[chunk.Size] : resource.AsSpan((int)chunk.Offset, chunk.Size).ToArray());
-                        }
-            throw new IOException("Unknown fixture request " + id);
+            if (!payloads.TryGetValue(id, out var block)) throw new IOException("Unknown fixture request " + id);
+            return Task.FromResult(corrupt ? new byte[block.Length] : block.ToArray());
         }
     }
     static string Resource(Workspace settings, string client) => Paths.Safe(settings.ClientDirectory(client), settings.Game.Client(client).DataDirectory + "/StreamingAssets/shared.blk");
