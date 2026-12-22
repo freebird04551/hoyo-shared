@@ -219,7 +219,7 @@ public sealed partial class MainWindow : Window
         {
             var latest = await SoftwareUpdateChecker(operation.Token);
             operation.Token.ThrowIfCancellationRequested();
-            bool available = latest > SoftwareUpdates.CurrentVersion;
+            bool available = SoftwareUpdates.IsNewer(latest, SoftwareUpdates.CurrentVersion);
             releasePage.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
             string message = available
                 ? $"发现新版 {latest}（当前 {SoftwareUpdates.CurrentVersion}），可前往 GitHub 查看。"

@@ -163,9 +163,10 @@ public static class Program
             var detected = first.Clients.ToDictionary(c => c.Id, c => c.Directory);
             int saves = 0, runs = 0, finds = 0, prompts = 0;
             bool discard = false;
+            var noUpdate = Task.FromResult(new Version(0, 0, 0));
             window = new MainWindow(first.Root)
             {
-                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
+                SoftwareUpdateChecker = _ => noUpdate,
                 ConfirmDiscard = _ => { prompts++; return discard; },
                 DirectoryFinder = (_, _, _) => { finds++; return new(first.GameId, first.Root, null, detected, []); },
                 SettingsSaver = (_, _, _, _) => { saves++; return first; },
@@ -208,7 +209,7 @@ public static class Program
             await Task.Run(() => CheckOutputFiles(root));
             window = new MainWindow(root)
             {
-                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
+                SoftwareUpdateChecker = _ => noUpdate,
                 ShowError = (_, message) => discoveryError = message,
                 DirectoryFinder = (path, game, token) =>
                 {
@@ -571,7 +572,7 @@ public static class Program
             closed = false;
             window = new MainWindow(root)
             {
-                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
+                SoftwareUpdateChecker = _ => noUpdate,
                 OperationExecutor = async (_, _, _, token) => { started.SetResult(); await Task.Delay(Timeout.Infinite, token); throw new InvalidOperationException(); }
             };
             window.Closed += (_, _) => closed = true;

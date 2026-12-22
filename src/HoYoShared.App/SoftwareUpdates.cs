@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 
 namespace HoYoShared.App;
@@ -9,7 +10,15 @@ internal static class SoftwareUpdates
 {
     internal const string ReleasePage = "https://github.com/freebird04551/hoyo-shared/releases/latest";
     const string InvalidMetadata = "无法读取软件版本信息，请稍后重试。";
-    internal static readonly Version CurrentVersion = Version.Parse(typeof(SoftwareUpdates).Assembly.GetName().Version!.ToString(3));
+    internal static readonly string CurrentVersion = typeof(SoftwareUpdates).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+
+    internal static bool IsNewer(Version latest, string installed)
+    {
+        var parts = installed.Split('-', 2);
+        var current = Version.Parse(parts[0]);
+        return latest > current || latest == current && parts.Length == 2;
+    }
 
     public static async Task<Version> Check(CancellationToken token, HttpMessageHandler? handler = null)
     {
