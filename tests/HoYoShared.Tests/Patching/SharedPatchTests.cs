@@ -1,5 +1,6 @@
 using System.Text;
 using HoYoShared.Core;
+using static TestFixtures;
 
 internal static class SharedPatchTests
 {
@@ -91,8 +92,6 @@ internal static class SharedPatchTests
     static bool Old(Workspace settings, string identity) => settings.Clients.All(client =>
         Native.Stat(Resource(settings, client.Id)).Id == identity && Hashes.Digest(Resource(settings, client.Id)) == OldDigest
         && Paths.Version(client.Directory) == "1.0.0");
-    static void Recover(Workspace settings)
-    { using var engine = TestFixtures.CreateIdleEngine(settings); engine.Transactions.Recover(); }
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
@@ -252,8 +251,7 @@ internal static class SharedPatchTests
         }
         var tampered = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "PostCommitEdit"));
         bool edited = false;
-        using (var source = new Source(true))
-        using (var engine = TestFixtures.CreateIdleEngine(tampered, source, phase =>
+        using (var engine = TestFixtures.CreateIdleEngine(tampered, new Source(true), phase =>
         {
             if (phase != "backup-removed" || edited) return;
             string path = Resource(tampered, "cn");

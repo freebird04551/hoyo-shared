@@ -173,11 +173,7 @@ internal static class ClientUpdateTests
         string tripleRoot = Path.Combine(root, "ThreeClients");
         var triple = TestFixtures.Workspace(tripleRoot, "genshin", "global", "cn", "bili");
         string tripleCn = triple.ClientDirectory("cn"), biliRoot = triple.ClientDirectory("bili");
-        foreach (var client in triple.ClientsInOrder)
-        {
-            Directory.CreateDirectory(Path.Combine(client.Directory, client.Info.DataDirectory));
-            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version=\nchannel={client.Info.Channel}\ncps={client.Info.Cps}\n");
-        }
+        TestFixtures.InitializeClients(triple, "", includeCps: true);
         byte[] login = "independent Bilibili login SDK fixture"u8.ToArray();
         var sdkBytes = TestFixtures.SdkArchive("YuanShen_Data/Plugins/PCGameSDK.dll", login);
         var sdkInfo = new ChannelSdk { Version = "5.0.4", Url = "https://launcher-webstatic.mihoyo.com/sdk.zip",

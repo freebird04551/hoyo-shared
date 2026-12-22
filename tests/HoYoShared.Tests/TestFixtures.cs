@@ -73,13 +73,21 @@ internal static class TestFixtures
         using var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
     });
 
-    public static void InitializeClients(Workspace workspace, string version)
+    public static void InitializeClients(Workspace workspace, string version, bool includeCps = false)
     {
         foreach (var client in workspace.ClientsInOrder)
         {
             Directory.CreateDirectory(Path.Combine(client.Directory, client.Info.DataDirectory));
-            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), $"[General]\ngame_version={version}\nchannel={client.Info.Channel}\n");
+            string config = $"[General]\ngame_version={version}\nchannel={client.Info.Channel}\n";
+            if (includeCps) config += $"cps={client.Info.Cps}\n";
+            File.WriteAllText(Path.Combine(client.Directory, "config.ini"), config);
         }
+    }
+
+    public static void Recover(Workspace settings)
+    {
+        using var engine = CreateIdleEngine(settings);
+        engine.Transactions.Recover();
     }
 
     // The first client has switched, the second is between renames, the rest are untouched.

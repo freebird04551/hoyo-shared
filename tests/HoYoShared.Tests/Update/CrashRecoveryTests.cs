@@ -149,17 +149,17 @@ internal static class CrashRecoveryTests
             prior.Proofs![item.Region].Originals[exe] = "id:" + Native.Stat(Path.Combine(item.Backup, exe)).Id;
         }
         Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 5, ProofDigest = CatalogSignatures.Digest(prior.Proofs!) });
-        using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
+        TestFixtures.Recover(legacy);
         tests.Check("Schema 5 publishes manifests but cannot authorize deletion with identity alone",
             !File.Exists(legacy.Layout.TransactionFile) && prior.Items.All(x => Directory.Exists(x.Backup)
                 && File.Exists(legacy.Layout.Manifest(x.Region))));
         var oldProofs = prior.Proofs!.ToDictionary(x => x.Key, x => x.Value with { ManifestDigest = null });
         Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 4, Proofs = oldProofs, ProofDigest = CatalogSignatures.Digest(oldProofs) });
-        using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
+        TestFixtures.Recover(legacy);
         tests.Check("Version 4 proofs without a target manifest never authorize automatic deletion",
             !File.Exists(legacy.Layout.TransactionFile) && prior.Items.All(x => Directory.Exists(x.Backup)));
         Json.Write(legacy.Layout.TransactionFile, prior with { Schema = 3, Proofs = null, ProofDigest = null });
-        using (var engine = TestFixtures.CreateIdleEngine(legacy)) engine.Transactions.Recover();
+        TestFixtures.Recover(legacy);
         tests.Check("Legacy committed clients keep backups without cleanup evidence", !File.Exists(legacy.Layout.TransactionFile)
             && prior.Items.All(x => File.ReadAllText(Path.Combine(x.Backup, "keep.txt")) == "personal data"));
         var staged = Prepare(Path.Combine(temporaryRoot, "StageSwap"), "genshin");
@@ -217,7 +217,7 @@ internal static class CrashRecoveryTests
                 var identities = settings.ClientsInOrder.ToDictionary(x => x.Info.Id, x => Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id);
                 var reused = settings.Clients.ToDictionary(x => x.Id, x => Native.Stat(Path.Combine(x.Directory, "unchanged.dll")).Id);
                 Interrupt(settings, boundary);
-                using (var engine = TestFixtures.CreateIdleEngine(settings)) engine.Transactions.Recover();
+                TestFixtures.Recover(settings);
                 tests.Check(game.Id + " recovers after a real process kill at " + boundary, settings.ClientsInOrder.All(x => boundary == "committed"
                     ? Paths.Version(x.Directory) == "2.0.0"
                     : Paths.Version(x.Directory) == "1.0.0" && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == identities[x.Info.Id])
