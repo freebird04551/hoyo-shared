@@ -90,7 +90,7 @@ internal static class ChunkCacheAndReadWindowTests
         tests.Check("A large corrupt cache for a tiny block falls back to raw data without a large allocation",
             (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         string localPath = Path.Combine(root, "source.bin"); File.WriteAllBytes(localPath, localBytes);
-        var parts = Enumerable.Range(0, 256).Select(i => new Chunk { Id = "part" + i, Offset = i * 4096, Size = 4096, Md5 = Hashes.DigestMemory(localBytes.AsMemory(i * 4096, 4096)) }).ToList();
+        var parts = Enumerable.Range(0, 256).Select(i => TestFixtures.ChunkAt(localBytes, i * 4096, 4096, "part" + i)).ToList();
         var index = parts.ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(localPath, x.Offset) });
         var plans = TaskReadPlan.Create(index.Keys.ToHashSet(), index, LocalReadPlan.MaxBytes);
         int calls = 0;

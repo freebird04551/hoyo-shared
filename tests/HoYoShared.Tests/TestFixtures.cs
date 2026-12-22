@@ -123,6 +123,9 @@ internal static class TestFixtures
         return entry;
     }
 
+    public static Chunk ChunkAt(byte[] data, int offset, int size, string id = "") =>
+        new() { Id = id, Offset = offset, Size = size, Md5 = Hashes.DigestMemory(data.AsMemory(offset, size)) };
+
     public static Entry FileEntry(string name, byte[] data, string prefix = "https://fixture.mihoyo.com", string? chunkId = null)
     {
         string digest = Hashes.Digest(data);

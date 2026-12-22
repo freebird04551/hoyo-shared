@@ -152,7 +152,7 @@ internal static class CatalogDeltaAndTransferTests
         string workspace = Path.Combine(root, "Mixed");
         var settings = TestFixtures.Workspace(workspace, "genshin", "cn");
         var bytes = FixtureBytes.Seeded(1240, 64 * 4096);
-        var chunks = Enumerable.Range(0, 64).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.DigestMemory(bytes.AsMemory(i * 4096, 4096)) }).ToList();
+        var chunks = Enumerable.Range(0, 64).Select(i => TestFixtures.ChunkAt(bytes, i * 4096, 4096)).ToList();
         var entryMixed = new Entry { Name = "mixed", Size = bytes.Length, Md5 = Hashes.Digest(bytes), Chunks = chunks };
         string target = Path.Combine(workspace, "target");
         using (var reuse = new BlockReuse())

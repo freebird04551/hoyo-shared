@@ -283,8 +283,8 @@ internal static class JournalAndResourceIndexTests
         }
         var mixedSettings = TestFixtures.Workspace(Path.Combine(root, "MixedCheckpoint"), "genshin", "cn");
         var checkedBytes = FixtureBytes.Seeded(712, 22 << 20);
-        var checkedChunks = Enumerable.Range(0, 96).Select(i => new Chunk { Offset = i * 65536L, Size = 65536, Md5 = Hashes.DigestMemory(checkedBytes.AsMemory(i * 65536, 65536)) }).ToList();
-        checkedChunks.AddRange(Enumerable.Range(0, 2).Select(i => new Chunk { Offset = (6L + i * 8) << 20, Size = 8 << 20, Md5 = Hashes.DigestMemory(checkedBytes.AsMemory((6 + i * 8) << 20, 8 << 20)) }));
+        var checkedChunks = Enumerable.Range(0, 96).Select(i => TestFixtures.ChunkAt(checkedBytes, i * 65536, 65536)).ToList();
+        checkedChunks.AddRange(Enumerable.Range(0, 2).Select(i => TestFixtures.ChunkAt(checkedBytes, (6 + i * 8) << 20, 8 << 20)));
         var checkedEntry = new Entry { Name = "mixed", Size = checkedBytes.Length, Md5 = Hashes.Digest(checkedBytes), Chunks = checkedChunks };
         using (var reuse = new BlockReuse())
         {

@@ -59,8 +59,8 @@ internal static class PagePipelineTests
         string root = Path.Combine(temporaryRoot, "PagePipeline");
         var settings = TestFixtures.Workspace(root, "genshin", "cn");
         var saved = FixtureBytes.Seeded(963, 4 * 4096);
-        var chunks = Enumerable.Range(0, 4).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.DigestMemory(saved.AsMemory(i * 4096, 4096)) }).ToList();
-        chunks.Add(new() { Offset = saved.Length, Size = 0, Md5 = Hashes.Digest([]) });
+        var chunks = Enumerable.Range(0, 4).Select(i => TestFixtures.ChunkAt(saved, i * 4096, 4096)).ToList();
+        chunks.Add(TestFixtures.ChunkAt(saved, saved.Length, 0));
         var entry = new Entry { Name = "resumed", Size = saved.Length, Md5 = Hashes.Digest(saved), Chunks = chunks };
         using var reuse = new BlockReuse();
         var store = new RebuildStore(settings, reuse);
