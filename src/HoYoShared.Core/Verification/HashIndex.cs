@@ -44,21 +44,20 @@ internal sealed class HashIndex(string directory) : IDisposable
     public void Prepare(IEnumerable<string> keys)
     {
         if (!(exists ??= File.Exists(files.FilePath))) return;
-        var wanted = keys.Distinct(StringComparer.Ordinal).Where(key => !pending.ContainsKey(key) && !lookups.ContainsKey(key)).Take(LookupLimit).ToArray();
-        if (wanted.Length == 0) return;
+        // Prefetch one scan batch. Get still handles any key not prefetched.
+        var wanted = keys.Where(key => !pending.ContainsKey(key) && !lookups.ContainsKey(key))
+            .Take(VerificationScan.BatchSize).ToHashSet(StringComparer.Ordinal);
+        if (wanted.Count == 0) return;
         try
         {
             var database = Open();
             if (needsSchema) return;
-            foreach (var batch in wanted.Chunk(128))
-            {
-                using var command = database.CreateCommand();
-                command.CommandText = "SELECT digest,size,key FROM hashes WHERE key IN " + SqliteIndex.BindKeys(command, "$k", batch);
-                OperationMetrics.Active.Value?.Query();
-                using var rows = command.ExecuteReader();
-                foreach (string key in batch) CacheLookup(key, null);
-                while (rows.Read()) CacheLookup(rows.GetString(2), ReadHash(rows));
-            }
+            using var command = database.CreateCommand();
+            command.CommandText = "SELECT digest,size,key FROM hashes WHERE key IN " + SqliteIndex.BindKeys(command, "$k", wanted);
+            OperationMetrics.Active.Value?.Query();
+            using var rows = command.ExecuteReader();
+            foreach (string key in wanted) CacheLookup(key, null);
+            while (rows.Read()) CacheLookup(rows.GetString(2), ReadHash(rows));
         }
         catch (SqliteException error) when (SqliteIndex.IsCorrupt(error)) { DiscardCorruptCache(); }
     }

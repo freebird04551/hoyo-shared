@@ -13,17 +13,16 @@ internal static class BatchedVerificationTests
         foreach (var entry in entries) File.WriteAllBytes(Path.Combine(root, entry.Name), bytes);
         foreach (bool seeks in new[] { true, false })
         {
+            var gate = new Lock();
             int active = 0, peak = 0, reads = 0;
             using var hashes = new Hashes(Path.Combine(root, seeks ? "HDD" : "SSD"), progress: (_, read) =>
             {
                 if (read == 0)
                 {
-                    Interlocked.Increment(ref reads);
-                    int now = Interlocked.Increment(ref active), prior;
-                    do { prior = peak; } while (now > prior && Interlocked.CompareExchange(ref peak, now, prior) != prior);
+                    lock (gate) { reads++; peak = Math.Max(peak, ++active); }
                     Thread.Sleep(30);
                 }
-                if (read == bytes.Length) Interlocked.Decrement(ref active);
+                if (read == bytes.Length) lock (gate) active--;
             });
             var messages = new List<string>();
             var scanner = new VerificationScan(hashes, new(_ => ("fixture", seeks)), new(messages.Add));
@@ -199,8 +198,10 @@ internal static class BatchedVerificationTests
         using (var index = new HashIndex(indexData)) { index.Put(special, digest, bytes.Length); index.Put("other", digest, 1); index.Save(); }
         using (var index = new HashIndex(indexData))
         {
-            index.Prepare([special, "missing", special]);
-            tests.Check("Exact batch lookups bind keys and retain missing and pending results", index.Get(special)?.Digest == digest && index.Get("missing") == null);
+            index.Prepare([special, "missing", .. Enumerable.Repeat(special, VerificationScan.BatchSize), "other"]);
+            tests.Check("Exact batch lookups bind keys and retain missing and pending results",
+                index.Cached(special)?.Digest == digest && index.Get(special)?.Digest == digest
+                && index.Get("missing") == null && index.Get("other")?.Size == 1);
             index.Put("missing", digest, 7); index.Prepare(["missing"]);
             tests.Check("A batch cache miss cannot hide a later pending verification result", index.Get("missing")?.Size == 7);
         }

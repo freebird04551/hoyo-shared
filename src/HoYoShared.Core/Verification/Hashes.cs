@@ -6,25 +6,19 @@ using System.Security.Cryptography;
 
 namespace HoYoShared.Core;
 
-public sealed class Hashes : IDisposable
+public sealed class Hashes(string data, CancellationToken token = default, Action<Entry, long>? progress = null) : IDisposable
 {
     public static bool IsDigest(string? value) => value is { Length: 32 }
         && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
-    readonly HashIndex index;
+    readonly HashIndex index = new(data);
     readonly UsnTracker usn = new();
     readonly object gate = new();
     readonly Dictionary<string, VerifiedFile> heldPatches = new(StringComparer.Ordinal);
-    readonly CancellationToken token;
-    readonly Action<Entry, long>? progress;
+    readonly CancellationToken operationToken = token;
+    readonly Action<Entry, long>? reportRead = progress;
     readonly Stopwatch checkpoint = Stopwatch.StartNew();
     internal TimeSpan CheckpointInterval { get; init; } = TimeSpan.FromSeconds(30);
     internal void PrepareKeys(IEnumerable<string> keys) { lock (gate) index.Prepare(keys); }
-    public Hashes(string data, CancellationToken token = default, Action<Entry, long>? progress = null)
-    {
-        this.token = token;
-        this.progress = progress;
-        index = new(data);
-    }
     internal static string DigestMemory(ReadOnlyMemory<byte> data) => Convert.ToHexStringLower(MD5.HashData(data.Span));
     public static string Digest(byte[] data) => Convert.ToHexStringLower(MD5.HashData(data));
     public static string Digest(string path, CancellationToken token = default, Action<long>? progress = null) => ReadDigest(path, token, progress, null, out _);
@@ -96,26 +90,27 @@ public sealed class Hashes : IDisposable
     }
     public bool Matches(string p, Entry e, bool force = false, CancellationToken cancellation = default)
     {
-        token.ThrowIfCancellationRequested();
+        operationToken.ThrowIfCancellationRequested();
         cancellation.ThrowIfCancellationRequested();
         using var held = BorrowHeld(p, e, cancellation);
         if (held != null)
             return held.Check(force);
         var probe = force ? default : usn.Probe(p);
-        if (!force && probe.Key is { } usnKey)
+        if (probe.Key is { } usnKey)
             lock (gate)
                 if (index.Get(usnKey) is { } known)
                     return known.Size == e.Size && known.Digest == e.Md5;
         var before = Native.TryStamp(p);
         if (before == null || before.Length != e.Size)
             return false;
-        lock (gate)
-            if (!force && !probe.Available && ValidateRead(index.Get(before.Fingerprint), p) is { } cached)
-                return cached.Digest == e.Md5;
-        string digest = ReadDigest(p, token, progress == null && !cancellation.CanBeCanceled ? null : read =>
+        if (!force && !probe.Available)
+            lock (gate)
+                if (ValidateRead(index.Get(before.Fingerprint), p) is { } cached)
+                    return cached.Digest == e.Md5;
+        string digest = ReadDigest(p, operationToken, reportRead == null && !cancellation.CanBeCanceled ? null : read =>
         {
             cancellation.ThrowIfCancellationRequested();
-            progress?.Invoke(e, read);
+            reportRead?.Invoke(e, read);
         }, usn, out var stamp, before.Length);
         cancellation.ThrowIfCancellationRequested();
         if (Native.TryStamp(p)?.Fingerprint != before.Fingerprint)
@@ -163,7 +158,7 @@ public sealed class Hashes : IDisposable
     }
     internal VerifiedFile? OpenForVerification(string source, Entry entry, CancellationToken cancellation, bool confirmPath = false)
     {
-        token.ThrowIfCancellationRequested();
+        operationToken.ThrowIfCancellationRequested();
         cancellation.ThrowIfCancellationRequested();
         SafeFileHandle? handle;
         try { handle = Native.TryOpenReadFile(source); }
@@ -229,7 +224,7 @@ public sealed class Hashes : IDisposable
         internal VerifiedFile Borrow(string path, Entry requested, CancellationToken token) => new(owner, file, path, info, requested, stamp, token, this);
         void Current()
         {
-            owner.token.ThrowIfCancellationRequested();
+            owner.operationToken.ThrowIfCancellationRequested();
             cancellation.ThrowIfCancellationRequested();
             // This handle excludes writers. Creating and removing our own links changes ChangeTime.
             if (Native.Stamp(file.SafeFileHandle).ContentStamp != info.ContentStamp || Native.TryStamp(source)?.ContentStamp != info.ContentStamp)
@@ -266,7 +261,7 @@ public sealed class Hashes : IDisposable
         }
         bool CheckCore(bool force)
         {
-            owner.token.ThrowIfCancellationRequested();
+            owner.operationToken.ThrowIfCancellationRequested();
             cancellation.ThrowIfCancellationRequested();
             if (!SizeMatches)
                 return false;
@@ -278,8 +273,8 @@ public sealed class Hashes : IDisposable
                 return verified = match;
             }
             file.Position = 0;
-            string digest = ReadDigest(file, source, owner.token, read =>
-            { cancellation.ThrowIfCancellationRequested(); owner.progress?.Invoke(entry, read); }, owner.usn, out stamp, info.Length);
+            string digest = ReadDigest(file, source, owner.operationToken, read =>
+            { cancellation.ThrowIfCancellationRequested(); owner.reportRead?.Invoke(entry, read); }, owner.usn, out stamp, info.Length);
             Current();
             owner.Remember(info.Fingerprint, digest, info.Length, stamp);
             return verified = digest == entry.Md5;
@@ -305,7 +300,7 @@ public sealed class Hashes : IDisposable
                 throw new InvalidOperationException("文件尚未校验。");
             foreach (string path in paths)
             {
-                owner.token.ThrowIfCancellationRequested();
+                owner.operationToken.ThrowIfCancellationRequested();
                 cancellation.ThrowIfCancellationRequested();
                 if (Native.TryStamp(path, confirmPath: true)?.ContentStamp != info.ContentStamp)
                 { Current(); return false; }
@@ -384,7 +379,7 @@ public sealed class Hashes : IDisposable
         var live = new HashSet<string>();
         foreach (string file in files)
         {
-            token.ThrowIfCancellationRequested();
+            operationToken.ThrowIfCancellationRequested();
             if (Native.TryStat(file, confirmPath: true) is { } info)
             {
                 observed?.Invoke(info);
