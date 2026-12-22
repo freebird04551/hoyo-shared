@@ -240,10 +240,17 @@ internal static class JournalAndResourceIndexTests
         ReplaceDirectory(aliases, 90);
         tests.Check("Directory replacement also invalidates normalized Windows-style paths", await Scan() is ([true, false], 2));
         var record = Record(2, 9, 3, 12, "资源.blk");
-        var parsed = ChangeJournal.Parse(record, "7", 10, 20);
-        tests.Check("USN records retain file identity, parent identity and Unicode names", parsed is [{ Id: "7:9", Parent: "7:3", Name: "资源.blk" }]);
-        tests.Check("Torn and unknown journal layouts fall back to scanning", ChangeJournal.Parse(record.AsSpan(0, record.Length - 1), "7", 10, 20) == null && ChangeJournal.Parse(Record(4, 1, 2, 12, "x"), "7", 10, 20) == null);
-        tests.Check("Out-of-order journal records cannot certify unchanged files", ChangeJournal.Parse(record.Concat(Record(2, 1, 2, 11, "x")).ToArray(), "7", 10, 20) == null);
+        List<FileChange> parsed = [];
+        tests.Check("USN records retain file identity, parent identity and Unicode names",
+            ChangeJournal.TryAppend(record, "7", 10, 20, parsed) && parsed is [{ Id: "7:9", Parent: "7:3", Name: "资源.blk" }]);
+        tests.Check("Consecutive USN batches retain earlier entries and exclude the end cursor",
+            ChangeJournal.TryAppend([.. Record(3, 10, 4, 15, "b"), .. Record(2, 11, 4, 20, "c")], "7", 15, 20, parsed)
+            && parsed is [{ Id: "7:9" }, { Id: "7:10", Parent: "7:4", Name: "b" }]);
+        tests.Check("Torn and unknown journal layouts fall back to scanning",
+            !ChangeJournal.TryAppend(record.AsSpan(0, record.Length - 1), "7", 10, 20, [])
+            && !ChangeJournal.TryAppend(Record(4, 1, 2, 12, "x"), "7", 10, 20, []));
+        tests.Check("Out-of-order journal records cannot certify unchanged files",
+            !ChangeJournal.TryAppend([.. record, .. Record(2, 1, 2, 11, "x")], "7", 10, 20, []));
 
         var large = FixtureBytes.Seeded(158, (8 << 20) + 13);
         using var compressor = new Compressor();

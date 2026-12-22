@@ -12,6 +12,7 @@ internal interface IChangeJournal
 }
 internal sealed class ChangeJournal : IChangeJournal
 {
+    static readonly UnicodeEncoding FileNames = new(false, false, true);
     public JournalPoint? Capture(string root)
     {
         using var handle = Native.OpenJournal(root);
@@ -35,59 +36,51 @@ internal sealed class ChangeJournal : IChangeJournal
         {
             token.ThrowIfCancellationRequested();
             BinaryPrimitives.WriteInt64LittleEndian(query, start);
-            if (!Native.ReadJournal(handle, query, output, out int length) || length < 8)
+            if (!Native.ReadJournal(handle, query, output, out int length) || length < 8 || (bytes += length) > 32 * 1024 * 1024)
                 return null;
             long next = BinaryPrimitives.ReadInt64LittleEndian(output);
-            if (next <= start)
+            if (next <= start || !TryAppend(output.AsSpan(8, length - 8), serial, start, current.Next, result))
                 return null;
-            var changes = Parse(output.AsSpan(8, length - 8), serial, start, current.Next);
-            if (changes == null || (bytes += length) > 32 * 1024 * 1024)
-                return null;
-            result.AddRange(changes);
             start = next;
         }
         var after = Native.JournalPoint(handle);
         return after != null && after.Id == current.Id && after.First <= previous.Next ? result : null;
     }
-    internal static List<FileChange>? Parse(ReadOnlySpan<byte> records, string serial, long first, long end)
+    // On failure the caller discards the entire scan, including earlier batches.
+    internal static bool TryAppend(ReadOnlySpan<byte> records, string serial, long first, long end, List<FileChange> result)
     {
-        var result = new List<FileChange>();
         long lastUsn = first;
-        var encoding = new UnicodeEncoding(false, false, true);
         while (!records.IsEmpty)
         {
             if (records.Length < 8)
-                return null;
+                return false;
             int length = BinaryPrimitives.ReadInt32LittleEndian(records);
             ushort version = BinaryPrimitives.ReadUInt16LittleEndian(records[4..]);
             int minimum = version == 2 ? 60 : version == 3 ? 76 : int.MaxValue;
             if (length < minimum || length > records.Length || length % 8 != 0)
-                return null;
+                return false;
             var record = records[..length];
             int usnOffset = version == 2 ? 24 : 40, nameFields = version == 2 ? 56 : 72;
             long usn = BinaryPrimitives.ReadInt64LittleEndian(record[usnOffset..]);
             int nameBytes = BinaryPrimitives.ReadUInt16LittleEndian(record[nameFields..]), nameOffset = BinaryPrimitives.ReadUInt16LittleEndian(record[(nameFields + 2)..]);
             if (nameBytes % 2 != 0 || nameOffset < minimum || nameOffset > length - nameBytes || usn < lastUsn)
-                return null;
+                return false;
             lastUsn = usn;
             if (usn < end)
             {
                 UInt128 id = version == 2 ? BinaryPrimitives.ReadUInt64LittleEndian(record[8..]) : BinaryPrimitives.ReadUInt128LittleEndian(record[8..]);
                 UInt128 parent = version == 2 ? BinaryPrimitives.ReadUInt64LittleEndian(record[16..]) : BinaryPrimitives.ReadUInt128LittleEndian(record[24..]);
                 string name;
-                try
-                { name = encoding.GetString(record.Slice(nameOffset, nameBytes)); }
-                catch (DecoderFallbackException) { return null; }
-                if (name.Length == 0 || name is "." or "..")
-                    return null;
-                if (name.IndexOfAny(['\\', '/', '\0']) >= 0)
-                    return null;
+                try { name = FileNames.GetString(record.Slice(nameOffset, nameBytes)); }
+                catch (DecoderFallbackException) { return false; }
+                if (name is "" or "." or ".." || name.IndexOfAny(['\\', '/', '\0']) >= 0)
+                    return false;
                 uint reason = BinaryPrimitives.ReadUInt32LittleEndian(record[(usnOffset + 16)..]);
                 result.Add(new(serial + ":" + id, serial + ":" + parent, name, reason));
             }
             records = records[length..];
         }
-        return result;
+        return true;
     }
 }
 public static partial class Native

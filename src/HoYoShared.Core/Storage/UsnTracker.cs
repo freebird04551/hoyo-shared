@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Microsoft.Win32.SafeHandles;
 
 namespace HoYoShared.Core;
@@ -80,11 +81,11 @@ public static partial class Native
     internal static (UInt128 Id, long Usn)? ParseFileUsn(ReadOnlySpan<byte> output)
     {
         if (output.Length < 60) return null;
-        int size = BitConverter.ToInt32(output); ushort version = BitConverter.ToUInt16(output[4..]);
-        if (size > output.Length || size < 60) return null;
-        if (version == 2 && BitConverter.ToInt64(output[24..]) >= 0) return (BitConverter.ToUInt64(output[8..]), BitConverter.ToInt64(output[24..]));
-        if (version == 3 && size >= 76 && BitConverter.ToInt64(output[40..]) >= 0)
-            return (((UInt128)BitConverter.ToUInt64(output[16..]) << 64) | BitConverter.ToUInt64(output[8..]), BitConverter.ToInt64(output[40..]));
-        return null;
+        int size = BitConverter.ToInt32(output);
+        ushort version = BitConverter.ToUInt16(output[4..]);
+        if (size > output.Length || version is not (2 or 3) || size < (version == 2 ? 60 : 76)) return null;
+        long usn = BitConverter.ToInt64(output[(version == 2 ? 24 : 40)..]);
+        UInt128 id = version == 2 ? BitConverter.ToUInt64(output[8..]) : BinaryPrimitives.ReadUInt128LittleEndian(output[8..]);
+        return usn < 0 ? null : (id, usn);
     }
 }
