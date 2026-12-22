@@ -15,8 +15,7 @@ internal static class JournalAndResourceIndexTests
         var low = new MemoryPolicy(() => 0);
         var high = new MemoryPolicy(() => 16L << 30);
         tests.Check("Memory pressure bounds payloads while retaining room for the largest legacy block", low.HotBytes == 16 << 20 && low.PayloadBytes == 128 << 20 && low.Files == 2 && high.PayloadBytes == 512 << 20 && high.Files == 4);
-        byte[] content = new byte[8192];
-        new Random(740).NextBytes(content);
+        var content = FixtureBytes.Seeded(740, 8192);
         string sourcePath = Path.Combine(root, "source");
         FixtureBytes.Write(sourcePath, content);
         byte[] firstBlock = content[..4096], secondBlock = content[4096..];
@@ -246,8 +245,7 @@ internal static class JournalAndResourceIndexTests
         tests.Check("Torn and unknown journal layouts fall back to scanning", ChangeJournal.Parse(record.AsSpan(0, record.Length - 1), "7", 10, 20) == null && ChangeJournal.Parse(Record(4, 1, 2, 12, "x"), "7", 10, 20) == null);
         tests.Check("Out-of-order journal records cannot certify unchanged files", ChangeJournal.Parse(record.Concat(Record(2, 1, 2, 11, "x")).ToArray(), "7", 10, 20) == null);
 
-        byte[] large = new byte[(8 << 20) + 13];
-        new Random(158).NextBytes(large);
+        var large = FixtureBytes.Seeded(158, (8 << 20) + 13);
         using var compressor = new Compressor();
         byte[] encoded = compressor.Wrap(large).ToArray();
         var chunk = new Chunk { Id = "large", Size = large.Length, Md5 = Hashes.Digest(large), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
@@ -284,8 +282,7 @@ internal static class JournalAndResourceIndexTests
             tests.Check("Buffered small writes and concurrent streamed ranges preserve exact file offsets", Hashes.Digest(mixedTarget) == mixedEntry.Md5);
         }
         var mixedSettings = TestFixtures.Workspace(Path.Combine(root, "MixedCheckpoint"), "genshin", "cn");
-        byte[] checkedBytes = new byte[22 << 20];
-        new Random(712).NextBytes(checkedBytes);
+        var checkedBytes = FixtureBytes.Seeded(712, 22 << 20);
         var checkedChunks = Enumerable.Range(0, 96).Select(i => new Chunk { Offset = i * 65536L, Size = 65536, Md5 = Hashes.DigestMemory(checkedBytes.AsMemory(i * 65536, 65536)) }).ToList();
         checkedChunks.AddRange(Enumerable.Range(0, 2).Select(i => new Chunk { Offset = (6L + i * 8) << 20, Size = 8 << 20, Md5 = Hashes.DigestMemory(checkedBytes.AsMemory((6 + i * 8) << 20, 8 << 20)) }));
         var checkedEntry = new Entry { Name = "mixed", Size = checkedBytes.Length, Md5 = Hashes.Digest(checkedBytes), Chunks = checkedChunks };

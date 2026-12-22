@@ -9,8 +9,7 @@ internal static class ProcessingTests
         string root = Path.Combine(temporaryRoot, "Processing");
         Directory.CreateDirectory(root);
         string source = Path.Combine(root, "source.bin"), target = Path.Combine(root, "target.bin");
-        byte[] content = new byte[8 * 1024 * 1024];
-        new Random(73).NextBytes(content);
+        var content = FixtureBytes.Seeded(73, 8 * 1024 * 1024);
         File.WriteAllBytes(source, content); File.WriteAllText(target, "old destination");
         using (var cancellation = new CancellationTokenSource())
         {

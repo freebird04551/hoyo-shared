@@ -7,7 +7,7 @@ internal static class BatchedVerificationTests
     {
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "BatchedVerification"); Directory.CreateDirectory(root);
-        byte[] bytes = new byte[65536]; new Random(919).NextBytes(bytes);
+        var bytes = FixtureBytes.Seeded(919, 65536);
         string digest = Hashes.Digest(bytes);
         var entries = Enumerable.Range(0, 8).Select(i => new Entry { Name = "file" + i, Size = bytes.Length, Md5 = digest }).ToArray();
         foreach (var entry in entries) File.WriteAllBytes(Path.Combine(root, entry.Name), bytes);

@@ -5,8 +5,7 @@ internal static class PagePipelineTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
-        byte[] bytes = new byte[2 * BlockPipeline.PageSize + 123];
-        new Random(958).NextBytes(bytes);
+        var bytes = FixtureBytes.Seeded(958, 2 * BlockPipeline.PageSize + 123);
         var chunk = new Chunk { Size = bytes.Length, Md5 = Hashes.Digest(bytes) };
         var io = new IoScheduler();
         foreach (int fragment in new[] { 4093, 65536 })
@@ -59,8 +58,7 @@ internal static class PagePipelineTests
         }
         string root = Path.Combine(temporaryRoot, "PagePipeline");
         var settings = TestFixtures.Workspace(root, "genshin", "cn");
-        byte[] saved = new byte[4 * 4096];
-        new Random(963).NextBytes(saved);
+        var saved = FixtureBytes.Seeded(963, 4 * 4096);
         var chunks = Enumerable.Range(0, 4).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.DigestMemory(saved.AsMemory(i * 4096, 4096)) }).ToList();
         chunks.Add(new() { Offset = saved.Length, Size = 0, Md5 = Hashes.Digest([]) });
         var entry = new Entry { Name = "resumed", Size = saved.Length, Md5 = Hashes.Digest(saved), Chunks = chunks };

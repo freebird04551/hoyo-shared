@@ -99,19 +99,19 @@ internal static class ChunkRequestTests
 
     sealed class RepeatedSource : Official
     {
-        readonly byte[] bytes = new byte[65536];
+        readonly byte[] bytes = FixtureBytes.Seeded(57, 65536);
         public Chunk Chunk { get; }
         public Manifest Manifest { get; }
         public int Requests;
         public RepeatedSource(GameDefinition game) : base(game)
         {
-            new Random(57).NextBytes(bytes);
             Chunk = new() { Id = "shared", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = bytes.Length };
-            var content = Enumerable.Range(0, 4).SelectMany(_ => bytes).ToArray();
+            const int repeats = 4;
+            string digest = Hashes.Digest(Enumerable.Repeat(bytes, repeats).SelectMany(x => x).ToArray());
             Manifest = new() { Version = "1.0.0", Entries = Enumerable.Range(0, 2).Select(i => new Entry
             {
-                Name = game.Client("cn").DataDirectory + "/StreamingAssets/" + i + ".blk", Size = content.Length, Md5 = Hashes.Digest(content),
-                Chunks = Enumerable.Range(0, 4).Select(part => Chunk with { Offset = part * bytes.Length }).ToList(), Download = new() { UrlPrefix = "https://fixture.mihoyo.com" }
+                Name = game.Client("cn").DataDirectory + "/StreamingAssets/" + i + ".blk", Size = repeats * bytes.Length, Md5 = digest,
+                Chunks = Enumerable.Range(0, repeats).Select(part => Chunk with { Offset = part * bytes.Length }).ToList(), Download = new() { UrlPrefix = "https://fixture.mihoyo.com" }
             }).ToList() };
         }
         public override Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken token) => Task.FromResult(Manifest);

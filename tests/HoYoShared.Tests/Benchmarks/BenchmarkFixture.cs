@@ -71,7 +71,7 @@ internal sealed class BenchmarkFixture(string root, string name, bool stress)
                 foreach (var chunk in file.Chunks)
                 {
                     var (seed, size) = data.Payloads[chunk.Md5];
-                    stream.Write(Dataset.Generate(seed, size));
+                    stream.Write(FixtureBytes.Seeded(seed, size));
                 }
             }
             string version = name == "adopt" ? "0.9.0" : "1.0.0";
@@ -224,12 +224,6 @@ internal sealed class BenchmarkFixture(string root, string name, bool stress)
     {
         public readonly Dictionary<string, Manifest> Manifests = [];
         public readonly Dictionary<string, (int Seed, int Size)> Payloads = [];
-        public static byte[] Generate(int seed, int size)
-        {
-            var bytes = new byte[size];
-            new Random(seed).NextBytes(bytes);
-            return bytes;
-        }
         public Dataset(Workspace workspace, int count, string name, bool alternate)
         {
             Entry Make(string path, int first, int parts, int size, int changedChunks = 0)
@@ -240,7 +234,7 @@ internal sealed class BenchmarkFixture(string root, string name, bool stress)
                 {
                     int seed = first + j;
                     if (alternate && j < changedChunks) seed += 20_000_000;
-                    byte[] bytes = Generate(seed, size);
+                    byte[] bytes = FixtureBytes.Seeded(seed, size);
                     string digest = Hashes.Digest(bytes);
                     Payloads[digest] = (seed, size);
                     hash?.AppendData(bytes);
@@ -311,12 +305,12 @@ internal sealed class BenchmarkFixture(string root, string name, bool stress)
         public override async Task<byte[]> Get(string url, int limit, CancellationToken token)
         {
             var (seed, size) = await Request(url[(url.LastIndexOf('/') + 1)..], token);
-            return Dataset.Generate(seed, size);
+            return FixtureBytes.Seeded(seed, size);
         }
         internal override async Task StreamChunk(Entry entry, Chunk chunk, Func<long, ReadOnlyMemory<byte>, CancellationToken, Task> write, IoScheduler io, CancellationToken token)
         {
             var (seed, size) = await Request(chunk.Id, token);
-            using Stream stream = stress ? new MemoryStream(Dataset.Generate(seed, size)) : new GeneratedStream(seed, size);
+            using Stream stream = stress ? new MemoryStream(FixtureBytes.Seeded(seed, size)) : new GeneratedStream(seed, size);
             await BlockPipeline.Copy(stream, chunk, write, io, token);
         }
     }

@@ -7,8 +7,7 @@ internal static class VerificationTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "Verification");
         Directory.CreateDirectory(root);
-        byte[] content = new byte[5 * 1024 * 1024 + 19];
-        new Random(41).NextBytes(content);
+        var content = FixtureBytes.Seeded(41, 5 * 1024 * 1024 + 19);
         string file = Path.Combine(root, "large.bin");
         File.WriteAllBytes(file, content);
         var entry = new Entry { Name = "large.bin", Size = content.Length, Md5 = Hashes.Digest(content) };

@@ -39,7 +39,7 @@ Expand-Archive -LiteralPath "$run/reference.zip" -DestinationPath "$run/referenc
 Copy-Item -Path tests/HoYoShared.Tests/Benchmarks/*.cs -Destination "$run/reference/tests/HoYoShared.Tests/Benchmarks" -Force
 Copy-Item -LiteralPath src/HoYoShared.Core/Storage/ReadOnlyStream.cs -Destination "$run/reference/tests/HoYoShared.Tests/Benchmarks" -Force
 Copy-Item -LiteralPath src/HoYoShared.Core/Scheduling/OperationMetrics.cs -Destination "$run/reference/src/HoYoShared.Core/Scheduling" -Force
-Copy-Item -LiteralPath tests/HoYoShared.Tests/TestDirectory.cs -Destination "$run/reference/tests/HoYoShared.Tests" -Force
+Copy-Item -LiteralPath tests/HoYoShared.Tests/TestDirectory.cs,tests/HoYoShared.Tests/FixtureBytes.cs -Destination "$run/reference/tests/HoYoShared.Tests" -Force
 dotnet build "$run/reference/tests/HoYoShared.Tests" -c Release
 dotnet build HoYoShared.slnx -c Release
 $tests = "tests/HoYoShared.Tests/bin/Release/net10.0-windows/HoYoShared.Tests.dll"

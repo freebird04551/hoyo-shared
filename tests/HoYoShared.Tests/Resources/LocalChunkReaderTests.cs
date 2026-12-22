@@ -8,7 +8,7 @@ internal static class LocalChunkReaderTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "LocalReader"); Directory.CreateDirectory(root);
         string path = Path.Combine(root, "source.bin");
-        byte[] content = new byte[65536]; new Random(29).NextBytes(content); File.WriteAllBytes(path, content);
+        var content = FixtureBytes.Seeded(29, 65536); File.WriteAllBytes(path, content);
         var handles = new List<SafeFileHandle>();
         int peak = 0;
         using var cancel = new CancellationTokenSource();

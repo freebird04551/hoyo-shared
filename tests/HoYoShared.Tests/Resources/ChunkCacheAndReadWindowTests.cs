@@ -74,7 +74,7 @@ internal static class ChunkCacheAndReadWindowTests
         CacheMaintenance.Run(settings, [], true, default, _ => { });
         tests.Check("Manual cache cleaning handles compressed blocks while preserving unknown names", !File.Exists(current) && File.ReadAllText(unknown) == "keep");
 
-        byte[] localBytes = new byte[1024 * 1024]; new Random(95).NextBytes(localBytes);
+        var localBytes = FixtureBytes.Seeded(95, 1024 * 1024);
         var noisy = TestFixtures.FileEntry("noisy", localBytes[..65536]).Chunks.Single();
         byte[] oversized = compressor.Wrap(localBytes.AsSpan(0, noisy.Size)).ToArray();
         Seed(Path.Combine(root, "Cache"), noisy.Md5, oversized, true);
@@ -187,8 +187,7 @@ internal static class ChunkCacheAndReadWindowTests
                 source.Requests.Count == 0 && first.Span.SequenceEqual(localBytes.AsSpan(0, 4096))
                 && second.Span.SequenceEqual(localBytes.AsSpan(4096, 4096)) && resolver.Reuse.Hot(parts[1]) != null);
         }
-        byte[] large = new byte[ChunkResolver.StreamThreshold];
-        new Random(35).NextBytes(large);
+        var large = FixtureBytes.Seeded(35, ChunkResolver.StreamThreshold);
         string intact = Path.Combine(root, "large-valid");
         File.WriteAllBytes(intact, large);
         var largeFile = TestFixtures.FileEntry("large.blk", large);

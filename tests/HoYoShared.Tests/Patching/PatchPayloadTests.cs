@@ -6,8 +6,7 @@ internal static class PatchPayloadTests
     public static async Task<int> RunAsync(string root)
     {
         var tests = new TestRun();
-        byte[] original = new byte[3 * BlockPipeline.PageSize + 257];
-        new Random(28114).NextBytes(original);
+        var original = FixtureBytes.Seeded(28114, 3 * BlockPipeline.PageSize + 257);
         byte[] target = original.ToArray();
         var old = new List<Chunk>();
         for (int offset = 0; offset < original.Length; offset += 600007)

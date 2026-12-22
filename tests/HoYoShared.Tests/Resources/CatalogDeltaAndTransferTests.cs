@@ -75,8 +75,7 @@ internal static class CatalogDeltaAndTransferTests
         string foreign = Hashes.Digest(database);
         tests.Check("An older foreign database is preserved instead of being discarded as a cache", RefusesCatalog() && Hashes.Digest(database) == foreign);
 
-        byte[] content = new byte[300003];
-        new Random(1230).NextBytes(content);
+        var content = FixtureBytes.Seeded(1230, 300003);
         using (var source = new MemoryStream(content, false))
         using (var stream = new DownloadStream(source, content.Length, TimeSpan.FromSeconds(2), _ => { }, true))
         {
@@ -152,8 +151,7 @@ internal static class CatalogDeltaAndTransferTests
 
         string workspace = Path.Combine(root, "Mixed");
         var settings = TestFixtures.Workspace(workspace, "genshin", "cn");
-        byte[] bytes = new byte[64 * 4096];
-        new Random(1240).NextBytes(bytes);
+        var bytes = FixtureBytes.Seeded(1240, 64 * 4096);
         var chunks = Enumerable.Range(0, 64).Select(i => new Chunk { Offset = i * 4096L, Size = 4096, Md5 = Hashes.DigestMemory(bytes.AsMemory(i * 4096, 4096)) }).ToList();
         var entryMixed = new Entry { Name = "mixed", Size = bytes.Length, Md5 = Hashes.Digest(bytes), Chunks = chunks };
         string partial;

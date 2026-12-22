@@ -117,7 +117,7 @@ internal static class PublicationJournalTests
         tests.Check("Resume append and retirement preserve a substituted journal", refused && File.ReadAllText(path) == "replacement");
 
         string data = Path.Combine(root, "Data"), source = Path.Combine(root, "source"), target = Path.Combine(root, "target");
-        byte[] content = new byte[2 * 1024 * 1024]; new Random(913).NextBytes(content);
+        var content = FixtureBytes.Seeded(913, 2 * 1024 * 1024);
         var entry = new Entry { Name = "payload", Size = content.Length, Md5 = Hashes.Digest(content) };
         File.WriteAllBytes(source, content); File.WriteAllText(target, "original");
         int reads = 0;

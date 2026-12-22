@@ -7,8 +7,7 @@ internal static class PerformanceTuningTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "PerformanceTuning");
         Workspace At(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn");
-        byte[] bytes = new byte[2 << 20];
-        new Random(507).NextBytes(bytes);
+        var bytes = FixtureBytes.Seeded(507, 2 << 20);
         var entry = TestFixtures.FileEntry("payload", bytes, "", "block");
         var settings = At("Ranges");
         using (var reuse = new BlockReuse())
@@ -33,8 +32,7 @@ internal static class PerformanceTuningTests
             session.CloseData();
             tests.Check("Mixed reused and rewritten pages still produce the declared complete file", Hashes.Digest(session.DataPath) == entry.Md5);
         }
-        byte[] large = new byte[8 << 20];
-        new Random(519).NextBytes(large);
+        var large = FixtureBytes.Seeded(519, 8 << 20);
         var retrySettings = At("Retry");
         var largeEntry = TestFixtures.FileEntry("large.bin", large, chunkId: "retry");
         largeEntry.Chunks[0] = largeEntry.Chunks[0] with { CompressedMd5 = largeEntry.Md5 };

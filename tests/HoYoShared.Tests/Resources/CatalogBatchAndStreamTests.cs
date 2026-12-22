@@ -64,8 +64,7 @@ internal static class CatalogBatchAndStreamTests
             tests.Check("A later SQL batch failure rolls back earlier batches and all catalog signatures", failed && db.Read("SELECT count(*) FROM blocks") == "321" && db.Read("SELECT count(*) FROM catalog_files") == "4" && db.Read("SELECT signature FROM catalogs") == before);
         }
 
-        byte[] bytes = new byte[4 * BlockPipeline.PageSize];
-        new Random(1320).NextBytes(bytes);
+        var bytes = FixtureBytes.Seeded(1320, 4 * BlockPipeline.PageSize);
         var chunk = new Chunk { Size = bytes.Length, Md5 = Hashes.Digest(bytes) };
         var io = new IoScheduler();
         using (var source = new OverlapSource(bytes))

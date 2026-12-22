@@ -16,8 +16,7 @@ internal static class SharedPatchTests
         public readonly List<(bool IsResource, string Url)> Requests = [];
         public static byte[] Bytes(bool updated)
         {
-            byte[] bytes = new byte[BlockSize * 8];
-            new Random(14531).NextBytes(bytes);
+            var bytes = FixtureBytes.Seeded(14531, BlockSize * 8);
             if (updated)
                 bytes.AsSpan(BlockSize * 2, BlockSize).Fill(137);
             return bytes;
