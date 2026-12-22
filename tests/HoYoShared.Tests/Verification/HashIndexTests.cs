@@ -22,7 +22,7 @@ internal static class HashIndexTests
             {
                 for (int i = 0; i < 128; i++) index.Put("new" + i, digest, 3, published: true);
                 index.Save();
-                tests.Check("Publishing new fingerprints avoids one SQLite lookup per link", metrics.SqlReads == 0);
+                tests.Check("Publishing new fingerprints avoids one SQLite lookup per link", metrics.SqlReads == 0 && metrics.SqlCommits == 1);
             }
             finally { OperationMetrics.Active.Value = null; }
         }

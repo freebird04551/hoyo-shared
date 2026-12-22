@@ -151,8 +151,7 @@ internal sealed class HashIndex(string directory) : IDisposable
             command.CommandText = "DELETE FROM hashes WHERE key NOT IN (SELECT key FROM live_keys) OR length(digest) != 32 OR digest GLOB '*[^0-9a-f]*' OR size < 0; DROP TABLE live_keys;";
             command.ExecuteNonQuery();
         }
-        transaction.Commit();
-        OperationMetrics.Active.Value?.Committed();
+        OperationMetrics.Commit(transaction);
         needsSchema = false;
         foreach (var item in pending) CacheLookup(item.Key, item.Value);
         pending.Clear(); retained = null;

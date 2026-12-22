@@ -100,8 +100,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             digest.Value = Convert.ToHexStringLower(SHA256.HashData(item.Json));
             command.ExecuteNonQuery();
         }
-        transaction.Commit();
-        OperationMetrics.Active.Value?.Committed();
+        OperationMetrics.Commit(transaction);
         empty = false;
     }
     public void Add(Dictionary<(string, int), List<LocalChunk>> result, Manifest manifest, string root, IReadOnlyCollection<(string, int)> wanted, CancellationToken token, Action<string>? report = null, string label = "查找本地资源", CatalogSignatures? signatures = null)
@@ -188,8 +187,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
             command.Parameters.AddWithValue("$signature", signature);
             command.ExecuteNonQuery();
             token.ThrowIfCancellationRequested();
-            transaction.Commit();
-            OperationMetrics.Active.Value?.Committed();
+            OperationMetrics.Commit(transaction);
             empty = false;
         }
         if (wanted.Count == 0)
@@ -265,8 +263,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         command.Transaction = transaction;
         command.CommandText = "DELETE FROM scans WHERE " + filter;
         command.ExecuteNonQuery();
-        transaction.Commit();
-        OperationMetrics.Active.Value?.Committed();
+        OperationMetrics.Commit(transaction);
     }
     public void Prune(IEnumerable<string> roots)
     {
@@ -287,8 +284,7 @@ internal sealed class ResourceIndex(string directory) : IDisposable
         { command.CommandText = "DELETE FROM catalogs WHERE " + catalogFilter + "; DELETE FROM blocks WHERE root NOT IN (SELECT root FROM catalogs); DELETE FROM catalog_files WHERE root NOT IN (SELECT root FROM catalogs)"; command.ExecuteNonQuery(); }
         if (scans)
         { command.CommandText = "DELETE FROM scans WHERE " + scanFilter; command.ExecuteNonQuery(); }
-        transaction.Commit();
-        OperationMetrics.Active.Value?.Committed();
+        OperationMetrics.Commit(transaction);
     }
     public void Dispose() => connection?.Dispose();
 }

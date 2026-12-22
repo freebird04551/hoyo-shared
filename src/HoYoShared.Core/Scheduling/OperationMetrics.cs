@@ -18,7 +18,11 @@ internal sealed class OperationMetrics
     public void Query() => Interlocked.Increment(ref SqlReads);
     public long FlushCount, FlushTicks, CheckpointWaitTicks, DurableJsonBytes, SqlCommits;
     public double TransactionFlushMs;
-    public void Committed() => Interlocked.Increment(ref SqlCommits);
+    public static void Commit(System.Data.Common.DbTransaction transaction)
+    {
+        transaction.Commit();
+        if (Active.Value is { } metrics) Interlocked.Increment(ref metrics.SqlCommits);
+    }
     public static void Flush(FileStream file)
     {
         var metrics = Active.Value;
