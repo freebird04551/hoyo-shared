@@ -295,7 +295,13 @@ public sealed partial class MainWindow : Window
         Append(selected.Game.Name + " · " + task + "…");
         await RunTask(task + "…", async (report, token) =>
         {
-            try { return await Task.Run(() => OperationExecutor(selected, action, report, token), token); }
+            try
+            {
+                var result = await Task.Run(() => OperationExecutor(selected, action, report, token), token);
+                if (result is UpdateResult && !closeRequested)
+                    versions.Text = await Task.Run(() => DirectoryPage.ReadVersions(current.Fields));
+                return result;
+            }
             finally { if (!closeRequested) ShowRecovery(await Task.Run(selected.Layout.HasRecoveryFiles)); }
         }, result =>
         {

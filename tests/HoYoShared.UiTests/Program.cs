@@ -175,6 +175,16 @@ public static class Program
             Assert("All maintenance actions require an explicit first save", saves == 0 && runs == 0 && Footer(window).Text.Contains("保存目录"));
             Click(Button(window, "保存目录"));
             await Until(() => Footer(window).Text == "已保存");
+            foreach (var (id, path) in detected)
+                File.WriteAllText(Path.Combine(Directory.CreateDirectory(path).FullName, "config.ini"),
+                    "[General]\ngame_version=" + (id == "cn" ? "7.3.0" : "7.2.0"));
+            var labels = Descendants<TextBlock>(window).Single(t => t.Name == "versions");
+            await window.Operate(ManagerAction.Update);
+            Assert("A mixed update refreshes both client versions without rediscovery", labels.Text == "官服 7.3.0 · 国际服 7.2.0" && saves == 1 && finds == 1);
+            using (File.Open(Path.Combine(detected["global"], "config.ini"), FileMode.Open, FileAccess.Read, FileShare.None))
+                await window.Operate(ManagerAction.Update);
+            Assert("An unreadable version cannot turn a successful update into a failure",
+                labels.Text == "官服 7.3.0 · 国际服 读取失败" && Footer(window).Text == "检查更新完成");
             var selection = Descendants<TabControl>(window).Single();
             var editor = Descendants<TextBox>(window).First(t => t.DataContext is ClientField);
             string original = editor.Text;
