@@ -10,6 +10,7 @@ internal static class TaskReadPlan
 {
     public static Dictionary<(string, int), LocalReadPlan> Create(IReadOnlySet<(string Md5, int Size)> wanted, IReadOnlyDictionary<(string, int), List<LocalChunk>> index, int maximum)
     {
+        if (index.Count == 0 || wanted.Count == 0) return [];
         var locations = wanted.Where(key => key.Size > 0 && key.Size <= maximum)
             .Select(key => index.GetValueOrDefault(key) is [var first, ..] ? (Key: key, Source: first) : default)
             .Where(item => item.Source != null);
