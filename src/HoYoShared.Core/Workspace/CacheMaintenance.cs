@@ -35,7 +35,7 @@ internal static class CacheMaintenance
         string packages = Paths.Safe(settings.CacheDir, WorkspaceLayout.SdkFolder);
         if (Directory.Exists(packages))
         {
-            var keepSdk = manifests.Select(x => x.Sdk).OfType<ChannelSdk>().Select(sdk => sdk.Md5).ToHashSet(StringComparer.Ordinal);
+            var keepSdk = manifests.SelectMany(x => x.Packages).Select(sdk => sdk.Md5).ToHashSet(StringComparer.Ordinal);
             foreach (string path in Directory.EnumerateDirectories(packages))
             {
                 token.ThrowIfCancellationRequested();

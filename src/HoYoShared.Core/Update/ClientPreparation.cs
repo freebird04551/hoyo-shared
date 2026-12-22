@@ -27,6 +27,8 @@ internal sealed class ClientPreparation(WorkspaceContext context, ResourcePrepar
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "game_version", latest.Version }, { "downloading_mode", "" }, { "channel", client.Channel }, { "sub_channel", "0" }, { "cps", client.Cps } };
         if (latest.Sdk?.Version is { } sdkVersion)
             values["sdk_version"] = sdkVersion;
+        foreach (var (id, plugin) in latest.Plugins)
+            values[$"plugin_{id}_version"] = plugin.Version;
         values["game_biz"] = client.RecordBiz;
         bool general = true;
         var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

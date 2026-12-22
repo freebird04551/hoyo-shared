@@ -50,6 +50,10 @@ public sealed class Engine : IDisposable
         IReadOnlyList<PatchPlan> applied = [];
         if (!readiness.Values.All(value => value) || transaction != null)
         {
+            foreach (var client in c.Clients.Where(x => !readiness[x.Id]))
+                foreach (var plugin in catalog[client.Id].Plugins.Values)
+                    if (plugin.Files.Any(f => !hashes.Matches(Paths.Safe(client.Directory, f.Name), f)))
+                        await sdkCache.ResolvePackage(plugin, Context.Log, ct, plugin: true);
             OperationMetrics.Active.Value?.Next("transaction");
             transaction = Transactions.Begin(readiness, transaction);
             OperationMetrics.Active.Value?.Next("patchPlan");
@@ -92,7 +96,8 @@ public sealed class Engine : IDisposable
             var config = Paths.ReadConfig(client.Directory);
             return config.GetValueOrDefault("game_version", "") == manifest.Version
                 && config.GetValueOrDefault("channel", "") == client.Info.Channel
-                && (manifest.Sdk == null || config.GetValueOrDefault("sdk_version", "") == manifest.Sdk.Version);
+                && (manifest.Sdk == null || config.GetValueOrDefault("sdk_version", "") == manifest.Sdk.Version)
+                && manifest.Plugins.All(p => config.GetValueOrDefault($"plugin_{p.Key}_version") == p.Value.Version);
         }
         Context.Log("核对本地资源与官方清单…");
         var readiness = new Dictionary<string, bool>();

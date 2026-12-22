@@ -135,7 +135,7 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
             yield return file;
         }
         var sdkCache = new SdkPackageCache(context.Official, c.CacheDir, c.Game);
-        foreach (var sdk in metadata.Values.Select(x => x.Sdk).OfType<ChannelSdk>())
+        foreach (var sdk in metadata.Values.SelectMany(x => x.Packages))
             foreach (var file in sdk.Files)
                 yield return sdkCache.FilePath(sdk, file);
     }

@@ -10,15 +10,17 @@ internal sealed class ManifestCatalog(Workspace workspace, IReadOnlyDictionary<s
     readonly Dictionary<string, Manifest?> installed = [];
     readonly Dictionary<Manifest, CatalogSignatures> signatures = new(ReferenceEqualityComparer.Instance);
     Dictionary<string, Entry>? downloads;
-    readonly Dictionary<string, HashSet<string>> sdkFiles = [];
+    readonly Dictionary<string, Dictionary<string, ChannelSdk>> packages = [];
     public IReadOnlyDictionary<string, Entry> Downloads => downloads ??=
-        manifests["cn"].Entries.ToDictionary(e => workspace.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
+        manifests["cn"].Entries.Where(e => e.Category != "launcher-plugin")
+            .ToDictionary(e => workspace.Game.Normalize(e.Name), StringComparer.OrdinalIgnoreCase);
     public ChannelSdk? Sdk(string region, string path)
     {
-        if (manifests[region].Sdk is not { } sdk) return null;
-        if (!sdkFiles.TryGetValue(region, out var names))
-            sdkFiles.Add(region, names = sdk.Files.Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
-        return names.Contains(path) ? sdk : null;
+        if (!packages.TryGetValue(region, out var names))
+            packages.Add(region, names = manifests[region].Packages
+                .SelectMany(package => package.Files, (package, file) => (file.Name, package))
+                .ToDictionary(x => x.Name, x => x.package, StringComparer.OrdinalIgnoreCase));
+        return names.GetValueOrDefault(path);
     }
 
     public IReadOnlyDictionary<string, Manifest> Manifests => manifests;

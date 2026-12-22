@@ -156,7 +156,6 @@ public class Official : IDisposable
         string version = build.GetProperty("tag").GetString()!;
         if (string.IsNullOrWhiteSpace(version) || version != branch.GetProperty("tag").GetString())
             throw new IOException("官方版本正在切换，请稍后重试。");
-        List<Entry> entries = [];
         var (wanted, fullOnly) = SophonCategories.Select(branch, languages, game.HasAudioPackages);
         var manifests = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var item in build.GetProperty("manifests").EnumerateArray())
@@ -167,7 +166,7 @@ public class Official : IDisposable
         }
         if (manifests.Count != wanted.Count)
             throw new InvalidDataException("官方清单分类缺失或路径重复。");
-        var cachedManifests = new List<string>(manifests.Count);
+        var result = new Manifest { Version = version, FullOnlyCategories = fullOnly };
         async Task<(string CacheName, List<Entry> Entries)> ReadCategory(KeyValuePair<string, JsonElement> manifest)
         {
             var (category, item) = manifest;
@@ -204,32 +203,85 @@ public class Official : IDisposable
         foreach (var batch in manifests.Chunk(6))
             foreach (var (cacheName, files) in await Task.WhenAll(batch.Select(ReadCategory)))
             {
-                cachedManifests.Add(cacheName);
-                entries.AddRange(files);
+                result.CachedManifests.Add(cacheName);
+                result.Entries.AddRange(files);
             }
-        if (entries.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
-            throw new InvalidDataException("官方清单分类缺失或路径重复。");
-        ChannelSdk? sdk = null;
+        var targets = new Dictionary<string, int>(result.Entries.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (index, entry) in result.Entries.Index())
+            if (!targets.TryAdd(entry.Name, index))
+                throw new InvalidDataException("官方清单分类缺失或路径重复。");
         if (client.NeedsChannelSdk)
         {
             using var sdkDoc = JsonDocument.Parse(await Get($"https://{host}/hyp/hyp-connect/api/getGameChannelSDKs?launcher_id={launcher}&game_ids%5B%5D={client.GameId}&channel=14&sub_channel=0", MaxApiBytes, ct));
             var candidates = ApiData(sdkDoc).GetProperty("game_channel_sdks").EnumerateArray().Where(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).ToList();
             if (candidates is not [var info])
                 throw new IOException("B服官方渠道 SDK 信息缺失，已停止更新。");
-            var pkg = info.GetProperty("channel_sdk_pkg");
-            sdk = new() { Version = info.GetProperty("version").GetString()!, Url = pkg.GetProperty("url").GetString()!, Md5 = pkg.GetProperty("md5").GetString()!.ToLowerInvariant(), Size = long.Parse(pkg.GetProperty("size").ToString()), PkgVersionFileName = info.GetProperty("pkg_version_file_name").GetString()! };
-            ValidateUrl(new Uri(sdk.Url));
-            if (!sdk.HasValidArchiveInfo)
-                throw new InvalidDataException("B服 SDK 校验信息无效。");
+            var sdk = ReadPackage(info, info.GetProperty("channel_sdk_pkg")) with
+            { PkgVersionFileName = info.GetProperty("pkg_version_file_name").GetString()! };
+            result = result with { Sdk = sdk };
         }
-        return new()
+        await ApplyPlugins(result, client, targets, ct);
+        return result;
+    }
+
+    static ChannelSdk ReadPackage(JsonElement info, JsonElement pkg)
+    {
+        var package = new ChannelSdk
         {
-            Version = version,
-            Entries = entries,
-            CachedManifests = cachedManifests,
-            FullOnlyCategories = fullOnly,
-            Sdk = sdk
+            Version = info.GetProperty("version").GetString() ?? "",
+            Url = pkg.GetProperty("url").GetString() ?? "",
+            Md5 = pkg.GetProperty("md5").ToString().ToLowerInvariant(),
+            Size = long.TryParse(pkg.GetProperty("size").ToString(), out long size) ? size : 0
         };
+        if (!package.HasValidArchiveInfo || !Uri.TryCreate(package.Url, UriKind.Absolute, out var uri))
+            throw new InvalidDataException("官方组件下载信息无效。");
+        ValidateUrl(uri);
+        return package;
+    }
+
+    async Task ApplyPlugins(Manifest manifest, ClientInfo client, Dictionary<string, int> targets, CancellationToken ct)
+    {
+        string url = $"https://{client.ApiHost}/hyp/hyp-connect/api/getGamePlugins?launcher_id={client.LauncherId}&game_ids%5B%5D={client.GameId}";
+        using var plugins = JsonDocument.Parse(await Get(url, MaxApiBytes, ct));
+        const string error = "官方插件信息无效或文件冲突，已停止更新。";
+        var releases = ApiData(plugins).GetProperty("plugin_releases");
+        bool matched = false;
+        foreach (var release in releases.EnumerateArray())
+        {
+            var game = release.GetProperty("game");
+            if (game.GetProperty("id").GetString() != client.GameId) continue;
+            if (game.GetProperty("biz").GetString() != client.Biz) throw new InvalidDataException(error);
+            matched = true;
+            foreach (var plugin in release.GetProperty("plugins").EnumerateArray())
+            {
+                var pkg = plugin.GetProperty("plugin_pkg");
+                // Installers such as DirectX are owned by the launcher. Never run package commands.
+                if (!pkg.TryGetProperty("command", out var command) || command.ValueKind != JsonValueKind.String)
+                    throw new InvalidDataException(error);
+                if (!command.ValueEquals("")) continue;
+                string id = plugin.GetProperty("plugin_id").GetString() ?? "";
+                var package = ReadPackage(plugin, pkg);
+                if (id.Length is 0 or > 64 || !id.All(char.IsAsciiLetterOrDigit)
+                    || !Version.TryParse(package.Version, out var version) || version.ToString() != package.Version
+                    || !manifest.Plugins.TryAdd(id, package))
+                    throw new InvalidDataException(error);
+                using var validation = JsonDocument.Parse(pkg.GetProperty("validation").GetString()!);
+                if (validation.RootElement.GetArrayLength() is 0 or > 5000) throw new InvalidDataException(error);
+                foreach (var item in validation.RootElement.EnumerateArray())
+                {
+                    string name = item.GetProperty("path").ToString().Replace('\\', '/');
+                    string md5 = item.GetProperty("md5").ToString().ToLowerInvariant();
+                    if (!targets.Remove(name, out int index) || name.Equals("config.ini", StringComparison.OrdinalIgnoreCase)
+                        || !Hashes.IsDigest(md5) || !long.TryParse(item.GetProperty("size").ToString(), out long size)
+                        || size is <= 0 or > ChannelSdk.MaxArchiveBytes)
+                        throw new InvalidDataException(error);
+                    var entry = new Entry { Name = manifest.Entries[index].Name, Size = size, Md5 = md5, Category = "launcher-plugin" };
+                    manifest.Entries[index] = entry;
+                    package.Files.Add(entry);
+                }
+            }
+        }
+        if (!matched && releases.GetArrayLength() != 0) throw new InvalidDataException(error);
     }
     public void Dispose() => http.Dispose();
 }

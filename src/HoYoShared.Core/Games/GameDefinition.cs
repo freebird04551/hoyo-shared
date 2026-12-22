@@ -19,7 +19,7 @@ public sealed record GameDefinition(string Id, string Name, string DirectoryName
 
     public bool CanShare(Entry file)
     {
-        if (file.Category == "channel-sdk")
+        if (file.Category is "channel-sdk" or "launcher-plugin")
             return false;
         string path = Normalize(file.Name);
         if (!path.StartsWith("DATA/StreamingAssets/", StringComparison.OrdinalIgnoreCase) || path.StartsWith("DATA/StreamingAssets/MiHoYoSDKRes/", StringComparison.OrdinalIgnoreCase))

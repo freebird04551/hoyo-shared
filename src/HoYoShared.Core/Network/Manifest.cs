@@ -50,6 +50,9 @@ public sealed record Manifest
     public List<string> FullOnlyCategories { get; init; } = [];
     public List<string> CachedManifests { get; init; } = [];
     public ChannelSdk? Sdk { get; init; }
+    // Installed entries already contain the effective digests. Package URLs are only needed during update.
+    internal Dictionary<string, ChannelSdk> Plugins { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<ChannelSdk> Packages => Sdk == null ? Plugins.Values : Plugins.Values.Append(Sdk);
     [JsonIgnore]
     public IEnumerable<Entry> Files
     {
