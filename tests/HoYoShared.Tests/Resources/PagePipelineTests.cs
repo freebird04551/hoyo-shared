@@ -33,11 +33,9 @@ internal static class PagePipelineTests
                     () => BlockPipeline.Copy(input, chunk, (_, _, _) => { writes++; return Task.CompletedTask; }, io, cancel.Token));
                 tests.Check("Cancellation at fragment " + cancelRead + " stops before a destination write", stopped && writes == 0);
             }
-        using (var input = new Fragmented(bytes.Concat(new byte[] { 9 }).ToArray(), 65536))
-        {
+        using (var input = new Fragmented([.. bytes, 9], 65536))
             tests.Check("Coalesced reads retain the extra-output guard", await TestRun.FailsWithAsync<InvalidDataException>(
                 () => BlockPipeline.Copy(input, chunk, (_, _, _) => Task.CompletedTask, io, default)));
-        }
         using (var input = new Fragmented(bytes, 65536))
         {
             var failure = new IOException("fixture destination failed");
@@ -46,10 +44,8 @@ internal static class PagePipelineTests
                     error => error is BlockWriteFailure && ReferenceEquals(error.InnerException, failure)));
         }
         using (var input = new Fragmented(bytes, 65536))
-        {
             tests.Check("Coalescing retains the complete raw-block digest check", await TestRun.FailsWithAsync<InvalidDataException>(
                 () => BlockPipeline.Copy(input, chunk with { Md5 = new string('0', 32) }, (_, _, _) => Task.CompletedTask, io, default)));
-        }
         string root = Path.Combine(temporaryRoot, "PagePipeline");
         var settings = TestFixtures.Workspace(root, "genshin", "cn");
         var saved = FixtureBytes.Seeded(963, 4 * 4096);
@@ -81,12 +77,5 @@ internal static class PagePipelineTests
             tests.Check("One hash context resets across valid, damaged and empty resume blocks", valid == 3 * 4096 && resumed.Contains(0) && !resumed.Contains(1) && resumed.Contains(2) && resumed.Contains(3) && resumed.Contains(4));
         }
         return tests.Passed;
-    }
-    sealed class Fragmented(byte[] bytes, int maximum) : MemoryStream(bytes, false)
-    {
-        int reads;
-        public Action<int>? ReadCompleted { get; init; }
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
-        { int count = await base.ReadAsync(buffer[..Math.Min(maximum, buffer.Length)], token); ReadCompleted?.Invoke(++reads); return count; }
     }
 }

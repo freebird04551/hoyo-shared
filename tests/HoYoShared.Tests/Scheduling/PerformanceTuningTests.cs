@@ -240,8 +240,10 @@ internal static class PerformanceTuningTests
         readonly byte[][] data = Enumerable.Range(0, 12).Select(i => FixtureBytes.Seeded(600 + i, 8192)).ToArray();
         readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         readonly bool fail;
-        int active, peak;
-        public int Active => active; public int Peak => peak; public bool BeyondInitial;
+        readonly Lock gate = new();
+        public int Active { get; private set; }
+        public int Peak { get; private set; }
+        public bool BeyondInitial;
         public Entry Entry { get; }
         public SlowHead(GameDefinition game, bool fail) : base(game)
         {
@@ -250,10 +252,7 @@ internal static class PerformanceTuningTests
         }
         public override async Task<byte[]> Get(string url, int limit, CancellationToken token)
         {
-            int current = Interlocked.Increment(ref active);
-            int observed;
-            do
-            { observed = peak; if (observed >= current) break; } while (Interlocked.CompareExchange(ref peak, current, observed) != observed);
+            lock (gate) Peak = Math.Max(Peak, ++Active);
             try
             {
                 int index = int.Parse(url.AsSpan(url.LastIndexOf('/') + 1));
@@ -264,7 +263,7 @@ internal static class PerformanceTuningTests
                 await Task.Delay(5, token);
                 return fail && index == 7 ? new byte[data[index].Length] : data[index];
             }
-            finally { Interlocked.Decrement(ref active); }
+            finally { lock (gate) Active--; }
         }
     }
 }

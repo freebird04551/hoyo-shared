@@ -26,8 +26,7 @@ internal static class ChunkCacheAndReadWindowTests
         progress.Advance($"first {probe}"); progress.Advance($"last {probe}");
         tests.Check("Skipped progress formatting never skips item counts or the final message", probe.Calls == 2 && messages[^1].Contains("2/2 项") && messages[^1].Contains("100.0%") && messages[^1].Contains("last probe"));
 
-        byte[] bytes = new byte[65536]; new Random(49).NextBytes(bytes.AsSpan(0, 1024));
-        for (int i = 1024; i < bytes.Length; i += 1024) bytes.AsSpan(0, 1024).CopyTo(bytes.AsSpan(i, 1024));
+        byte[] bytes = FixtureBytes.Concat(Enumerable.Repeat(FixtureBytes.Seeded(49, 1024), 64));
         using var compressor = new Compressor();
         byte[] encoded = compressor.Wrap(bytes).ToArray();
         var chunk = new Chunk { Id = "compressed", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
@@ -57,10 +56,11 @@ internal static class ChunkCacheAndReadWindowTests
         tests.Check("Decodable compressed blocks with the wrong raw checksum release their buffers", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
         string rawPath = Seed(cacheDir, chunk.Md5, bytes);
         tests.Check("Valid raw cache blocks remain usable after a compressed cache is damaged", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
-        var tiny = new Chunk { Id = "tiny", Size = 3, Md5 = Hashes.Digest([1, 2, 3]) };
-        Seed(cacheDir, tiny.Md5, [1, 2, 3]);
+        byte[] tinyBytes = [1, 2, 3];
+        var tiny = TestFixtures.ChunkAt(tinyBytes, 0, tinyBytes.Length, "tiny");
+        Seed(cacheDir, tiny.Md5, tinyBytes);
         int rents = pool.Rents;
-        tests.Check("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
+        tests.Check("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(tinyBytes) && pool.Rents == rents);
         using (var cancel = new CancellationTokenSource())
         {
             bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => cache.Read(chunk, cancel.Token,
@@ -70,7 +70,7 @@ internal static class ChunkCacheAndReadWindowTests
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Maintenance"), "genshin", "cn");
         string current = Seed(settings.CacheDir, chunk.Md5, encoded, true);
-        string obsolete = Seed(settings.CacheDir, tiny.Md5, [1, 2, 3]);
+        string obsolete = Seed(settings.CacheDir, tiny.Md5, tinyBytes);
         string unknown = Paths.Safe(settings.CacheDir, "chunks/notes.zchunk"); File.WriteAllText(unknown, "keep");
         CacheMaintenance.Run(settings, [new() { Entries = [new() { Chunks = [chunk] }] }], false, default, _ => { });
         tests.Check("Automatic cleanup retains referenced compressed blocks and removes obsolete raw blocks", File.Exists(current) && !File.Exists(obsolete));
@@ -78,11 +78,11 @@ internal static class ChunkCacheAndReadWindowTests
         tests.Check("Manual cache cleaning handles compressed blocks while preserving unknown names", !File.Exists(current) && File.ReadAllText(unknown) == "keep");
 
         var localBytes = FixtureBytes.Seeded(95, 1024 * 1024);
-        var noisy = TestFixtures.FileEntry("noisy", localBytes[..65536]).Chunks.Single();
+        var noisy = TestFixtures.ChunkAt(localBytes, 0, 65536);
         byte[] oversized = compressor.Wrap(localBytes.AsSpan(0, noisy.Size)).ToArray();
         string noisyPath = Seed(cacheDir, noisy.Md5, oversized, true);
         tests.Check("Compressed input larger than the raw block decodes without an oversized pool rental",
-            oversized.Length > noisy.InputBytes && (await pooledCache.Read(noisy, default))!.SequenceEqual(localBytes[..noisy.Size])
+            oversized.Length > noisy.InputBytes && (await pooledCache.Read(noisy, default))!.AsSpan().SequenceEqual(localBytes.AsSpan(0, noisy.Size))
             && pool.Rents == rents);
         using (var stop = new CancellationTokenSource())
             tests.Check("Cancelling incremental cache decoding releases the input without a rental",
@@ -90,7 +90,7 @@ internal static class ChunkCacheAndReadWindowTests
                 && TestFixtures.CanOpenExclusively(noisyPath) && pool.Rents == rents);
         Seed(cacheDir, tiny.Md5, new byte[1024 * 1024], true);
         tests.Check("A large corrupt cache for a tiny block falls back to raw data without a large allocation",
-            (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
+            (await pooledCache.Read(tiny, default))!.SequenceEqual(tinyBytes) && pool.Rents == rents);
         string localPath = Path.Combine(root, "source.bin"); File.WriteAllBytes(localPath, localBytes);
         var parts = Enumerable.Range(0, 256).Select(i => TestFixtures.ChunkAt(localBytes, i * 4096, 4096, "part" + i)).ToList();
         var index = parts.ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(localPath, x.Offset) });
@@ -169,8 +169,8 @@ internal static class ChunkCacheAndReadWindowTests
         }
         string damaged = Path.Combine(root, "damaged-source.bin");
         byte[] damagedBytes = localBytes.ToArray(); damagedBytes[0] ^= 1; File.WriteAllBytes(damaged, damagedBytes);
-        var fallback = parts.Take(2).ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(damaged, x.Offset), new(localPath, x.Offset) });
-        var rebuilt = new Entry { Name = "fallback.bin", Size = 8192, Md5 = Hashes.Digest(localBytes[..8192]), Chunks = parts.Take(2).ToList() };
+        var rebuilt = new Entry { Name = "fallback.bin", Size = 8192, Md5 = Hashes.DigestMemory(localBytes.AsMemory(0, 8192)), Chunks = parts[..2] };
+        var fallback = rebuilt.Chunks.ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(damaged, x.Offset), new(localPath, x.Offset) });
         using (var source = CompressedSource())
         using (var engine = new Engine(resume, _ => { }, source: source))
         {
@@ -210,26 +210,22 @@ internal static class ChunkCacheAndReadWindowTests
     }
     sealed class ReadBufferPool : ArrayPool<byte>
     {
-        byte[]? available, leased;
+        byte[]? buffer;
         public int Rents, Returns, Allocations;
         public override byte[] Rent(int minimumLength)
         {
-            if (leased != null) throw new Exception("Buffer already leased");
+            if (Rents != Returns) throw new Exception("Buffer already leased");
+            if (buffer == null || buffer.Length < minimumLength)
+            { buffer = new byte[minimumLength + 37]; Allocations++; }
             Rents++;
-            if (available == null || available.Length < minimumLength)
-            { available = new byte[minimumLength + 37]; Allocations++; }
-            leased = available;
-            available = null;
-            Array.Fill(leased, (byte)0xa5);
-            return leased;
+            Array.Fill(buffer, (byte)0xa5);
+            return buffer;
         }
         public override void Return(byte[] array, bool clearArray = false)
         {
-            if (!ReferenceEquals(array, leased)) throw new Exception("Wrong or duplicate buffer return");
+            if (Rents == Returns || !ReferenceEquals(array, buffer)) throw new Exception("Wrong or duplicate buffer return");
             Returns++;
             Array.Fill(array, (byte)0xdd);
-            available = array;
-            leased = null;
         }
     }
     sealed class FormattingProbe { public int Calls; public override string ToString() { Calls++; return "probe"; } }

@@ -225,6 +225,19 @@ internal sealed class StreamHandler(Func<int, Stream> open, long? contentLength 
     }
 }
 
+internal sealed class Fragmented(byte[] bytes, int maximum) : MemoryStream(bytes, writable: false)
+{
+    int reads;
+    public override bool CanSeek => false; // StreamContent must not infer a missing Content-Length.
+    public Action<int>? ReadCompleted { get; init; }
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+    {
+        int count = await base.ReadAsync(buffer[..Math.Min(maximum, buffer.Length)], token);
+        ReadCompleted?.Invoke(++reads);
+        return count;
+    }
+}
+
 internal sealed class LateReadStream : MemoryStream
 {
     public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
