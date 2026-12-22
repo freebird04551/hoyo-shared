@@ -25,8 +25,8 @@ internal static class LocalChunkReaderTests
         tests.Check("Concurrent block reads use independent offsets on a single shared file handle", handles.Count == 1
             && results.Index().All(x => x.Item.Span.SequenceEqual(content.AsSpan(offsets[x.Index], 1024))));
         reader.Clear();
-        using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            tests.Check("Ending a read phase closes idle handles before source files are changed", handles.All(x => x.IsClosed) && exclusive.Length == content.Length);
+        tests.Check("Ending a read phase closes idle handles before source files are changed",
+            handles.All(x => x.IsClosed) && TestFixtures.CanOpenExclusively(path, content.Length));
         var pending = offsets.Select(offset => reader.Read(path, offset, 1024, default)).ToArray();
         reader.Clear();
         var preserved = await Task.WhenAll(pending);
@@ -78,15 +78,13 @@ internal static class LocalChunkReaderTests
         var index = new Dictionary<(string, int), List<LocalChunk>> { [(Hashes.Digest(content), content.Length)] = [new(path, 0)] };
         var standalone = TestFixtures.FileEntry("standalone.bin", content, "", "local");
         await engine.RebuildStandalone(standalone, Path.Combine(root, "standalone.bin"), index);
-        using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            tests.Check("Standalone reconstruction closes source handles while the engine remains alive", exclusive.Length == content.Length);
+        tests.Check("Standalone reconstruction closes source handles while the engine remains alive", TestFixtures.CanOpenExclusively(path, content.Length));
         string before = Native.Stat(path).Id;
         await engine.RebuildStandalone(standalone, path, index);
         tests.Check("A retained read-only source does not block atomic replacement of its own name", Native.Stat(path).Id != before && Hashes.Digest(path) == standalone.Md5);
         bool rejected = await TestRun.FailsWithAsync<InvalidDataException>(
             () => engine.RebuildStandalone(standalone with { Md5 = new string('0', 32) }, Path.Combine(root, "invalid.bin"), index));
-        using (var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            tests.Check("Failed whole-file verification also closes retained source handles", rejected && exclusive.Length == content.Length);
+        tests.Check("Failed whole-file verification also closes retained source handles", rejected && TestFixtures.CanOpenExclusively(path, content.Length));
         return tests.Passed;
     }
 }

@@ -151,8 +151,7 @@ internal static class SourcePlanTests
             Native.DeleteName(national);
             tests.Check("A vanished common source triggers a fresh local check and cancellation drains the reader",
                 await TestRun.FailsWithAsync<OperationCanceledException>(() => planner.CreatePlan(transaction, peer, [("cn", cn.Name)]))
-                && stop.IsCancellationRequested && reads == 2);
-            using var released = File.Open(own, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                && stop.IsCancellationRequested && reads == 2 && TestFixtures.CanOpenExclusively(own));
         }
         tests.Check("A missing stage subtree is observed without creating its directories",
             Paths.Safe(item.Stage, global.Name, out bool present) == staged && !present && !Directory.Exists(item.Stage));

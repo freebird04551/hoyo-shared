@@ -19,7 +19,7 @@ internal static class JournalAndResourceIndexTests
         string sourcePath = Path.Combine(root, "source");
         FixtureBytes.Write(sourcePath, content);
         byte[] firstBlock = content[..4096], secondBlock = content[4096..];
-        var parts = new[] { firstBlock, secondBlock }.Select(bytes => new Chunk { Md5 = Hashes.Digest(bytes), Size = bytes.Length }).ToArray();
+        var parts = new[] { firstBlock, secondBlock }.Select(bytes => TestFixtures.ChunkAt(bytes, 0, bytes.Length)).ToArray();
         Entry One(string name, int i) => new() { Name = name, Size = 4096, Md5 = parts[i].Md5, Chunks = [parts[i]] };
         var manifest = new Manifest { Entries = [One("a", 0), One("b", 1)] };
         var candidates = new Dictionary<(string, int), List<LocalChunk>> { [(parts[0].Md5, 4096)] = [new(sourcePath, 0)], [(parts[1].Md5, 4096)] = [new(sourcePath, 4096)] };
@@ -27,14 +27,21 @@ internal static class JournalAndResourceIndexTests
         int reads = 0;
         using (var reader = new LocalChunkReader { ReadIssued = (_, _) => reads++ })
         {
-            foreach (var part in parts)
-                if (Hashes.DigestMemory(await reader.Read(sourcePath, part == parts[0] ? 0 : 4096, 4096, default, windows[(part.Md5, part.Size)])) != part.Md5)
-                    throw new Exception();
+            foreach (var (i, part) in parts.Index())
+            {
+                var bytes = await reader.Read(sourcePath, i * 4096, part.Size, default, windows[(part.Md5, part.Size)]);
+                TestRun.Assert(Hashes.DigestMemory(bytes) == part.Md5);
+            }
             tests.Check("Separate target files share one source-order read window", reads == 1 && windows.Count == 2);
         }
         using (var reuse = new BlockReuse(low))
         {
-            var blocks = Enumerable.Range(0, 18).Select(i => { byte[] bytes = new byte[1 << 20]; bytes[0] = (byte)i; return (Bytes: bytes, Chunk: new Chunk { Size = bytes.Length, Md5 = Hashes.Digest(bytes) }); }).ToArray();
+            var blocks = Enumerable.Range(0, 18).Select(i =>
+            {
+                byte[] bytes = new byte[1 << 20];
+                bytes[0] = (byte)i;
+                return (Bytes: bytes, Chunk: TestFixtures.ChunkAt(bytes, 0, bytes.Length));
+            }).ToArray();
             reuse.Plan(new() { [(blocks[0].Chunk.Md5, blocks[0].Chunk.Size)] = 10 });
             foreach (var block in blocks.Take(17))
                 reuse.Remember(block.Chunk, block.Bytes);
@@ -370,8 +377,7 @@ internal static class JournalAndResourceIndexTests
         {
             rejected = TestRun.FailsWith<IOException>(
                 () => DirectReader.Digest(direct, large.Length, default, null, Native.Stat(sourcePath).Id));
-            using (var exclusive = File.OpenHandle(direct, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-                tests.Check("Native direct verification rejects a different identity without leaking its guard", rejected && !exclusive.IsInvalid);
+            tests.Check("Native direct verification rejects a different identity without leaking its guard", rejected && TestFixtures.CanOpenExclusively(direct));
         }
         string calibrated = Path.Combine(root, "calibrated");
         using (var file = new FileStream(calibrated, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
