@@ -3,15 +3,8 @@ using ZstdSharp;
 
 internal static class RebuildCheckpointTests
 {
-    static readonly byte[][] blocks = Enumerable.Range(0, 4).Select(i => { byte[] value = new byte[32768]; new Random(890 + i).NextBytes(value); return value; }).ToArray();
-    static Entry Resource() => new()
-    {
-        Name = "resume.bin",
-        Size = blocks.Sum(x => x.Length),
-        Md5 = Hashes.Digest(blocks.SelectMany(x => x).ToArray()),
-        Chunks = blocks.Select((x, i) => new Chunk { Id = "b" + i, Md5 = Hashes.Digest(x), Size = x.Length, Offset = (long)i * x.Length, CompressedSize = x.Length }).ToList(),
-        Download = new() { UrlPrefix = "https://fixture.mihoyo.com" }
-    };
+    static readonly byte[][] blocks = Enumerable.Range(0, 4).Select(i => FixtureBytes.Seeded(890 + i, 32768)).ToArray();
+    static Entry Resource() => TestFixtures.ChunkedEntry("resume.bin", blocks, "b");
     static Workspace At(string root) => TestFixtures.Workspace(root, "genshin", "cn");
     public static int Child(string root, bool removeRecord)
     {
@@ -45,7 +38,7 @@ internal static class RebuildCheckpointTests
                 if (inserted != null || !message.StartsWith("校验重建文件：")) return;
                 inserted = swapData ? Directory.EnumerateFiles(fixture.Layout.Rebuild, "*.data").Single() : destination;
                 if (swapData) File.Move(inserted, inserted + ".saved");
-                File.WriteAllBytes(inserted, blocks.SelectMany(x => x).ToArray());
+                File.WriteAllBytes(inserted, FixtureBytes.Concat(blocks));
                 insertedId = Native.Stat(inserted).Id;
             }, source: Source(fixture.Game));
             tests.Check(swapData ? "Reconstruction refuses a byte-identical replacement of the partial file"

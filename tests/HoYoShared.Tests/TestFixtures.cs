@@ -134,6 +134,19 @@ internal static class TestFixtures
         };
     }
 
+    public static Entry ChunkedEntry(string name, byte[][] blocks, string idPrefix = "")
+    {
+        var chunks = new List<Chunk>(blocks.Length);
+        long offset = 0;
+        foreach (var (i, block) in blocks.Index())
+        {
+            chunks.Add(new() { Id = idPrefix + i, Offset = offset, Size = block.Length, CompressedSize = block.Length, Md5 = Hashes.Digest(block) });
+            offset += block.Length;
+        }
+        return new() { Name = name, Size = offset, Md5 = Hashes.Digest(FixtureBytes.Concat(blocks)),
+            Chunks = chunks, Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
+    }
+
     public static Manifest ClientManifest(ClientInfo client, string version, string resourceName,
         byte[] resource, byte[] executable, string prefix) => new()
     {

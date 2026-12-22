@@ -99,21 +99,12 @@ internal static class ReconstructionTests
             var entries = new List<Entry>();
             for (int file = 0; file < files; file++)
             {
-                var parts = new List<Chunk>();
-                using var content = new MemoryStream();
-                for (int chunk = 0; chunk < count; chunk++)
-                {
-                    byte[] bytes = new byte[8192];
-                    new Random(1024 + file * 100 + chunk).NextBytes(bytes);
-                    string id = "file" + file + "-chunk" + chunk;
-                    chunks[id] = (file, chunk, bytes);
-                    parts.Add(new() { Id = id, Md5 = Hashes.Digest(bytes), Offset = content.Length, Size = bytes.Length, CompressedSize = bytes.Length });
-                    content.Write(bytes);
-                }
                 string name = files > 1 && file == files - 1 ? game.Client("cn").Executable
                     : game.Client("cn").DataDirectory + "/StreamingAssets/" + file + ".blk";
-                entries.Add(new() { Name = name, Size = content.Length,
-                    Md5 = Hashes.Digest(content.ToArray()), Chunks = parts, Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } });
+                var blocks = Enumerable.Range(0, count).Select(i => FixtureBytes.Seeded(1024 + file * 100 + i, 8192)).ToArray();
+                var entry = TestFixtures.ChunkedEntry(name, blocks, $"file{file}-chunk");
+                foreach (var (i, block) in blocks.Index()) chunks[entry.Chunks[i].Id] = (file, i, block);
+                entries.Add(entry);
             }
             Manifest = new() { Version = "1.0.0", Entries = entries };
         }

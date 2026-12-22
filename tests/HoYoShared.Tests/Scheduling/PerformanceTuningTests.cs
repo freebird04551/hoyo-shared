@@ -239,7 +239,7 @@ internal static class PerformanceTuningTests
     }
     sealed class SlowHead : Official
     {
-        readonly Dictionary<string, byte[]> data = [];
+        readonly byte[][] data = Enumerable.Range(0, 12).Select(i => FixtureBytes.Seeded(600 + i, 8192)).ToArray();
         readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         readonly bool fail;
         int active, peak;
@@ -248,17 +248,7 @@ internal static class PerformanceTuningTests
         public SlowHead(GameDefinition game, bool fail) : base(game)
         {
             this.fail = fail;
-            using var all = new MemoryStream();
-            var chunks = new List<Chunk>();
-            for (int i = 0; i < 12; i++)
-            {
-                byte[] block = new byte[8192];
-                new Random(600 + i).NextBytes(block);
-                data[i.ToString()] = block;
-                chunks.Add(new() { Id = i.ToString(), Offset = all.Length, Size = block.Length, CompressedSize = block.Length, Md5 = Hashes.Digest(block) });
-                all.Write(block);
-            }
-            Entry = new() { Name = "slow.bin", Size = all.Length, Md5 = Hashes.Digest(all.ToArray()), Chunks = chunks, Download = new() { UrlPrefix = "https://fixture.mihoyo.com" } };
+            Entry = TestFixtures.ChunkedEntry("slow.bin", data);
         }
         public override async Task<byte[]> Get(string url, int limit, CancellationToken token)
         {
@@ -268,13 +258,13 @@ internal static class PerformanceTuningTests
             { observed = peak; if (observed >= current) break; } while (Interlocked.CompareExchange(ref peak, current, observed) != observed);
             try
             {
-                string name = url.Split('/').Last();
-                if (name == "0")
+                int index = int.Parse(url.AsSpan(url.LastIndexOf('/') + 1));
+                if (index == 0)
                     await release.Task.WaitAsync(token);
-                if (name == "10")
+                if (index == 10)
                 { BeyondInitial = true; release.TrySetResult(); }
                 await Task.Delay(5, token);
-                return fail && name == "7" ? new byte[8192] : data[name];
+                return fail && index == 7 ? new byte[data[index].Length] : data[index];
             }
             finally { Interlocked.Decrement(ref active); }
         }
