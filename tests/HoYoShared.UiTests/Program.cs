@@ -423,18 +423,53 @@ public static class Program
                 SavePreview(window, preview);
             }
             window.Close();
+            Directory.CreateDirectory(settings.Layout.Patches);
+            File.WriteAllText(settings.Layout.TransactionFile, "untouched");
+            var release = new TaskCompletionSource<Version>(TaskCreationOptions.RunContinuationsAsynchronously);
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var saveGate = new ManualResetEventSlim();
             int uiThread = Environment.CurrentManagedThreadId, saveThread = uiThread;
-            bool closed = false;
             window = new MainWindow(root)
             {
-                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
-                SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Workspace.Load(root); }
+                SoftwareUpdateChecker = _ => release.Task,
+                SettingsSaver = (_, _, _, _) => { saveThread = Environment.CurrentManagedThreadId; entered.SetResult(); saveGate.Wait(); return Workspace.Load(root); },
+                OperationExecutor = (_, action, _, _) => Task.FromResult<OperationResult>(action == ManagerAction.Update
+                    ? new UpdateResult("1", 0, 0, 0) : clean with { PendingTransaction = true })
             };
+            ShowOffscreen(window);
+            await Until(() => !Button(window, "取消任务").IsEnabled && !Button(window, "检查软件更新").IsEnabled);
+            var warning = Descendants<TextBlock>(window).Single(t => t.Name == "recovery");
+            Assert("Recovery markers prevent readiness on startup", warning.IsVisible && Footer(window).Text != "就绪");
+            await window.Operate(ManagerAction.Check);
+            release.SetResult(new Version(99, 0, 0));
+            await Until(() => Button(window, "前往 GitHub").IsVisible);
+            Assert("A late software notification preserves recovery guidance even when all files match",
+                warning.Text.Contains("检查并更新") && Footer(window).Text.Contains("未完成的更新")
+                && Button(window, "检查软件更新").ToolTip is string tip && !tip.Contains("下载替换")
+                && File.ReadAllText(settings.Layout.TransactionFile) == "untouched");
+            File.Delete(settings.Layout.TransactionFile);
+            foreach (string name in new[] { "journal.json", "journal.finished", "journal.records", "1.undo", "1.pending" })
+            {
+                string path = Path.Combine(settings.Layout.Patches, name);
+                File.WriteAllText(path, "untouched");
+                Click(Button(window, "重新识别"));
+                await Until(() => !Button(window, "取消任务").IsEnabled);
+                Assert("Rediscovery warns without altering " + name, warning.IsVisible && warning.Text.Contains("未完成的更新")
+                    && Footer(window).Text != "就绪" && File.ReadAllText(path) == "untouched");
+                File.Delete(path);
+            }
+            Directory.CreateDirectory(settings.Layout.TransactionFile);
+            Click(Button(window, "重新识别"));
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("Invalid recovery paths cannot imply readiness", warning.IsVisible && warning.Text.Contains("无法确认"));
+            Directory.Delete(settings.Layout.TransactionFile);
+            await window.Operate(ManagerAction.Update);
+            Assert("Successful recovery removes the warning", !warning.IsVisible && Footer(window).Text == "检查更新完成");
+            bool closed = false;
             window.Closed += (_, _) => closed = true;
-            ShowOffscreen(window); await Until(() => Footer(window).Text.Contains("就绪"));
-            Locations(window).IsExpanded = true; window.UpdateLayout(); Click(Button(window, "保存目录"));
+            Click(Button(window, "重新识别"));
+            await Until(() => Footer(window).Text == "就绪");
+            Click(Button(window, "保存目录"));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             input = false; await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
             Assert("Configuration I/O stays off the UI thread", input && saveThread != uiThread);

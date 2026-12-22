@@ -54,6 +54,24 @@ public sealed class WorkspaceLayout(string root, GameDefinition game)
     internal static string ObjectName(string digest) => $"objects/{digest[..2]}/{digest}.asset";
     internal string ObjectPath(string digest) => Paths.Safe(SharedDir, ObjectName(digest));
     public string TransactionFile => Path.Combine(DataDir, "transaction.json");
+
+    // Display hint only. Recovery still validates ownership and contents under the lease.
+    public bool? HasRecoveryFiles()
+    {
+        try
+        {
+            if (Native.DirectoryId(DataDir) == null) return false;
+            if (Native.IsReparsePoint(TransactionFile, out bool pending)) return null;
+            if (pending) return File.Exists(TransactionFile) ? true : null;
+            string patches = Patches;
+            return Native.DirectoryId(patches) != null && Directory.EnumerateFileSystemEntries(patches).Any(path =>
+                Path.GetFileName(path).ToLowerInvariant() is "journal.json" or "journal.finished" or "journal.records"
+                || Path.GetExtension(path).ToLowerInvariant() is ".pending" or ".undo");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        { return null; }
+    }
+
     public const string StageMarker = ".hoyo-shared-stage.json";
     public const string MarkerTool = "HoYoShared";
     public const string PoolMarker = ".hoyo-pool.json";

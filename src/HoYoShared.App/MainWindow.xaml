@@ -26,6 +26,8 @@
     <DockPanel Background="{StaticResource WindowBackground}">
         <Border DockPanel.Dock="Bottom" Padding="16,9" BorderBrush="{StaticResource Outline}" BorderThickness="0,1,0,0">
             <DockPanel>
+                <TextBlock x:Name="recovery" DockPanel.Dock="Top" Foreground="{StaticResource Accent}" TextWrapping="Wrap"
+                           FontSize="12" Margin="0,0,0,6" Visibility="Collapsed" />
                 <Button x:Name="releasePage" DockPanel.Dock="Right" Content="前往 GitHub" Style="{StaticResource LinkButton}"
                         Margin="8,0,0,0" Click="OpenRelease" Visibility="Collapsed" />
                 <Button x:Name="softwareUpdate" DockPanel.Dock="Right" Content="检查软件更新" Style="{StaticResource LinkButton}"

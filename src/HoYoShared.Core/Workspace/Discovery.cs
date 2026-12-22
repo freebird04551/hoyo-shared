@@ -66,7 +66,7 @@ public static class Discovery
                     profiles.Add(settings);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or System.ComponentModel.Win32Exception)
-            { notes.Add("资源目录不可用：" + e.Message); }
+            { notes.Add($"已跳过候选资源目录「{path}」：{e.Message}"); }
         }
         void Add(string? path, string source, ClientInfo? hint = null, bool launcher = false)
         {

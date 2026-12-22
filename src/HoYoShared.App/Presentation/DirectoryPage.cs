@@ -14,6 +14,8 @@ internal sealed class ClientField(ClientInfo client, string saved, string direct
 internal sealed record DirectoryPage(GameDefinition Game, Workspace? Config, string Root, ClientField[] Fields,
     string Versions, IReadOnlyList<string> Notes)
 {
+    public bool? Recovery { get; } = Config == null ? false : Config.Layout.HasRecoveryFiles();
+
     public static DirectoryPage Load(DiscoveryResult found, bool suggest) =>
         Create(GameCatalog.Get(found.GameId), found.Workspace, found, suggest);
 

@@ -115,7 +115,7 @@ public sealed partial class MainWindow : Window
                 locations.IsExpanded = true;
                 if (page.Config == null) Append(page.Notes.Append("请选择游戏目录并保存。"));
                 else if (page.Notes.Count > 0) Append(page.Notes);
-                StatusText.Text = page.Config != null ? "就绪" : "请设置目录";
+                StatusText.Text = page.Config == null ? "请设置目录" : page.Recovery == false ? "就绪" : "请检查更新状态";
             }, pageSwitch: target.Id != current.Game.Id);
         }
         finally
@@ -137,6 +137,14 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    void ShowRecovery(bool? pending)
+    {
+        recovery.Visibility = pending == false ? Visibility.Collapsed : Visibility.Visible;
+        if (pending == false) return;
+        recovery.Text = pending == true
+            ? "有未完成的更新，请保持游戏和启动器关闭，点击“检查并更新”继续。"
+            : "无法确认更新状态，请保持游戏和启动器关闭，检查资源目录后重新识别。";
+    }
     void ApplyPage(DirectoryPage page)
     {
         var previous = current;
@@ -150,6 +158,7 @@ public sealed partial class MainWindow : Window
         fields.ItemsSource = page.Fields;
         work.Text = page.Root;
         versions.Text = page.Versions;
+        ShowRecovery(page.Recovery);
         QueueHeightFit();
     }
 
@@ -191,6 +200,7 @@ public sealed partial class MainWindow : Window
         using var operation = new CancellationTokenSource();
         softwareCancellation = operation;
         softwareUpdate.IsEnabled = false;
+        string originalStatus = StatusText.Text;
         if (!automatic && !Busy) StatusText.Text = "正在检查软件更新…";
         try
         {
@@ -199,10 +209,11 @@ public sealed partial class MainWindow : Window
             bool available = latest > SoftwareUpdates.CurrentVersion;
             releasePage.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
             string message = available
-                ? $"发现新版 {latest}（当前 {SoftwareUpdates.CurrentVersion}），请前往 GitHub 下载替换。"
+                ? $"发现新版 {latest}（当前 {SoftwareUpdates.CurrentVersion}），可前往 GitHub 查看。"
                 : $"当前版本 {SoftwareUpdates.CurrentVersion}，暂无软件更新。";
             softwareUpdate.ToolTip = message;
-            if (!Busy && (!automatic || available)) StatusText.Text = message;
+            if (!Busy && (!automatic || available && !recovery.IsVisible && StatusText.Text == originalStatus))
+                StatusText.Text = message;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception error)
@@ -272,7 +283,11 @@ public sealed partial class MainWindow : Window
             throw new IOException("目录已更改，请先点击“保存目录”。");
         string task = ResultSummary.Title(action);
         Append(selected.Game.Name + " · " + task + "…");
-        await RunTask(task + "…", (report, token) => Task.Run(() => OperationExecutor(selected, action, report, token), token), result =>
+        await RunTask(task + "…", async (report, token) =>
+        {
+            try { return await Task.Run(() => OperationExecutor(selected, action, report, token), token); }
+            finally { if (!closeRequested) ShowRecovery(await Task.Run(selected.Layout.HasRecoveryFiles)); }
+        }, result =>
         {
             StatusText.Text = ResultSummary.Status(task, result);
             Append(ResultSummary.Format(selected, result));
