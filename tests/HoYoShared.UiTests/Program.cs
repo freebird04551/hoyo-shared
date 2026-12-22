@@ -141,6 +141,8 @@ public static class Program
         string mode = "wait";
         Action<string>? late = null;
         ManagerAction? requested = null;
+        var clean = new CheckResult([new("cn", "1", "1", 12, [])], false);
+        var check = clean;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var floodReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,7 +188,7 @@ public static class Program
                         ManagerAction.Update => new UpdateResult("1", 2, 1073741824L, 0),
                         ManagerAction.Usage => new UsageResult(1, 1, 0, 0, 1073741824L),
                         ManagerAction.ClearCache => new ClearCacheResult(0),
-                        _ => new CheckResult([new("cn", "1", ManifestVersion: "1", VerifiedFiles: 12, FailedFiles: [])], false)
+                        _ => check
                     };
                 }
             };
@@ -272,7 +274,19 @@ public static class Program
             await window.Operate(ManagerAction.ClearCache);
             Assert("Cache cleanup remains callable independently", requested == ManagerAction.ClearCache && Footer(window).Text == "清理缓存完成");
             await window.Operate(ManagerAction.Verify);
-            Assert("Full verification remains callable independently", requested == ManagerAction.Verify && Footer(window).Text.Contains("完整校验完成"));
+            Assert("Full verification remains callable independently", requested == ManagerAction.Verify && Footer(window).Text.Contains("完整校验通过"));
+            ClientCheck bad = new("cn", "1", "1", 10, ["a.blk", "b.blk"]), missing = new("global", "1", null, null, []);
+            check = new([bad], false);
+            await window.Operate(ManagerAction.Check);
+            Assert("Local check shows the failure count in the footer", Footer(window).Text.Contains("异常 2"));
+            check = new([missing], false);
+            await window.Operate(ManagerAction.Verify);
+            Assert("Missing records never look like successful verification", Footer(window).Text.Contains("无法完整校验"));
+            check = new([bad, missing], true);
+            await window.Operate(ManagerAction.Check);
+            Assert("Mixed results prioritize recovery without hiding incomplete checks or failures",
+                Footer(window).Text.StartsWith("有未完成的更新") && Footer(window).Text.Contains("无法完整校验")
+                && Footer(window).Text.Contains("异常 2") && taskLog.Text.Contains("需修复：b.blk"));
             mode = "flood";
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Click(Button(window, "检查并更新三服"));

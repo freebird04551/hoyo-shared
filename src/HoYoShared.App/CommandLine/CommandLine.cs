@@ -49,8 +49,7 @@ internal static class CommandLine
         if (output != null) Json.Write(CheckOutput(output, protectedPaths), result);
         (exitCode == 0 ? Console.Out : Console.Error).WriteLine(JsonSerializer.Serialize(result, Json.Options));
         if (result is not CheckResult check) return exitCode;
-        if (check.PendingTransaction || check.Clients.Count == 0 ||
-            check.Clients.Any(c => c.VerifiedFiles == null || string.IsNullOrEmpty(c.ManifestVersion))) return 3;
+        if (check.PendingTransaction || ResultSummary.IsIncomplete(check)) return 3;
         return check.Clients.Any(c => c.FailedFiles.Count != 0) ? 2 : 0;
     }
 

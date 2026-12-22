@@ -11,6 +11,20 @@ internal static class ResultSummary
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 
+    public static bool IsIncomplete(CheckResult check) =>
+        check.Clients.Count == 0 || check.Clients.Any(c => c.VerifiedFiles == null || string.IsNullOrEmpty(c.ManifestVersion));
+
+    public static string Status(string task, OperationResult result)
+    {
+        if (result is not CheckResult check) return task + "完成";
+        List<string> issues = [];
+        if (check.PendingTransaction) issues.Add("有未完成的更新");
+        if (IsIncomplete(check)) issues.Add("无法完整校验");
+        int errors = check.Clients.Sum(c => c.FailedFiles.Count);
+        if (errors > 0) issues.Add($"异常 {errors} 项");
+        return issues.Count == 0 ? task + "通过" : string.Join(" · ", issues);
+    }
+
     public static IEnumerable<string> Format(Workspace settings, OperationResult result)
     {
         switch (result)

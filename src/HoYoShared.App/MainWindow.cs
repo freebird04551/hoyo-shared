@@ -274,7 +274,7 @@ public sealed partial class MainWindow : Window
         Append(selected.Game.Name + " · " + task + "…");
         await RunTask(task + "…", (report, token) => Task.Run(() => OperationExecutor(selected, action, report, token), token), result =>
         {
-            StatusText.Text = task + "完成";
+            StatusText.Text = ResultSummary.Status(task, result);
             Append(ResultSummary.Format(selected, result));
         }, "已取消，可稍后重试。");
     }
