@@ -13,6 +13,7 @@ internal sealed class WorkspaceContext(Workspace settings, Action<string> report
     readonly Stopwatch idleTimer = Stopwatch.StartNew();
     readonly object gate = new();
     public bool Updating { get; set; }
+    public Action<IReadOnlyList<ClientInstall>>? ConfirmInstall { get; set; }
     public Action IdleCheck { get; set; } = () => EnsureIdle(settings.Game);
     public Action<string> TransactionBoundary { get; set; } = _ => { };
     public IChangeJournal Journal { get; set; } = new ChangeJournal();

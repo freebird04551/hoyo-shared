@@ -23,10 +23,27 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         try
         {
             context.BeforeWrite(true);
-            Recover();
+            var previous = Read();
+            Recover(previous);
             recovered = true;
+            List<ClientInstall> installs = [];
             foreach (var client in c.ClientsInOrder)
-                originalClients[client.Info.Id] = Preflight.ClientIdentity(client, c.GameId);
+            {
+                string id = client.Info.Id;
+                var identity = Preflight.ClientIdentity(client, c.GameId);
+                originalClients[id] = identity;
+                if ((identity.Id == null || identity.Empty) && previous?.Items.Any(x => x.Region == id) != true)
+                    installs.Add(client);
+            }
+            if (installs.Count > 0 && context.ConfirmInstall != null)
+            {
+                context.ConfirmInstall(installs);
+                context.BeforeWrite(true);
+                c.Validate();
+                c.EnsureCurrent();
+                Library.ValidateOwnership(c);
+                ConfirmClients();
+            }
             Preflight.Check(c, ct, message => progress.Report(message));
             return await execute();
         }
@@ -121,9 +138,9 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
             throw new IOException("恢复时无法确认游戏目录、暂存目录或备份，已停止切换并保留恢复记录。");
         return (switched, backup);
     }
-    public void Recover()
+    public void Recover() => Recover(Read());
+    void Recover(Transaction? t)
     {
-        var t = Read();
         if (t?.Phase == "committed")
         {
             Complete(t);
@@ -604,14 +621,18 @@ internal sealed class UpdateTransaction(WorkspaceContext context, ResourcePrepar
         Json.Write(Path.Combine(item.Stage, WorkspaceLayout.StageMarker),
             new StageMarker(WorkspaceLayout.MarkerTool, transaction.Id, item.Region, c.GameId), durable: true);
     }
+    void ConfirmClients()
+    {
+        foreach (var client in c.ClientsInOrder)
+            if (Preflight.ClientIdentity(client, c.GameId) != originalClients[client.Info.Id])
+                throw new IOException("更新期间游戏目录已变化，已停止操作：" + client.Directory);
+    }
     public Transaction Commit(Transaction transaction, Dictionary<string, ClientProof> proofs, Hashes hashes)
     {
         context.BeforeWrite(true);
         c.EnsureCurrent();
         ConfirmTransaction(transaction);
-        foreach (var client in c.ClientsInOrder)
-            if (Preflight.ClientIdentity(client, c.GameId) != originalClients[client.Info.Id])
-                throw new IOException("更新期间游戏目录已变化，已停止切换：" + client.Directory);
+        ConfirmClients();
         var committed = transaction with { Phase = "committed", Proofs = proofs, ProofDigest = CatalogSignatures.Digest(proofs) };
         foreach (var item in transaction.Items)
             if (Directory.Exists(item.Backup) || !Prepared(item.Stage, committed, item, hashes, checkCopies: true))

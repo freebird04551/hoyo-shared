@@ -27,8 +27,41 @@ internal static class ClientUpdateTests
         var manifests = new Dictionary<string, Manifest> { ["cn"] = cnFiles, ["global"] = glFiles };
         var data = new Dictionary<string, byte[]> { [entry.Md5] = bytes, [Hashes.Digest(executable)] = executable };
         var fake = new MultiGameOfficial(genshin, manifests, data);
+        var install = TestFixtures.Workspace(Path.Combine(root, "ConfirmInstall"), "genshin", "cn", "global");
+        Directory.CreateDirectory(install.ClientDirectory("cn"));
+        var offline = new CountingSource(genshin);
+        using (var updater = TestFixtures.CreateIdleEngine(install, offline))
+        {
+            updater.Context.ConfirmInstall = targets =>
+            {
+                tests.Check("Empty and missing targets share one confirmation", targets.SequenceEqual(install.ClientsInOrder));
+                throw new OperationCanceledException();
+            };
+            tests.Check("Declining install precedes network and transaction writes",
+                await FailsWithAsync<OperationCanceledException>(updater.Update) && offline.Calls == 0
+                && !File.Exists(install.Layout.TransactionFile) && !Directory.Exists(install.ClientDirectory("global")));
+            string destination = install.ClientDirectory("global");
+            updater.Context.ConfirmInstall = _ => Directory.CreateDirectory(destination);
+            tests.Check("Install confirmation rechecks the destination before downloads",
+                await FailsWithAsync<IOException>(updater.Update) && offline.Calls == 0 && Directory.Exists(destination));
+            Directory.Delete(destination);
+            updater.Context.ConfirmInstall = _ => Json.Write(install.Layout.ConfigFile, install.Config with { Clients = [install.Clients[0]] });
+            tests.Check("Install confirmation rejects changed settings before downloads",
+                await FailsWithAsync<IOException>(updater.Update) && offline.Calls == 0 && Workspace.Load(install.Root).Clients.Count == 1);
+            File.Delete(install.Layout.ConfigFile);
+            updater.Context.ConfirmInstall = _ => { };
+            tests.Check("An approved unchanged installation reaches the manifest source",
+                await FailsWithAsync<InvalidOperationException>(updater.Update) && offline.Calls > 0);
+        }
+        tests.Check("Interrupted installation reaches preparation", await TestFixtures.CancelAfterPreparation(install, new MultiGameOfficial(genshin, manifests, data)));
+        using (var resume = TestFixtures.CreateIdleEngine(install, new MultiGameOfficial(genshin, manifests, data)))
+        {
+            resume.Context.ConfirmInstall = _ => throw new Exception("A staged installation already has approval");
+            tests.Check("Resuming an install does not repeat confirmation", (await resume.Update()).SharedFiles == 1);
+        }
         using (var updater = TestFixtures.CreateIdleEngine(setup, fake))
         {
+            updater.Context.ConfirmInstall = _ => throw new Exception("Existing clients do not require installation approval");
             tests.Check("Full two-client update commits verified staged directories", (await updater.Update()).Version == cnFiles.Version);
             tests.Check("Both config versions updated", Paths.Version(cnRoot) == "2.0.0" && Paths.Version(globalRoot) == "2.0.0");
             var lines = File.ReadAllLines(ini);
