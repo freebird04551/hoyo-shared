@@ -151,6 +151,7 @@ public static class Program
         var check = clean;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var floodReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateDiscovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryContinue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         string? discoveryError = null;
@@ -212,6 +213,12 @@ public static class Program
                 DirectoryFinder = (path, game, token) =>
                 {
                     if (game == "zzz") throw new IOException("模拟识别失败");
+                    if (game == "starrail")
+                    {
+                        lateDiscovery.SetResult();
+                        if (!token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+                        return new(game, "", null, [], []);
+                    }
                     if (game == "honkai3")
                     {
                         discoveryStarted.TrySetResult();
@@ -417,6 +424,12 @@ public static class Program
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert("Cancelled tab loads restore enabled controls and the idle cancel appearance", NormalOpacity()
                 && saveButton.IsEnabled && bili.IsEnabled && ChromeOpacity(Button(window, "取消任务")) == 0.38);
+            picker.SelectedValue = GameCatalog.Get("starrail");
+            await lateDiscovery.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Click(Button(window, "取消任务"));
+            await Until(() => !Button(window, "取消任务").IsEnabled);
+            Assert("A late discovery result cannot replace the page after cancellation",
+                Equals(picker.SelectedValue, settings.Game) && window.IsAncestorOf(bili) && Footer(window).Text == "已取消");
             discoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             picker.SelectedValue = GameCatalog.Get("honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));

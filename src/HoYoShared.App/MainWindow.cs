@@ -122,6 +122,7 @@ public sealed partial class MainWindow : Window
             await RunTask("正在查找游戏…", (_, token) => Task.Run(() => DirectoryPage.Load(
                 DirectoryFinder(explicitRoot, target?.Id, token), suggestNewClients), token), page =>
             {
+                cancellation!.Token.ThrowIfCancellationRequested();
                 ApplyPage(page);
                 locations.IsExpanded = true;
                 if (page.Config == null) Append(page.Notes.Append("请选择游戏目录并保存。"));
