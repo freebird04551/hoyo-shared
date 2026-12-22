@@ -6,8 +6,10 @@ internal sealed class ClientField(ClientInfo client, string saved, string direct
 {
     public string Id { get; } = client.Id;
     public string Title { get; } = client.Name + "客户端";
+    readonly string initial = directory;
     public string Directory { get; set; } = directory;
 
+    public bool Edited => Directory != initial;
     public bool Changed => saved.Length == 0 ? Directory.Length > 0 : Directory.Length == 0 || !Paths.Equal(saved, Directory);
 }
 

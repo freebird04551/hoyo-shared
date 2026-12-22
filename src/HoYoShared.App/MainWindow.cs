@@ -32,6 +32,9 @@ public sealed partial class MainWindow : Window
     internal Func<CancellationToken, Task<Version>> SoftwareUpdateChecker { get; init; } = token => SoftwareUpdates.Check(token);
     internal Action<Window, string> ShowError { get; init; } = (window, message) =>
         MessageBox.Show(window, message, "HoYo Shared", MessageBoxButton.OK, MessageBoxImage.Information);
+    internal Func<Window, bool> ConfirmDiscard { get; init; } = window =>
+        MessageBox.Show(window, "目录修改尚未保存，是否放弃这些修改？", "HoYo Shared",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
     internal Action OpenReleasePage { get; init; } = () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SoftwareUpdates.ReleasePage) { UseShellExecute = true });
     public MainWindow(string? root = null, string? gameId = null)
     {
@@ -56,11 +59,11 @@ public sealed partial class MainWindow : Window
         games.SelectionChanged += async (_, e) =>
         {
             if (e.Source == games && games.SelectedValue is GameDefinition selected && selected.Id != current.Game.Id)
-                await Handle(() => Detect(selectedGame: selected));
+                await Handle(() => Detect(selected));
         };
         Loaded += async (_, _) =>
         {
-            await Handle(() => Detect(useLibrary: gameId == null && configuredGame == null));
+            await Handle(() => Detect(gameId == null && configuredGame == null ? null : current.Game));
             await CheckSoftwareUpdates(true);
         };
         Closing += (_, e) =>
@@ -77,8 +80,7 @@ public sealed partial class MainWindow : Window
         catch (Exception error) { Error(error); }
     }
     async void RunAction(object sender, RoutedEventArgs e) => await Handle(() => Operate((ManagerAction)((Button)sender).Tag));
-    async void Rediscover(object sender, RoutedEventArgs e) => await Handle(() => Detect(true));
-    async void Save(object sender, RoutedEventArgs e) => await Handle(Use);
+    async void Rediscover(object sender, RoutedEventArgs e) => await Handle(() => Detect(current.Game, suggestNewClients: true));
     async void CheckRelease(object sender, RoutedEventArgs e) => await Handle(() => CheckSoftwareUpdates());
     void OpenRelease(object sender, RoutedEventArgs e)
     {
@@ -103,28 +105,33 @@ public sealed partial class MainWindow : Window
                 suggested => work.Text = suggested);
     });
 
-    async Task Detect(bool suggestNewClients = false, GameDefinition? selectedGame = null, bool useLibrary = false)
+    async Task Detect(GameDefinition? target, bool suggestNewClients = false)
     {
-        var target = selectedGame ?? current.Game;
+        var switchingTo = target == current.Game ? null : target;
+        var header = locations.Header;
         try
         {
+            if (Busy) return;
+            if ((work.Text != current.Root || current.Fields.Any(field => field.Edited)) && !ConfirmDiscard(this)) return;
+            if (switchingTo != null) locations.Header = $"正在切换至{switchingTo.Name}…";
             await RunTask("正在查找游戏…", (_, token) => Task.Run(() => DirectoryPage.Load(
-                DirectoryFinder(explicitRoot, useLibrary ? null : target.Id, token), suggestNewClients), token), page =>
+                DirectoryFinder(explicitRoot, target?.Id, token), suggestNewClients), token), page =>
             {
                 ApplyPage(page);
                 locations.IsExpanded = true;
                 if (page.Config == null) Append(page.Notes.Append("请选择游戏目录并保存。"));
                 else if (page.Notes.Count > 0) Append(page.Notes);
                 StatusText.Text = page.Config == null ? "请设置目录" : page.Recovery == false ? "就绪" : "请检查更新状态";
-            }, pageSwitch: target.Id != current.Game.Id);
+            }, pageSwitch: switchingTo != null);
         }
         finally
         {
-            if (!closeRequested && target.Id != current.Game.Id) games.SelectedValue = current.Game;
+            locations.Header = header;
+            if (!closeRequested && !Equals(games.SelectedValue, current.Game)) games.SelectedValue = current.Game;
         }
     }
 
-    Task Use()
+    async void Save(object sender, RoutedEventArgs e) => await Handle(() =>
     {
         var displayed = current;
         string root = work.Text;
@@ -135,7 +142,7 @@ public sealed partial class MainWindow : Window
             StatusText.Text = "已保存";
             Append("目录已保存。");
         });
-    }
+    });
 
     void ShowRecovery(bool? pending)
     {
@@ -275,10 +282,13 @@ public sealed partial class MainWindow : Window
     }
     internal async Task Operate(ManagerAction action)
     {
-        if (Busy)
+        if (Busy || closeRequested) return;
+        if (current.Config is not { } selected)
+        {
+            locations.IsExpanded = true;
+            StatusText.Text = "请先确认目录并点击“保存目录”。";
             return;
-        if (current.Config == null) await Use();
-        if (current.Config is not { } selected || closeRequested) return;
+        }
         if (string.IsNullOrWhiteSpace(work.Text) || !Paths.Equal(selected.Root, work.Text) || current.Fields.Any(field => field.Changed))
             throw new IOException("目录已更改，请先点击“保存目录”。");
         string task = ResultSummary.Title(action);

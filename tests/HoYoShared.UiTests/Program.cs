@@ -53,6 +53,12 @@ public static class Program
     static Expander Locations(Window w) => Descendants<Expander>(w).Single(x => Equals(x.Header, "游戏与资源目录"));
     internal static TextBlock Footer(Window w) => Descendants<TextBlock>(((DockPanel)w.Content).Children.OfType<Border>().Single(x => DockPanel.GetDock(x) == Dock.Bottom)).Single(x => x.Name == "StatusText");
     internal static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    static Task Rediscover(Window window)
+    {
+        var cancel = Button(window, "取消任务");
+        Click(Button(window, "重新识别"));
+        return Until(() => !cancel.IsEnabled);
+    }
     static double ChromeOpacity(Control control)
     {
         control.ApplyTemplate();
@@ -147,11 +153,45 @@ public static class Program
         var floodReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryContinue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool delayGameDiscovery = false;
         string? discoveryError = null;
         string root = Directory.CreateTempSubdirectory("HoYoSharedUiTests-").FullName;
         try
         {
+            var first = Workspace.Create(Path.Combine(root, "First"), "genshin", [new("cn", Path.Combine(root, "A")), new("global", Path.Combine(root, "B"))]);
+            var detected = first.Clients.ToDictionary(c => c.Id, c => c.Directory);
+            int saves = 0, runs = 0, finds = 0, prompts = 0;
+            bool discard = false;
+            window = new MainWindow(first.Root)
+            {
+                SoftwareUpdateChecker = _ => Task.FromResult(SoftwareUpdates.CurrentVersion),
+                ConfirmDiscard = _ => { prompts++; return discard; },
+                DirectoryFinder = (_, _, _) => { finds++; return new(first.GameId, first.Root, null, detected, []); },
+                SettingsSaver = (_, _, _, _) => { saves++; return first; },
+                OperationExecutor = (_, _, _, _) => { runs++; return Task.FromResult<OperationResult>(new UpdateResult("mixed", 0, 0, 0)); }
+            };
+            ShowOffscreen(window);
+            await Until(() => Footer(window).Text == "请设置目录");
+            foreach (var action in Enum.GetValues<ManagerAction>()) await window.Operate(action);
+            Assert("All maintenance actions require an explicit first save", saves == 0 && runs == 0 && Footer(window).Text.Contains("保存目录"));
+            Click(Button(window, "保存目录"));
+            await Until(() => Footer(window).Text == "已保存");
+            var selection = Descendants<TabControl>(window).Single();
+            var editor = Descendants<TextBox>(window).First(t => t.DataContext is ClientField);
+            string original = editor.Text;
+            editor.Text += "-edit";
+            selection.SelectedValue = GameCatalog.Get("starrail");
+            Assert("Declining a game switch keeps unsaved client input", prompts == 1 && finds == 1
+                && Equals(selection.SelectedValue, first.Game) && editor.Text == original + "-edit");
+            editor.Text = original;
+            var resource = Descendants<TextBox>(window).Single(t => t.Name == "work");
+            resource.Text += "-edit";
+            await Rediscover(window);
+            Assert("Declining rediscovery keeps the edited root", prompts == 2 && finds == 1 && resource.Text == first.Root + "-edit");
+            discard = true;
+            await Rediscover(window);
+            await Rediscover(window);
+            Assert("Accepted discard restores detected input without a second prompt", prompts == 3 && finds == 3 && resource.Text == first.Root);
+            window.Close();
             var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
             Json.Write(settings.Layout.ConfigFile, settings.Config);
             await Task.Run(() => CheckOutputFiles(root));
@@ -162,7 +202,7 @@ public static class Program
                 DirectoryFinder = (path, game, token) =>
                 {
                     if (game == "zzz") throw new IOException("模拟识别失败");
-                    if (delayGameDiscovery && game == "honkai3")
+                    if (game == "honkai3")
                     {
                         discoveryStarted.TrySetResult();
                         discoveryContinue.Task.Wait(token);
@@ -174,7 +214,6 @@ public static class Program
                     requested = action; late = report;
                     report("核对官服：1/100 文件");
                     if (mode == "wait") await gate.Task.WaitAsync(token);
-                    if (mode == "cancel") await Task.Delay(Timeout.Infinite, token);
                     if (mode == "timeout") throw new TaskCanceledException("HTTP request timeout");
                     if (mode == "flood")
                     {
@@ -325,7 +364,6 @@ public static class Program
                 discoveryError!.Contains("模拟识别失败") && Equals(picker.SelectedValue, GameCatalog.Get("genshin"))
                 && window.IsAncestorOf(bili) && bili.IsEnabled && taskLog.Text.Contains("实际占用：1.00 GiB"));
             window.SizeChanged += countResize;
-            delayGameDiscovery = true;
             var saveButton = Button(window, "保存目录");
             var updateButton = Button(window, "检查并更新三服");
             var otherTab = Descendants<TabItem>(picker).Single(tab => System.Windows.Automation.AutomationProperties.GetName(tab) == GameCatalog.Get("zzz").Name);
@@ -344,6 +382,7 @@ public static class Program
                 brightnessStable &= NormalOpacity();
             }
             Assert("Tab loading keeps buttons, fields and other tabs at their normal opacity", brightnessStable);
+            Assert("The directory card names the game being loaded", Descendants<Expander>(window).Single().Header.ToString() == "正在切换至崩坏3…");
             Assert("Rendered buttons, fields and tabs do not darken while loading", normalPixels.All(pair => RenderPixels(pair.Key).SequenceEqual(pair.Value)));
             if (Environment.GetEnvironmentVariable("HOYO_SHARED_LOADING_PREVIEW") is { Length: > 0 } loadingPreview)
                 SavePreview(window, loadingPreview);
@@ -356,13 +395,12 @@ public static class Program
             Assert("Changing selection keeps the page mounted and visible", contentScroll.IsVisible && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
             Click(Button(window, "取消任务"));
             await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled) && ((GameDefinition)picker.SelectedValue).Id == "genshin");
-            Assert("Cancelling game discovery restores selection and preserves the current page", window.IsAncestorOf(bili)
+            Assert("Cancelling game discovery restores selection and preserves the current page", Locations(window).IsVisible && window.IsAncestorOf(bili)
                 && taskLog.Text.Contains("实际占用：1.00 GiB") && ReferenceEquals(pageParent, VisualTreeHelper.GetParent(contentScroll)) && hiddenTransitions == 0);
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert("Cancelled tab loads restore enabled controls and the idle cancel appearance", NormalOpacity()
                 && saveButton.IsEnabled && bili.IsEnabled && ChromeOpacity(Button(window, "取消任务")) == 0.38);
             discoveryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            discoveryContinue = new(TaskCreationOptions.RunContinuationsAsynchronously);
             picker.SelectedValue = GameCatalog.Get("honkai3");
             await discoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             discoveryContinue.SetResult();
@@ -394,11 +432,11 @@ public static class Program
                 contentScroll.ScrollToTop();
                 SavePreview(window, longPreview);
             }
-            Assert("Game pages keep their logs separate", !Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
+            Assert("Game pages keep their logs separate", !taskLog.Text.Contains("实际占用：1.00 GiB"));
             picker.SelectedValue = GameCatalog.Get("genshin");
             await Until(() => Descendants<TabItem>(picker).All(x => x.IsEnabled) && Footer(window).Text.Contains("就绪"));
             Assert($"Returning to a shorter game page shrinks excess height ({window.Height:0.#} vs {longerPageHeight:0.#}, scroll {contentScroll.ScrollableHeight:0.#})", window.Height < longerPageHeight || contentScroll.ScrollableHeight > 1);
-            Assert("Returning to a game restores its completed results", Descendants<TextBox>(window).Single(x => x.IsReadOnly).Text.Contains("实际占用：1.00 GiB"));
+            Assert("Returning to a game restores its completed results", taskLog.Text.Contains("实际占用：1.00 GiB"));
             double expandedHeight = window.Height;
             Locations(window).IsExpanded = false;
             await Until(() => window.Height < expandedHeight || expandedHeight <= window.MinHeight + 1);
@@ -452,23 +490,21 @@ public static class Program
             {
                 string path = Path.Combine(settings.Layout.Patches, name);
                 File.WriteAllText(path, "untouched");
-                Click(Button(window, "重新识别"));
-                await Until(() => !Button(window, "取消任务").IsEnabled);
+                await Rediscover(window);
                 Assert("Rediscovery warns without altering " + name, warning.IsVisible && warning.Text.Contains("未完成的更新")
                     && Footer(window).Text != "就绪" && File.ReadAllText(path) == "untouched");
                 File.Delete(path);
             }
             Directory.CreateDirectory(settings.Layout.TransactionFile);
-            Click(Button(window, "重新识别"));
-            await Until(() => !Button(window, "取消任务").IsEnabled);
+            await Rediscover(window);
             Assert("Invalid recovery paths cannot imply readiness", warning.IsVisible && warning.Text.Contains("无法确认"));
             Directory.Delete(settings.Layout.TransactionFile);
             await window.Operate(ManagerAction.Update);
             Assert("Successful recovery removes the warning", !warning.IsVisible && Footer(window).Text == "检查更新完成");
             bool closed = false;
             window.Closed += (_, _) => closed = true;
-            Click(Button(window, "重新识别"));
-            await Until(() => Footer(window).Text == "就绪");
+            await Rediscover(window);
+            Assert("Rediscovery after recovery restores readiness", Footer(window).Text == "就绪");
             Click(Button(window, "保存目录"));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             input = false; await window.Dispatcher.InvokeAsync(() => input = true, System.Windows.Threading.DispatcherPriority.Input);
