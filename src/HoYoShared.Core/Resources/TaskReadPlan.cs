@@ -10,10 +10,11 @@ internal static class TaskReadPlan
 {
     public static Dictionary<(string, int), LocalReadPlan> Create(IReadOnlySet<(string Md5, int Size)> wanted, IReadOnlyDictionary<(string, int), List<LocalChunk>> index, int maximum)
     {
-        var locations = wanted.Where(key => key.Size > 0 && key.Size <= maximum && index.TryGetValue(key, out var values) && values.Count > 0)
-            .Select(key => (Key: key, Source: index[key][0])).GroupBy(x => x.Source.Path, StringComparer.OrdinalIgnoreCase);
+        var locations = wanted.Where(key => key.Size > 0 && key.Size <= maximum)
+            .Select(key => index.GetValueOrDefault(key) is [var first, ..] ? (Key: key, Source: first) : default)
+            .Where(item => item.Source != null);
         var result = new Dictionary<(string, int), LocalReadPlan>();
-        foreach (var source in locations)
+        foreach (var source in locations.GroupBy(x => x.Source.Path, StringComparer.OrdinalIgnoreCase))
         {
             var ordered = source.OrderBy(x => x.Source.Offset).ToArray();
             for (int first = 0; first < ordered.Length;)
