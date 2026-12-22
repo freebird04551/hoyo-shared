@@ -366,6 +366,14 @@ public static class Program
             Assert("Cache cleanup remains callable independently", requested == ManagerAction.ClearCache && window.StatusText.Text == "清理缓存完成");
             await window.Operate(ManagerAction.Verify);
             Assert("Full verification remains callable independently", requested == ManagerAction.Verify && window.StatusText.Text.Contains("完整校验通过"));
+            check = new([clean.Clients[0] with { Version = "2.0" }], false);
+            await window.Operate(ManagerAction.Verify);
+            Assert("An older manifest cannot certify the current version", window.StatusText.Text.Contains("无法完整校验")
+                && taskLog.Text.Contains("官服当前版本 2.0") && taskLog.Text.Contains("清单版本 1"));
+            check = new([clean.Clients[0] with { Version = "" }], false);
+            await window.Operate(ManagerAction.Check);
+            Assert("Unknown client versions explain the scope of local checks", window.StatusText.Text.Contains("无法完整校验")
+                && taskLog.Text.Contains("无法确认官服版本"));
             ClientCheck bad = new("cn", "1", "1", 10, ["a.blk", "b.blk"]), missing = new("global", "1", null, null, []);
             check = new([bad], false);
             await window.Operate(ManagerAction.Check);
@@ -632,6 +640,9 @@ public static class Program
         var asset = new Entry { Name = cn.DataDirectory + "/asset", Size = 4, Md5 = Hashes.Digest("data"u8.ToArray()) };
         Json.Write(layout.Manifest("cn"), new Manifest { Version = "1.0", Entries = [asset with { Name = cn.Executable }, asset] });
         File.WriteAllText(Path.Combine(client, cn.Executable), "data");
+        string config = Path.Combine(client, "config.ini");
+        Assert("Missing client versions cannot certify a manifest", CheckAndVerify(3));
+        File.WriteAllText(config, "[General]\ngame_version=1.0");
         Assert("CLI reports the exact missing file during verification", CheckAndVerify(2) &&
             Json.Read<CheckResult>(output)!.Clients.Single().FailedFiles.SequenceEqual([asset.Name]));
         Directory.CreateDirectory(Path.Combine(client, cn.DataDirectory));
@@ -648,6 +659,10 @@ public static class Program
         File.Delete(layout.TransactionFile);
         File.WriteAllText(Path.Combine(client, asset.Name), "edit");
         Assert("Same-size corruption is a verification failure", CheckAndVerify(2));
+        File.WriteAllText(config, "[General]\ngame_version=2.0");
+        Assert("Stale manifests prevent success without hiding damaged files", CheckAndVerify(3)
+            && Json.Read<CheckResult>(output)!.Clients.Single() is { Version: "2.0", ManifestVersion: "1.0", FailedFiles.Count: 1 });
+        File.WriteAllText(config, "[General]\ngame_version=1.0");
         Json.Write(layout.ConfigFile, workspace.Config with { Clients = [.. workspace.Clients, new("global", Path.Combine(root, "OtherClient"))] });
         Assert("A missing regional manifest takes precedence without hiding known failures", CheckAndVerify(3) &&
             Json.Read<CheckResult>(output)!.Clients is [{ FailedFiles.Count: 1 }, { VerifiedFiles: null }]);
