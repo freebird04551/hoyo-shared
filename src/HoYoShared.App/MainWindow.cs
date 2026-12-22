@@ -174,6 +174,7 @@ public sealed partial class MainWindow : Window
         fields.ItemsSource = page.Fields;
         work.Text = page.Root;
         versions.Text = page.Versions;
+        update.Content = "检查并更新" + (page.Config?.ScopeName ?? "已选区服");
         ShowRecovery(page.Recovery);
         QueueHeightFit();
     }
@@ -324,7 +325,6 @@ public sealed partial class MainWindow : Window
         foreach (var button in actions.Children.OfType<Button>())
             button.IsEnabled = button == cancel ? Busy : !Busy;
         softwareUpdate.IsEnabled = !Busy && softwareCancellation == null;
-        update.Content = "检查并更新" + (current.Config?.ScopeName ?? "已选区服");
         foreach (var item in games.Items)
             if (games.ItemContainerGenerator.ContainerFromItem(item) is TabItem tab)
                 tab.IsEnabled = !Busy || tab.IsSelected;

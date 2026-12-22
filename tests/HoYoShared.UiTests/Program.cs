@@ -336,7 +336,7 @@ public static class Program
                 && newer.Clients.Count == 3 && bili.Text.Length == 0);
             discoveryError = null;
             Json.Write(settings.Layout.ConfigFile, settings.Config);
-            bili.Text = settings.ClientDirectory("bili"); Locations(window).IsExpanded = false;
+            bili.Text = settings.ClientDirectory("bili"); window.locations.IsExpanded = false;
             Click(window.update);
             await Until(() => window.StatusText.Text.Contains("核对官服"));
             Assert("Maintenance remains busy while work is pending", window.cancel.IsEnabled && !window.update.IsEnabled);
@@ -404,7 +404,7 @@ public static class Program
                 oversized.Drain(true) is { Summary.Length: <= 141, Detail.Length: <= 4097 });
             var picker = window.games;
             Assert("The game library remains available", picker.Items.Count == GameCatalog.All.Count);
-            Locations(window).IsExpanded = true;
+            window.locations.IsExpanded = true;
             taskLog.Focus();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var pageParent = VisualTreeHelper.GetParent(contentScroll);
@@ -470,7 +470,7 @@ public static class Program
             Assert($"Game switches fit the native window without repeated resizing ({resizeTransitions} changes)", resizeTransitions <= 2);
             Assert("Longer client lists grow the window or scroll within the available screen", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             double longerPageHeight = window.Height;
-            Locations(window).IsExpanded = true; window.UpdateLayout();
+            window.locations.IsExpanded = true; window.UpdateLayout();
             Assert("Changing games rebuilds the regional directory fields", Descendants<TextBlock>(window).Any(x => x.Text == "日服客户端") && !Descendants<TextBlock>(window).Any(x => x.Text == "B服客户端"));
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             AssertActionRow(window);
@@ -499,10 +499,10 @@ public static class Program
             Assert($"Returning to a shorter game page shrinks excess height ({window.Height:0.#} vs {longerPageHeight:0.#}, scroll {contentScroll.ScrollableHeight:0.#})", window.Height < longerPageHeight || contentScroll.ScrollableHeight > 1);
             Assert("Returning to a game restores its completed results", taskLog.Text.Contains("实际占用：1.00 GiB"));
             double expandedHeight = window.Height;
-            Locations(window).IsExpanded = false;
+            window.locations.IsExpanded = false;
             await Until(() => window.Height < expandedHeight || expandedHeight <= window.MinHeight + 1);
             Assert("Collapsing settings reclaims the empty window area", window.Height < expandedHeight || expandedHeight <= window.MinHeight + 1);
-            Locations(window).IsExpanded = true;
+            window.locations.IsExpanded = true;
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             Assert("Expanding settings restores space for actions and the complete log", contentScroll.ScrollableHeight <= 1 || window.Height >= SystemParameters.WorkArea.Height - 33);
             if (Environment.GetEnvironmentVariable("HOYO_SHARED_PREVIEW") is { Length: > 0 } preview)
