@@ -14,17 +14,17 @@ internal static class BinaryData
     public static ulong Varint(ReadOnlySpan<byte> bytes, ref int position)
     {
         ulong value = 0;
-        for (int index = 0; index < 10; index++)
+        for (int shift = 0; shift < 64; shift += 7)
         {
             if (position >= bytes.Length)
                 throw new InvalidDataException("数据截断。");
             byte current = bytes[position++];
-            if (index == 9 && current > 1)
-                throw new InvalidDataException("整数溢出。");
-            value |= (ulong)(current & 127) << (index * 7);
+            if (shift == 63 && current > 1)
+                break;
+            value |= (ulong)(current & 127) << shift;
             if (current < 128)
                 return value;
         }
-        throw new InvalidDataException("整数长度无效。");
+        throw new InvalidDataException("整数溢出。");
     }
 }

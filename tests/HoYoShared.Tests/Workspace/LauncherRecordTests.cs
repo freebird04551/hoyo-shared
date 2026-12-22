@@ -38,12 +38,10 @@ internal static class LauncherRecordTests
             tests.Check(name, records.Read("hk4e_cn")?.GetProperty("n").GetInt32() == 2 && reads == 4
                 && records.Read("hk4e_global")?.GetProperty("n").GetInt32() == 3 && reads == 4);
         }
-        tests.Run("Continuously changing installation records stop after bounded retries", () =>
-        {
-            int reads = 0;
-            Assert(FailsWith(() => new LauncherRecords(() => reads++ % 2 == 0 ? launcherOld : launcherNew).Read("hk4e_cn")));
-            Assert(reads == 8);
-        });
+        int unstableReads = 0;
+        var unstable = new LauncherRecords(() => unstableReads++ % 2 == 0 ? launcherOld : launcherNew);
+        tests.Check("Continuously changing installation records stop after bounded retries",
+            FailsWith(() => unstable.Read("hk4e_cn")) && unstableReads == 8);
         tests.Run("Cancelling installation discovery interrupts its retry wait", () =>
         {
             using var cancelled = new CancellationTokenSource();
@@ -61,16 +59,12 @@ internal static class LauncherRecordTests
 
     static byte[] Map(params (string Key, byte[]? Data)[] entries)
     {
-        var records = entries.Select(item => Concat(Value(item.Key), Varint((ulong)(item.Data?.Length ?? 0)), item.Data ?? []));
-        byte[] payload = Concat(Varint(0xFFFFFF), Concat(records.ToArray()));
+        var records = entries.Select(item => Concat(Value(item.Key), LengthPrefixed(item.Data ?? [])));
+        byte[] payload = Concat(records.Prepend(Varint(0xFFFFFF)));
         byte[] length = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(length, (uint)payload.Length);
         return Concat(length, payload, new byte[32]);
     }
 
-    static byte[] Value(string value)
-    {
-        byte[] bytes = Encoding.UTF8.GetBytes(value);
-        return Concat(Varint((ulong)bytes.Length), bytes);
-    }
+    static byte[] Value(string value) => LengthPrefixed(Encoding.UTF8.GetBytes(value));
 }

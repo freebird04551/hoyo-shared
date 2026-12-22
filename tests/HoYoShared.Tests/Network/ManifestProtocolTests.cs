@@ -88,7 +88,7 @@ internal static class ManifestProtocolTests
             return Task.FromResult(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { retcode = 0, data }, Json.Options));
         }
     }
-    static byte[] BytesField(int n, byte[] b) => Concat(Varint((ulong)(n * 8 + 2)), Varint((ulong)b.Length), b);
+    static byte[] BytesField(int n, byte[] b) => Concat(Varint((ulong)(n * 8 + 2)), LengthPrefixed(b));
     static byte[] StringField(int n, string s) => BytesField(n, Encoding.UTF8.GetBytes(s));
     static byte[] NumberField(int n, ulong value) => Concat(Varint((ulong)(n * 8)), Varint(value));
 }

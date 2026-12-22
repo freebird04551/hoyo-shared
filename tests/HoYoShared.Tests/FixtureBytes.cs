@@ -20,15 +20,13 @@ internal static class FixtureBytes
 
     public static byte[] Varint(ulong value)
     {
-        List<byte> bytes = [];
-        while (value >= 128)
-        {
-            bytes.Add((byte)((value & 127) | 128));
-            value >>= 7;
-        }
-        bytes.Add((byte)value);
-        return bytes.ToArray();
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write7BitEncodedInt64(unchecked((long)value));
+        return stream.ToArray();
     }
 
-    public static byte[] Concat(params byte[][] arrays) => arrays.SelectMany(x => x).ToArray();
+    public static byte[] LengthPrefixed(byte[] bytes) => [.. Varint((ulong)bytes.Length), .. bytes];
+
+    public static byte[] Concat(params IEnumerable<byte[]> arrays) => arrays.SelectMany(x => x).ToArray();
 }
