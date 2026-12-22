@@ -16,7 +16,9 @@
 
 使用独立的 `HoYoShared.exe` 即可运行，无需另装 .NET。`HoYoShared-v0.16.2-windows-x64.zip` 另含使用说明和许可证。公开发布的版本可在 [GitHub Releases](https://github.com/freebird04551/hoyo-shared/releases) 查看。
 
-当前版本未签名。运行前，在下载目录打开 PowerShell，按收到的文件选择对应命令，将结果与同一批构建的 `SHA256SUMS.txt` 中对应文件名的摘要逐位比对。若不一致，请勿运行。0.16.2 最终版的摘要见[验收报告](docs/acceptance/v0.16.2.md#发布文件与源码)。
+当前版本未签名。运行前，在下载目录打开 PowerShell，按收到的文件选择对应命令，将结果与同一批构建的 `SHA256SUMS.txt` 中对应文件名的摘要逐位比对。若不一致，请勿运行。
+
+0.16.2 已移除 Core 中的本机构建路径。早期构建与隐私修正版的版本号相同，请按[验收报告中的摘要](docs/acceptance/v0.16.2.md#发布文件与源码)辨认已验收的发布包。
 
 ~~~powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared.exe

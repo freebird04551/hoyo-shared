@@ -2,6 +2,7 @@
 
 ## 0.16.2
 
+- Omit the Core PDB path from Release builds to keep the build machine's local directory out of the executable. Earlier builds have the same version number. Check the SHA256 sums for the files you received.
 - Apply official file plugins for the selected game and channel. Keep plugin files independent across clients and leave packages that require an installer to the official launcher.
 - Save the effective file digests for offline checks. A plugin version change can keep a matching DLL without downloading it again.
 - Release the first client file handle before repairing shared links and recheck the target before replacement.
