@@ -74,7 +74,7 @@ public sealed class Engine : IDisposable
             if (!hashes.Matches(c.Layout.ObjectPath(patch.Latest.Md5), patch.Latest))
                 throw new IOException("共享文件在提交后发生变化，请重新检查。");
         OperationMetrics.Active.Value?.Next("cleanup");
-        maintenance.Complete(metadata, hashes, result);
+        maintenance.Complete(catalog, hashes, result);
         return result;
     }
     async Task<Dictionary<string, bool>> CheckReadiness(ManifestCatalog catalog, Hashes hashes, VerificationProgress verification)

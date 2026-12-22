@@ -18,15 +18,16 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         progress.Report("保存已完成的校验记录…", true);
         hashes.Save();
     }
-    public void Complete(IReadOnlyDictionary<string, Manifest> metadata, Hashes hashes, UpdateResult result)
+    public void Complete(ManifestCatalog catalog, Hashes hashes, UpdateResult result)
     {
+        var metadata = catalog.Manifests;
         var maintenance = new MaintenanceScan(c, resources.Index, context.Journal, ct);
         if (!maintenance.CanSkip(metadata))
         {
             pool.Collect();
             CacheMaintenance.Run(c, metadata.Values.ToArray(), false, ct, message => { context.BeforeWrite(); progress.Report(message); });
             resources.Rebuilds.Clear(ct, message => progress.Report(message));
-            hashes.Keep(CurrentHashFiles(metadata), maintenance.Observed);
+            hashes.Keep(CurrentHashFiles(metadata, catalog), maintenance.Observed);
             hashes.Save();
             maintenance.Save();
         }
@@ -116,13 +117,13 @@ internal sealed class WorkspaceMaintenance(WorkspaceContext context, ResourcePre
         progress.Report($"下载缓存清理完成：{size / 1048576.0:F1} MiB。", true);
         return size;
     }
-    IEnumerable<string> CurrentHashFiles(IReadOnlyDictionary<string, Manifest> metadata)
+    IEnumerable<string> CurrentHashFiles(IReadOnlyDictionary<string, Manifest> metadata, ManifestCatalog? catalog = null)
     {
         foreach (var client in c.Clients)
         {
             if (!Paths.Equal(Paths.Canonical(client.Directory), client.Directory))
                 throw new IOException("客户端目录发生变化：" + client.Directory);
-            foreach (var file in metadata[client.Id].Files)
+            foreach (var file in catalog?.Files(client.Id) ?? metadata[client.Id].Files)
             {
                 context.BeforeWrite();
                 // Keep verifies the final path on the same handle that supplies the fingerprint.
