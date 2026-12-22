@@ -202,9 +202,6 @@ public static class Discovery
         {
             if (original.GameId != game.Id || !Paths.Equal(original.Root, work))
                 throw new IOException("此资源目录属于另一款游戏。");
-            foreach (var old in original.Clients)
-                if (clients.FirstOrDefault(x => x.Id == old.Id) is { } next && !Paths.Equal(old.Directory, next.Directory))
-                    throw new IOException("游戏目录与已保存的设置不同，请确认是否选择了正确的资源目录。");
             settings = new Workspace(work, original.Config with { Clients = clients });
         }
         else
@@ -222,18 +219,32 @@ public static class Discovery
                 throw new IOException("所选目录与游戏或渠道不匹配：" + info.Id);
         using var guard = WorkspaceLease.Acquire(settings);
         token.ThrowIfCancellationRequested();
-        if (original != null)
-        {
-            original.EnsureCurrent();
-            var pending = Transaction.Read(original.Layout);
-            using var patches = new SharedPatches(original);
-            patches.ValidateJournal(pending?.Id);
-            if (pending != null && !original.Clients.SequenceEqual(settings.Clients))
-                throw new IOException("请先完成已有更新，再修改客户端配置。");
-        }
+        if (original != null) ValidateChanges(original, settings, original == detected?.Config);
         else if (WorkspaceLayout.HasSettings(work) || Directory.Exists(work) && Directory.EnumerateFileSystemEntries(work).Any())
             throw new IOException("新工作区需要空资源目录，请保留原文件并选择其他位置。");
         Library.Save(settings);
         return Workspace.Load(work);
+    }
+    internal static void ValidateChanges(Workspace original, Workspace settings, bool canRelocate)
+    {
+        original.EnsureCurrent();
+        var pending = Transaction.Read(original.Layout);
+        using var patches = new SharedPatches(original);
+        patches.ValidateJournal(pending?.Id);
+        if (original.Clients.SequenceEqual(settings.Clients)) return;
+        if (pending != null || original.Layout.HasRecoveryFiles() != false)
+            throw new IOException("请先完成已有更新，再修改客户端配置。");
+        foreach (var (info, directory) in settings.ClientsInOrder)
+        {
+            var old = original.Clients.FirstOrDefault(x => x.Id == info.Id);
+            if (old == null || Paths.Equal(old.Directory, directory)) continue;
+            if (!canRelocate) throw new IOException("请先重新识别此资源目录，再确认迁移后的游戏位置。");
+            if (Native.DirectoryId(old.Directory) != null)
+                throw new IOException($"{info.Name}原目录仍存在，不能直接更换：{old.Directory}");
+            var config = Paths.ReadConfig(directory);
+            if (!HasClientFiles(directory, info, false) || !MatchesChannel(config, info)
+                || settings.Game.Clients.Any(other => other != info && other.Executable == info.Executable && MatchesChannel(config, other)))
+                throw new IOException($"无法确认{info.Name}的新位置，请用官方启动器核对渠道后选择包含游戏主程序的完整目录。");
+        }
     }
 }

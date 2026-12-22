@@ -68,6 +68,34 @@ internal static class LibraryTests
         Library.Save(settings, file);
         tests.Check("Saving the first workspace again makes it preferred without duplicating it",
             Library.Load(file).RecentRoots("starrail").SequenceEqual([settings.Root, second.Root]));
+        string target = Directory.CreateDirectory(Path.Combine(root, "Moved")).FullName, old = settings.ClientDirectory("cn");
+        var moved = Workspace.Create(existing, settings.GameId, [new("cn", target)]);
+        bool Blocked(bool displayed = true) => TestRun.FailsWith<IOException>(() => Discovery.ValidateChanges(settings, moved, displayed));
+        tests.Check("An empty replacement cannot claim a missing client", Blocked());
+        TestFixtures.InitializeClients(moved, "1.0");
+        string exe = Path.Combine(target, moved.Game.Client("cn").Executable), alias = Path.Combine(root, "retained-link");
+        File.WriteAllText(exe, "client");
+        string id = Native.Stat(exe).Id;
+        Native.LinkVerified(exe, alias, id);
+        tests.Check("Ambiguous regional identifiers cannot claim a moved client", Blocked());
+        File.WriteAllText(Path.Combine(target, "config.ini"), "[General]\ngame_version=1.0\nchannel=14");
+        tests.Check("A replacement from another channel is rejected", Blocked());
+        TestFixtures.InitializeClients(moved, "1.0", includeCps: true);
+        Directory.CreateDirectory(old);
+        tests.Check("An existing original directory prevents reassignment", Blocked());
+        Directory.Delete(old);
+        foreach (string marker in new[] { settings.Layout.TransactionFile, settings.Layout.PatchJournal })
+        {
+            FixtureBytes.Write(marker, "keep");
+            tests.Check("Recovery evidence blocks relocation of " + Path.GetFileName(marker),
+                Blocked() && File.ReadAllText(marker) == "keep" && Workspace.Load(existing).ClientDirectory("cn") == old);
+            File.Delete(marker);
+        }
+        tests.Check("Relocation requires the displayed workspace", Blocked(displayed: false));
+        Discovery.ValidateChanges(settings, moved, true);
+        Library.Save(moved, file);
+        tests.Check("A sole relocated client keeps its physical files", Workspace.Load(existing).ClientDirectory("cn") == target
+            && Native.Stat(exe).Id == id && Native.Stat(alias).Id == id && !Directory.Exists(old));
         return tests.Passed;
     }
 }
