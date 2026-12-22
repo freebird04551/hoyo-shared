@@ -38,7 +38,7 @@ internal static class CrashRecoveryTests
             string original = Hashes.Digest(marker);
             using var engine = TestFixtures.CreateIdleEngine(adoption, Source(adoption));
             tests.Check("Adoption preserves a conflicting client marker " + fault,
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && Hashes.Digest(marker) == original
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && Hashes.Digest(marker) == original
                 && !File.Exists(adoption.Layout.TransactionFile));
         }
         foreach (var (replace, value) in new[] { (false, "external edit"), (true, "external edit"), (true, "personal data") })
@@ -59,7 +59,7 @@ internal static class CrashRecoveryTests
             });
             tests.Check(value == "personal data" ? "Replacing a runtime copy with identical bytes and write time invalidates its proof"
                 : "A changed runtime copy cannot become its own proof before configuration, replace=" + replace,
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && injected
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && injected
                 && File.ReadAllText(personal) == "personal data" && File.ReadAllText(stagedCopy) == value
                 && Transaction.Read(workspace.Layout)?.Phase == "building");
         }
@@ -118,7 +118,7 @@ internal static class CrashRecoveryTests
             if (phase == "prepared") File.WriteAllText(Path.Combine(cn, "late.png"), "late photo");
         }))
             tests.Check("Late additions block backup removal without losing earlier runtime edits",
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(engine.Update)
                 && File.ReadAllText(Path.Combine(cn, "keep.txt")) == "new preferences"
                 && File.ReadAllText(Path.Combine(cn, "photo.png")) == "photo" && Paths.ConfigValue(cn, "custom") == "1");
         var pendingCopy = Transaction.Read(late.Layout)!;
@@ -183,7 +183,7 @@ internal static class CrashRecoveryTests
             if (phase == "prepared") Json.Write(edited.Layout.ConfigFile, edited.Config with { Languages = ["ja-jp"] });
         }))
             tests.Check("A settings change during preparation stops the switch and preserves the edit",
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(engine.Update)
                 && Transaction.Read(edited.Layout)?.Phase == "building" && Workspace.Load(edited.Root).Config.Languages.Single() == "ja-jp"
                 && edited.Clients.All(x => Paths.Version(x.Directory) == "1.0.0"));
 
@@ -196,7 +196,7 @@ internal static class CrashRecoveryTests
             FixtureBytes.Write(Path.Combine(live, "foreign.txt"), "keep");
         }))
             tests.Check("A client replaced at the switch notification is never moved into backups",
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(engine.Update)
                 && File.ReadAllText(Path.Combine(live, "foreign.txt")) == "keep" && Paths.Version(live + ".saved") == "1.0.0"
                 && !Directory.EnumerateFileSystemEntries(replaced.BackupDir).Any());
 
@@ -206,7 +206,7 @@ internal static class CrashRecoveryTests
             using var cancel = new CancellationTokenSource();
             using var update = TestFixtures.CreateIdleEngine(clients, Source(clients), phase => { if (phase == stop) cancel.Cancel(); }, cancel.Token);
             tests.Check("Cancellation at " + stop + " restores all original clients before returning",
-                await TestRun.FailsWithAsync(update.Update, e => e is OperationCanceledException)
+                await TestRun.FailsWithAsync<OperationCanceledException>(update.Update)
                 && Transaction.Read(clients.Layout)?.Phase == "building"
                 && clients.Clients.All(x => Paths.Version(x.Directory) == "1.0.0" && File.Exists(Path.Combine(x.Directory, "keep.txt"))));
         }
@@ -258,7 +258,7 @@ internal static class CrashRecoveryTests
             File.WriteAllBytes(config, broken);
             using var engine = TestFixtures.CreateIdleEngine(invalid, Source(invalid));
             tests.Check("Invalid config bytes stop the update before switching " + encoding.WebName,
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && File.ReadAllBytes(config).SequenceEqual(broken)
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && File.ReadAllBytes(config).SequenceEqual(broken)
                 && Transaction.Read(invalid.Layout)?.Phase == "building");
         }
 
@@ -294,7 +294,7 @@ internal static class CrashRecoveryTests
                 continue;
             }
             using var engine = TestFixtures.CreateIdleEngine(settings, Source(settings));
-            if (name == "config.ini") TestRun.Assert(await TestRun.FailsWithAsync(engine.Update, e => e is IOException));
+            if (name == "config.ini") TestRun.Assert(await TestRun.FailsWithAsync<IOException>(engine.Update));
             else Interrupt(settings, "committed");
             var pending = Transaction.Read(settings.Layout)!;
             string saved = Path.Combine(pending.Items.Single(x => x.Region == "cn").Backup, name);
@@ -340,7 +340,7 @@ internal static class CrashRecoveryTests
                 replacement = Native.Stat(journal).Id;
             });
             tests.Check("A same-content journal replacement stops " + phase,
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && replacement != null
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && replacement != null
                 && Transaction.Read(settings.Layout) is { } current && current.FileId == replacement
                 && (phase == "committed" ? current.Items.All(x => Directory.Exists(x.Backup)) : current.Phase == "switching")
                 && (phase != "restaged" || Directory.Exists(current.Items[0].Backup)));
@@ -390,7 +390,7 @@ internal static class CrashRecoveryTests
                         && File.GetLastWriteTimeUtc(saved) == File.GetLastWriteTimeUtc(path));
                 }
         });
-        bool stopped = await TestRun.FailsWithAsync(engine.Update, e => e is IOException);
+        bool stopped = await TestRun.FailsWithAsync<IOException>(engine.Update);
         var pending = Transaction.Read(settings.Layout)!;
         bool conflict = !missing && phase != "prepared";
         string original = conflict ? pending.Items.Single(x => x.Region == "cn").Backup : client;
@@ -427,7 +427,7 @@ internal static class CrashRecoveryTests
         try
         {
             tests.Check("Copy rejects a redirected stage before writing " + name,
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && new DirectoryInfo(stage).LinkTarget == outside
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && new DirectoryInfo(stage).LinkTarget == outside
                 && Directory.GetFileSystemEntries(outside).Length == 1 && File.ReadAllText(sentinel) == "untouched"
                 && File.ReadAllText(input) == "original" && Transaction.Read(settings.Layout)?.Phase == "building");
         }
@@ -639,7 +639,7 @@ internal static class CrashRecoveryTests
         File.WriteAllText(dll + ".bad", "unchanged binary fixturX");
         File.Move(dll + ".bad", dll, true);
         tests.Check("A damaged non-program file stops offline recovery before retiring any backup",
-            await TestRun.FailsWithAsync(recovery.Update, e => e is IOException) && source.Calls == 0
+            await TestRun.FailsWithAsync<IOException>(recovery.Update) && source.Calls == 0
             && pending.Items.All(x => File.ReadAllText(Path.Combine(x.Backup, "unchanged.dll")) == "unchanged binary fixture")
             && File.Exists(offline.Layout.TransactionFile));
         File.Move(dll, dll + ".bad");
@@ -654,7 +654,7 @@ internal static class CrashRecoveryTests
         File.WriteAllText(dll, "unchanged binary fixture");
         messages.Clear();
         tests.Check("Offline recovery publishes every target manifest before contacting the network",
-            await TestRun.FailsWithAsync(recovery.Update, e => e is InvalidOperationException) && source.Calls == 1
+            await TestRun.FailsWithAsync<InvalidOperationException>(recovery.Update) && source.Calls == 1
             && !File.Exists(offline.Layout.TransactionFile) && pending.Items.All(x => !Directory.Exists(x.Backup))
             && (await recovery.CheckAsync(true)).Clients.All(x => x.ManifestVersion == "2.0.0" && x.VerifiedFiles == 3));
         int inventory = messages.FindIndex(x => x.StartsWith("核对备份文件"));
@@ -692,7 +692,7 @@ internal static class CrashRecoveryTests
             using var source = new CountingSource(settings.Game);
             using (var engine = TestFixtures.CreateIdleEngine(Workspace.Load(settings.Root), source))
                 tests.Check($"Restart after {phase} rejects a substituted {location} before touching any client",
-                    await TestRun.FailsWithAsync(engine.Update, error => error is IOException) && source.Calls == 0
+                    await TestRun.FailsWithAsync<IOException>(engine.Update) && source.Calls == 0
                     && File.ReadAllText(sentinel) == "keep" && File.ReadAllText(layout.TransactionFile) == journal
                     && Native.Stat(saved).Id == originalId && paths.Select(Native.DirectoryId).SequenceEqual(before));
             Directory.Move(path, path + ".foreign");
@@ -777,7 +777,7 @@ internal static class CrashRecoveryTests
         using (var engine = TestFixtures.CreateIdleEngine(settings, Source(settings), phase =>
             { if (phase == "building") Native.Link(markers[0], alias); }))
             tests.Check("A stage marker linked after planning stops preparation without replacing either name",
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(engine.Update)
                 && Native.Stat(alias).Id == ids[markers[0]] && Native.Stat(markers[0]).Id == ids[markers[0]]);
         File.Delete(alias);
         prior = Transaction.Read(settings.Layout)!;
@@ -788,7 +788,7 @@ internal static class CrashRecoveryTests
         using (var engine = TestFixtures.CreateIdleEngine(settings, Source(settings), phase =>
             { if (phase == "prepared") Json.Write(path, prior, durable: true); }))
             tests.Check("A same-content swap after building blocks the directory switch",
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(engine.Update)
                 && prior.Items.All(x => Native.DirectoryId(x.Root) == x.OriginalId && !Directory.Exists(x.Backup)));
         foreach (var changed in new[] { prior with { Schema = 5 }, prior with { Items = [prior.Items[0]] } })
         {
@@ -870,7 +870,7 @@ internal static class CrashRecoveryTests
                 TestDirectory.CreateJunction(live, saved);
             };
             tests.Check("A live parent redirected after inventory preserves the runtime backup and journal",
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && Native.IsReparsePoint(live)
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && Native.IsReparsePoint(live)
                 && File.ReadAllText(file) == "personal data" && File.ReadAllText(Path.Combine(saved, "save.txt")) == "personal data"
                 && Transaction.Read(locked.Layout)?.Phase == "committed");
         }

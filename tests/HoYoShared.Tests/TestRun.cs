@@ -22,6 +22,7 @@ internal sealed class TestRun
     }
 
     public static bool FailsWith<T>(Action test) where T : Exception => FailsWith(test, error => error is T);
+    public static Task<bool> FailsWithAsync<T>(Func<Task> test) where T : Exception => FailsWithAsync(test, error => error is T);
 
     public static bool FailsWith(Action test, Func<Exception, bool>? expected = null)
     {

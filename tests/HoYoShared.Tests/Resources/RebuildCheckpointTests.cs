@@ -43,7 +43,7 @@ internal static class RebuildCheckpointTests
             }, source: Source(fixture.Game));
             tests.Check(swapData ? "Reconstruction refuses a byte-identical replacement of the partial file"
                     : "Reconstruction preserves a destination created during final verification",
-                await TestRun.FailsWithAsync(() => engine.RebuildStandalone(entry, destination, []), e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(() => engine.RebuildStandalone(entry, destination, []))
                 && insertedId != null && Native.TryStat(inserted!)?.Id == insertedId && (!swapData || !File.Exists(destination)));
         }
         foreach (bool corrupt in new[] { false, true })
@@ -101,9 +101,8 @@ internal static class RebuildCheckpointTests
             string first = Path.Combine(merged.Root, "first.bin"), second = Path.Combine(merged.Root, "second.bin");
             var shareable = entry with { Name = merged.Game.Client("cn").DataDirectory + "/StreamingAssets/shared.blk" };
             await engine.Resources.Reconstruct(shareable, first, [], [], [], hashes, default);
-            bool rejected = await TestRun.FailsWithAsync(
-                () => engine.Resources.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], [], hashes, default),
-                error => error is InvalidDataException);
+            bool rejected = await TestRun.FailsWithAsync<InvalidDataException>(
+                () => engine.Resources.Reconstruct(shareable with { Chunks = [shareable.Chunks[0] with { Offset = 1 }] }, second, [], [], [], hashes, default));
             tests.Check("An existing merged file cannot bypass validation of a later manifest", rejected && !File.Exists(second) && Hashes.Digest(first) == entry.Md5);
         }
         string cancelledTarget = Path.Combine(cancelled.Root, "target.bin");
@@ -112,9 +111,8 @@ internal static class RebuildCheckpointTests
         using (var source = Source(cancelled.Game))
         using (var engine = new Engine(cancelled, text => { if (text.StartsWith("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
         {
-            bool stopped = await TestRun.FailsWithAsync(
-                () => engine.RebuildStandalone(entry, cancelledTarget, []),
-                error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(
+                () => engine.RebuildStandalone(entry, cancelledTarget, []));
             tests.Check("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
                 && Directory.EnumerateFiles(Path.Combine(cancelled.CacheDir, "rebuild"), "*.data").Count() == 1);
         }
@@ -152,7 +150,7 @@ internal static class RebuildCheckpointTests
             tests.Check("Byte budgets prevent queued work from exceeding their memory limit", !waiting.IsCompleted);
             cancel.Cancel();
             tests.Check("Queued byte-budget cancellation releases no unowned permits",
-                await TestRun.FailsWithAsync(async () => { using var ignored = await waiting; }, error => error is OperationCanceledException));
+                await TestRun.FailsWithAsync<OperationCanceledException>(async () => { using var ignored = await waiting; }));
         }
         using (await budget.Acquire(8, default))
             tests.Check("A cancelled byte waiter leaves the complete budget available", true);
@@ -163,14 +161,13 @@ internal static class RebuildCheckpointTests
             fits = budget.Acquire(4, default);
             budget.Resize(4);
             tests.Check("Shrinking the byte budget rejects an impossible waiter without overcommitting",
-                await TestRun.FailsWithAsync(() => tooLarge.WaitAsync(TimeSpan.FromSeconds(2)), e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(() => tooLarge.WaitAsync(TimeSpan.FromSeconds(2)))
                 && !fits.IsCompleted && budget.Used == 6);
         }
         using (await fits.WaitAsync(TimeSpan.FromSeconds(2)))
             tests.Check("A smaller waiter can run after the old leases drain", budget.Used == 4);
         tests.Check("A request above the current limit fails without leaking a lease",
-            await TestRun.FailsWithAsync(() => budget.Acquire(5, default).WaitAsync(TimeSpan.FromSeconds(2)),
-                e => e is ArgumentOutOfRangeException) && budget.Used == 0);
+            await TestRun.FailsWithAsync<ArgumentOutOfRangeException>(() => budget.Acquire(5, default).WaitAsync(TimeSpan.FromSeconds(2))) && budget.Used == 0);
 
         int active = 0, peak = 0;
         var scheduler = new IoScheduler(_ => ("fixture-disk", true));
@@ -203,16 +200,16 @@ internal static class RebuildCheckpointTests
             }
             tests.Check("Streaming decode checks raw and compressed bytes with " + (knownLength ? "known" : "unknown") + " response length", await DownloadMatches(chunk));
             tests.Check("Streaming compressed-checksum failures never return decoded payloads",
-                await TestRun.FailsWithAsync(() => DownloadMatches(badChecksum), error => error is InvalidDataException));
+                await TestRun.FailsWithAsync<InvalidDataException>(() => DownloadMatches(badChecksum)));
             tests.Check("Bounded chunk reads decode " + (knownLength ? "known" : "unknown") + " response lengths",
                 (await source.DownloadChunk(compressedFile, chunk, default)).SequenceEqual(raw));
             tests.Check("Bounded chunk reads reject corrupt compressed checksums",
-                await TestRun.FailsWithAsync(() => source.DownloadChunk(compressedFile, badChecksum, default), error => error is InvalidDataException));
+                await TestRun.FailsWithAsync<InvalidDataException>(() => source.DownloadChunk(compressedFile, badChecksum, default)));
             tests.Check("Bounded reads reject extra bytes in uncompressed responses",
-                await TestRun.FailsWithAsync(() => source.DownloadChunk(compressedFile with { Download = compressedFile.Download with { Compression = 0 } },
-                    chunk with { Size = encoded.Length - 1, CompressedMd5 = "" }, default), e => e is InvalidDataException));
+                await TestRun.FailsWithAsync<InvalidDataException>(() => source.DownloadChunk(compressedFile with { Download = compressedFile.Download with { Compression = 0 } },
+                    chunk with { Size = encoded.Length - 1, CompressedMd5 = "" }, default)));
             tests.Check("Streaming decompression refuses output larger than the declared resource",
-                await TestRun.FailsWithAsync(() => DownloadMatches(chunk with { Size = 4 * 1024 * 1024 }), error => error is InvalidDataException));
+                await TestRun.FailsWithAsync<InvalidDataException>(() => DownloadMatches(chunk with { Size = 4 * 1024 * 1024 })));
         }
         foreach (bool removeRecord in new[] { false, true })
         {

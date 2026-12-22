@@ -40,8 +40,8 @@ internal static class ChunkCacheAndReadWindowTests
         using (var cancelRead = new CancellationTokenSource())
         {
             string identity = Native.Stat(compressedPath).Fingerprint;
-            bool stopped = await TestRun.FailsWithAsync(() => pooledCache.Read(chunk, cancelRead.Token,
-                (read, _) => { if (read > 0) cancelRead.Cancel(); }), error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => pooledCache.Read(chunk, cancelRead.Token,
+                (read, _) => { if (read > 0) cancelRead.Cancel(); }));
             tests.Check("Cancelling a pooled read returns its buffer and preserves the cache", stopped && pool.Rents == pool.Returns && Native.Stat(compressedPath).Fingerprint == identity);
         }
         bool callbackFailed = await TestRun.FailsWithAsync(() => pooledCache.Read(chunk, default,
@@ -59,8 +59,8 @@ internal static class ChunkCacheAndReadWindowTests
         tests.Check("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         using (var cancel = new CancellationTokenSource())
         {
-            bool stopped = await TestRun.FailsWithAsync(() => cache.Read(chunk, cancel.Token,
-                (read, _) => { if (read > 0) cancel.Cancel(); }), error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => cache.Read(chunk, cancel.Token,
+                (read, _) => { if (read > 0) cancel.Cancel(); }));
             tests.Check("Cancelling cached block reads leaves resumable cache files intact", stopped && File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
         }
 
@@ -83,8 +83,7 @@ internal static class ChunkCacheAndReadWindowTests
             && pool.Rents == rents);
         using (var stop = new CancellationTokenSource())
             tests.Check("Cancelling incremental cache decoding releases the input without a rental",
-                await TestRun.FailsWithAsync(() => pooledCache.Read(noisy, stop.Token, (_, _) => stop.Cancel()),
-                    error => error is OperationCanceledException)
+                await TestRun.FailsWithAsync<OperationCanceledException>(() => pooledCache.Read(noisy, stop.Token, (_, _) => stop.Cancel()))
                 && CanOpenExclusively(Path.Combine(root, "Cache", "chunks", noisy.Md5 + ".zchunk")) && pool.Rents == rents);
         Seed(Path.Combine(root, "Cache"), tiny.Md5, new byte[1024 * 1024], true);
         tests.Check("A large corrupt cache for a tiny block falls back to raw data without a large allocation",
@@ -120,7 +119,7 @@ internal static class ChunkCacheAndReadWindowTests
             await entered.Task.WaitAsync(timeout.Token);
             var second = reader.Read(localPath, 4096, 4096, timeout.Token, plan);
             firstCancelled.Cancel(); release.Set();
-            bool stopped = await TestRun.FailsWithAsync(() => first, error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => first);
             tests.Check("Cancelling one block keeps a shared adjacent read alive for its other consumer", stopped
                 && (await second).Span.SequenceEqual(localBytes[4096..8192]) && reads == 1);
         }
@@ -129,7 +128,7 @@ internal static class ChunkCacheAndReadWindowTests
         {
             var plan = new LocalReadPlan(shortPath, 0, 12288);
             ReadOnlyMemory<byte> first = await reader.Read(shortPath, 0, 4096, default, plan);
-            bool rejected = await TestRun.FailsWithAsync(() => reader.Read(shortPath, 8192, 4096, default, plan), error => error is EndOfStreamException);
+            bool rejected = await TestRun.FailsWithAsync<EndOfStreamException>(() => reader.Read(shortPath, 8192, 4096, default, plan));
             tests.Check("A truncated batch still provides valid prefix blocks and rejects missing ranges", first.Span.SequenceEqual(localBytes[..4096]) && rejected);
         }
 
@@ -154,7 +153,7 @@ internal static class ChunkCacheAndReadWindowTests
         using (var source = CompressedSource())
         using (var engine = new Engine(resume, message => { if (message.Contains("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
         {
-            bool stopped = await TestRun.FailsWithAsync(() => engine.RebuildStandalone(resource, output, []), error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => engine.RebuildStandalone(resource, output, []));
             tests.Check("Cancellation keeps the original target and verified partial without a second block-cache write", stopped && File.ReadAllText(output) == "original"
                 && Paths.Files(Path.Combine(resume.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))
                 && !File.Exists(Paths.Safe(resume.CacheDir, "chunks/" + chunk.Md5 + ".zchunk")) && !File.Exists(output + ".hoyo-part"));

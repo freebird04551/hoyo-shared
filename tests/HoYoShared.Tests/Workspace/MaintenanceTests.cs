@@ -218,7 +218,7 @@ internal static class MaintenanceTests
             if (change == "replacement") Directory.CreateDirectory(directory);
             var resolver = new SdkPackageCache(source, cache, GameCatalog.Get("genshin"));
             bool injected = false;
-            bool refused = await TestRun.FailsWithAsync(() => resolver.Resolve(new() { Sdk = sdk }, message =>
+            bool refused = await TestRun.FailsWithAsync<IOException>(() => resolver.Resolve(new() { Sdk = sdk }, message =>
             {
                 if (injected) return;
                 if (change == "link" && message.StartsWith("解压 B服登录组件"))
@@ -233,7 +233,7 @@ internal static class MaintenanceTests
                 }
                 else return;
                 injected = true;
-            }, default), e => e is IOException);
+            }, default));
             tests.Check("SDK extraction and publication preserve unrelated data after " + change,
                 injected && refused && File.ReadAllText(keep) == "personal"
                 && (change == "link" || File.ReadAllText(Path.Combine(directory, "foreign.txt")) == "keep"));

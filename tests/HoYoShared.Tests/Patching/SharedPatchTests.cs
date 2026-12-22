@@ -179,7 +179,7 @@ internal static class SharedPatchTests
                 if (phase == "patch-written") wrote = true;
             });
             tests.Check("Undo protection excludes writers at " + step + " before any live change",
-                await TestRun.FailsWithAsync(update.Update, e => e is IOException)
+                await TestRun.FailsWithAsync<IOException>(update.Update)
                 && attempted && !wrote && Old(guarded, prior) && !File.Exists(guarded.Layout.PatchJournal));
         }
 
@@ -271,7 +271,7 @@ internal static class SharedPatchTests
             edited = true;
         }))
             tests.Check("A timestamp-restored edit between backup removals cannot inherit the patch digest",
-                await TestRun.FailsWithAsync(engine.Update, e => e is IOException) && edited);
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && edited);
         var three = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", "ThreeClients"), bili: true);
         string threeIdentity = Native.Stat(Resource(three, "cn")).Id;
         using (var source = new Source(true))
@@ -319,7 +319,7 @@ internal static class SharedPatchTests
             var fixture = await Prepare(Path.Combine(temporaryRoot, "SharedPatch", corrupt ? "Corrupt" : "WholeDigest"));
             string original = Native.Stat(Resource(fixture, "cn")).Id;
             using var engine = TestFixtures.CreateIdleEngine(fixture, new Source(true, corrupt: corrupt, wrongDigest: !corrupt));
-            bool failed = await TestRun.FailsWithAsync(engine.Update, e => e is InvalidDataException);
+            bool failed = await TestRun.FailsWithAsync<InvalidDataException>(engine.Update);
             tests.Check(corrupt ? "Invalid downloaded patch bytes preserve the original shared file"
                 : "Whole-file validation rejects valid patch blocks with an incorrect final digest", failed && Old(fixture, original));
         }
@@ -331,7 +331,7 @@ internal static class SharedPatchTests
             if (value == "patch-written") cancel.Cancel();
         }, cancel.Token))
         {
-            bool stopped = await TestRun.FailsWithAsync(engine.Update, error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(engine.Update);
             tests.Check("Cancelling a live patch drains writes and restores old shared bytes", stopped && Old(cancelled, cancelledIdentity));
         }
         foreach (string phase in new[] { "patch-pending", "patch-recorded", "patch-backed-up", "patch-written", "patch-flushed", "patch-verified", "backed-up", "switched", "committed", "patch-retired", "patch-journal-cleared" })
@@ -384,7 +384,7 @@ internal static class SharedPatchTests
             File.WriteAllText(logPath, "personal");
         }))
             tests.Check("A late journal swap stops retirement before deleting undo",
-                await TestRun.FailsWithAsync(update.Update, e => e is IOException) && File.ReadAllText(logPath) == "personal"
+                await TestRun.FailsWithAsync<IOException>(update.Update) && File.ReadAllText(logPath) == "personal"
                 && Directory.EnumerateFiles(late.Layout.Patches, "*.undo").Any());
         File.Move(logPath + ".saved", logPath, true);
         File.Delete(Directory.EnumerateFiles(late.Layout.Patches, "*.undo").Single());
@@ -712,9 +712,9 @@ internal static class SharedPatchTests
             File.WriteAllBytes(path, damaged);
             File.SetLastWriteTimeUtc(path, stamp);
             bool requested = false;
-            bool rejected = await TestRun.FailsWithAsync(() => patches.Apply(plans, transaction.Id, hashes,
+            bool rejected = await TestRun.FailsWithAsync<IOException>(() => patches.Apply(plans, transaction.Id, hashes,
                 new IoScheduler(), (_, _, _, _) => { requested = true; return Task.CompletedTask; },
-                () => { }, _ => { }, new StageProgress(_ => { }), default), error => error is IOException);
+                () => { }, _ => { }, new StageProgress(_ => { }), default));
             tests.Check("A changed source with a restored timestamp cannot reuse the planned verification", plans.Count == 1 && rejected && !requested
                 && Hashes.Digest(path) == Hashes.Digest(damaged));
             patches.Finish(transaction.Id, false, () => { });

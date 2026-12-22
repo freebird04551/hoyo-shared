@@ -150,7 +150,7 @@ internal static class SourcePlanTests
                 reads == 1 && !shared.RebuildTargets().Any() && !File.Exists(staged));
             Native.DeleteName(national);
             tests.Check("A vanished common source triggers a fresh local check and cancellation drains the reader",
-                await TestRun.FailsWithAsync(() => planner.CreatePlan(transaction, peer, [("cn", cn.Name)]), e => e is OperationCanceledException)
+                await TestRun.FailsWithAsync<OperationCanceledException>(() => planner.CreatePlan(transaction, peer, [("cn", cn.Name)]))
                 && stop.IsCancellationRequested && reads == 2);
             using var released = File.Open(own, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         }
@@ -200,7 +200,7 @@ internal static class SourcePlanTests
             clients.CopyRuntime(runtimePlan, sources.Catalog, guard);
         }
         tests.Check("Runtime growth checks space before copying",
-            await TestRun.FailsWithAsync(() => Build(_ => throw new IOException()), error => error is IOException)
+            await TestRun.FailsWithAsync<IOException>(() => Build(_ => throw new IOException()))
             && !File.Exists(Stage("added")));
         long checkedSize = 0;
         await Build(size => checkedSize = size);

@@ -49,17 +49,16 @@ internal static class PatchPayloadTests
             file.Position = 0;
             tests.Check("Written ranges and unchanged source bytes form the declared complete target", Convert.ToHexStringLower(MD5.HashData(file)) == latest.Md5);
             await RandomAccess.WriteAsync(file.SafeFileHandle, new byte[] { 0 }, changes[0].Offset + 4);
-            bool rejected = await TestRun.FailsWithAsync(
-                () => payloads.Verify(file, (_, _) => { }, default), error => error is InvalidDataException);
-            tests.Check("Read-back rejects a changed byte after virtual target validation", rejected);
+            tests.Check("Read-back rejects a changed byte after virtual target validation",
+                await TestRun.FailsWithAsync<InvalidDataException>(() => payloads.Verify(file, (_, _) => { }, default)));
         }
         foreach (bool gap in new[] { false, true })
         {
-            bool rejected = await TestRun.FailsWithAsync(async () =>
+            bool rejected = await TestRun.FailsWithAsync<InvalidDataException>(async () =>
             {
                 using var payloads = await PatchPayloads.TryRead(plan, io, (_, chunk, write, token) =>
                     write(gap ? 1 : 0, target.AsMemory((int)chunk.Offset, 3), token), default)!;
-            }, error => error is InvalidDataException);
+            });
             tests.Check("Replacement capture rejects " + (gap ? "a gap" : "truncation"), rejected);
         }
         const int tooLarge = PatchPayloads.MaximumBytes + 1;
@@ -80,8 +79,7 @@ internal static class PatchPayloadTests
             cancel.Cancel();
             tests.Check("Replacement cancellation waits for active providers to drain", !task.IsCompleted);
             release.TrySetResult();
-            bool stopped = await TestRun.FailsWithAsync(async () => { using var payloads = await task; },
-                error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(async () => { using var payloads = await task; });
             using var budget = await cancelledIo.Reserve(cancelledIo.Policy.PayloadBytes, default).WaitAsync(TimeSpan.FromSeconds(2));
             tests.Check("Cancelled replacement capture returns its complete memory budget", stopped);
         }

@@ -58,7 +58,7 @@ internal static class StageFeedbackTests
                 captured.Add(message);
                 if (message.StartsWith(stage + " 0.0%")) cancellation.Cancel();
             }))
-                stopped = await TestRun.FailsWithAsync(engine.Update, error => error is OperationCanceledException);
+                stopped = await TestRun.FailsWithAsync<OperationCanceledException>(engine.Update);
             string expectedVersion = stage == "整理共享资源" ? "2.0.0" : "1.0.0";
             tests.Check(stage + " cancellation cannot report false completion or damage runtime data", stopped
                 && !captured.Any(message => message.StartsWith(stage + " 100.0%"))

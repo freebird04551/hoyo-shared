@@ -74,7 +74,7 @@ internal static class ClientUpdateTests
             using var updater = TestFixtures.CreateIdleEngine(setup, new MultiGameOfficial(genshin, new(manifests) { ["cn"] = partial }, []));
             tests.Check("An incomplete client manifest cannot start a transaction without " +
                 (partial.Entries.Single().Name.EndsWith(".exe") ? "data" : "the executable"),
-                await FailsWithAsync(updater.Update, e => e is InvalidDataException) && !File.Exists(setup.Layout.TransactionFile)
+                await FailsWithAsync<InvalidDataException>(updater.Update) && !File.Exists(setup.Layout.TransactionFile)
                 && Paths.Version(cnRoot) == "2.0.0");
         }
         var replaced = TestFixtures.Workspace(Path.Combine(root, "Replaced"), "genshin", "cn");
@@ -86,12 +86,12 @@ internal static class ClientUpdateTests
         using (var updater = TestFixtures.CreateIdleEngine(Workspace.Load(replaced.Root), new CountingSource(genshin)))
         {
             tests.Check("A saved path now containing another game is protected before downloads",
-                await FailsWithAsync(updater.Update, e => e is IOException) && !File.Exists(replaced.Layout.TransactionFile)
+                await FailsWithAsync<IOException>(updater.Update) && !File.Exists(replaced.Layout.TransactionFile)
                 && File.ReadAllText(foreign) == "foreign");
             Directory.CreateDirectory(Path.Combine(other, "YuanShen_Data"));
             File.WriteAllText(Path.Combine(other, "config.ini"), "[General]\nchannel=14\n");
             tests.Check("Matching data directory with a different channel blocks the update",
-                await FailsWithAsync(updater.Update, e => e is IOException) && !File.Exists(replaced.Layout.TransactionFile));
+                await FailsWithAsync<IOException>(updater.Update) && !File.Exists(replaced.Layout.TransactionFile));
         }
         var swap = TestFixtures.Workspace(Path.Combine(root, "SwapBeforeCommit"), "genshin", "cn");
         TestFixtures.InitializeClients(swap, "1.0.0");
@@ -102,7 +102,7 @@ internal static class ClientUpdateTests
             TestFixtures.InitializeClients(swap, "1.0.0");
         }))
             tests.Check("Replacing a recognizable client directory during preparation prevents switching",
-                await FailsWithAsync(updater.Update, e => e is IOException) && Paths.Version(swap.ClientDirectory("cn")) == "1.0.0"
+                await FailsWithAsync<IOException>(updater.Update) && Paths.Version(swap.ClientDirectory("cn")) == "1.0.0"
                 && Transaction.Read(swap.Layout)?.Phase == "building");
         var operationResult = await ManagerActions.ExecuteAsync(setup, ManagerAction.Check, _ => { });
         tests.Check("Shared operation entry returns local check results",

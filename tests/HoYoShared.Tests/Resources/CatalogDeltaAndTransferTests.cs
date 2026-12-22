@@ -101,9 +101,8 @@ internal static class CatalogDeltaAndTransferTests
         using (var source = new MemoryStream(content, false))
         using (var stream = new DownloadStream(source, 12, TimeSpan.FromSeconds(2), _ => { }, false))
         {
-            bool rejected = await TestRun.FailsWithAsync(
-                () => stream.Drain(default), error => error is InvalidDataException);
-            tests.Check("Draining with reused scratch still enforces the response byte limit", rejected);
+            tests.Check("Draining with reused scratch still enforces the response byte limit",
+                await TestRun.FailsWithAsync<InvalidDataException>(() => stream.Drain(default)));
         }
         using (var source = new MemoryStream(new byte[] { 1, 2 }, false))
         using (var stream = new DownloadStream(source, 2, TimeSpan.FromMilliseconds(100), _ => { }, false))
@@ -122,8 +121,8 @@ internal static class CatalogDeltaAndTransferTests
             var read = stream.ReadAsync(caller, cancelRead ? cancel.Token : default).AsTask();
             await source.Entered.Task;
             cancel.Cancel();
-            bool stopped = await TestRun.FailsWithAsync(
-                () => read.WaitAsync(TimeSpan.FromSeconds(5)), error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(
+                () => read.WaitAsync(TimeSpan.FromSeconds(5)));
             source.Release.SetResult();
             await source.Finished.Task;
             tests.Check("Uncooperative reads remain isolated after " + (cancelRead ? "per-read" : "lifetime") + " cancellation", stopped && caller.All(value => value == 0xa5));
@@ -132,10 +131,9 @@ internal static class CatalogDeltaAndTransferTests
         using (var stream = new DownloadStream(source, 1024, TimeSpan.FromMilliseconds(100), _ => { }, false))
         {
             byte[] caller = Enumerable.Repeat((byte)0xa5, 16).ToArray();
-            bool timedOut = await TestRun.FailsWithAsync(
-                () => stream.ReadAsync(caller).AsTask().WaitAsync(TimeSpan.FromSeconds(5)),
-                error => error is TimeoutException);
-            bool rejected = await TestRun.FailsWithAsync(() => stream.ReadAsync(caller).AsTask(), error => error is TimeoutException);
+            bool timedOut = await TestRun.FailsWithAsync<TimeoutException>(
+                () => stream.ReadAsync(caller).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+            bool rejected = await TestRun.FailsWithAsync<TimeoutException>(() => stream.ReadAsync(caller).AsTask());
             source.Release.SetResult();
             await source.Finished.Task;
             tests.Check("A timed-out transport cannot reuse scratch while a late read still owns it", timedOut && rejected && source.Calls == 1 && caller.All(value => value == 0xa5));
@@ -169,9 +167,8 @@ internal static class CatalogDeltaAndTransferTests
             session.Checkpoint();
             session.CloseData();
             tests.Check("Concurrent buffered and offset writes retain every byte across skipped empty flushes", Hashes.Digest(session.DataPath) == entryMixed.Md5);
-            bool rejected = await TestRun.FailsWithAsync(
-                () => session.WriteRange(0, 0, bytes.AsMemory(0, 4096), default), error => error is IOException);
-            tests.Check("The offset fast path still rejects already committed chunks", rejected);
+            tests.Check("The offset fast path still rejects already committed chunks",
+                await TestRun.FailsWithAsync<IOException>(() => session.WriteRange(0, 0, bytes.AsMemory(0, 4096), default)));
         }
         using (var reuse = new BlockReuse())
         using (var session = new RebuildStore(settings, reuse).Open(entryMixed, target))

@@ -75,8 +75,8 @@ internal static class JournalAndResourceIndexTests
             releaseRead.SetResult();
             await lead;
             await Task.WhenAll(queued);
-            bool stopped = await TestRun.FailsWithAsync(
-                () => cancelledRead, error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(
+                () => cancelledRead);
             tests.Check("Queued HDD reads follow source offsets and remove cancelled requests", stopped && order.SequenceEqual([100, 200, 300]));
         }
         string data = Path.Combine(root, "Index");
@@ -312,11 +312,9 @@ internal static class JournalAndResourceIndexTests
         string cacheRoot = Path.Combine(root, "DestinationFailure");
         FixtureBytes.Write(Path.Combine(cacheRoot, WorkspaceLayout.ChunksFolder, chunk.Md5 + ".zchunk"), encoded);
         var writeError = new IOException("fixture destination full");
-        bool destinationFailed = false;
-        try
-        { await new ChunkCache(cacheRoot).Stream(chunk, (_, _, _) => throw writeError, io, default); }
-        catch (BlockWriteFailure failure) { destinationFailed = ReferenceEquals(failure.InnerException, writeError); }
-        tests.Check("Destination write errors are terminal rather than treated as damaged source caches", destinationFailed);
+        tests.Check("Destination write errors are terminal rather than treated as damaged source caches", await TestRun.FailsWithAsync(
+            () => new ChunkCache(cacheRoot).Stream(chunk, (_, _, _) => throw writeError, io, default),
+            error => error is BlockWriteFailure && ReferenceEquals(error.InnerException, writeError)));
         string badRoot = Path.Combine(root, "BadStream");
         var bad = TestFixtures.Workspace(badRoot, "genshin", "cn");
         string live = Path.Combine(badRoot, "live");
@@ -324,8 +322,8 @@ internal static class JournalAndResourceIndexTests
         bool rejected;
         using (var official = new StreamingOfficial(bad.Game, new Handler(encoded)))
         using (var engine = new Engine(bad, _ => { }, source: official))
-            rejected = await TestRun.FailsWithAsync(() => engine.RebuildStandalone(
-                entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, []), error => error is InvalidDataException);
+            rejected = await TestRun.FailsWithAsync<InvalidDataException>(() => engine.RebuildStandalone(
+                entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, []));
         tests.Check("A compressed-checksum failure cannot publish streamed but uncommitted bytes", rejected && File.ReadAllText(live) == "original");
         byte[] other = (byte[])large.Clone();
         other[0] ^= 1;
@@ -342,8 +340,8 @@ internal static class JournalAndResourceIndexTests
         {
             var failed = engine.RebuildStandalone(owner, failedTarget, []);
             var survived = engine.RebuildStandalone(entryLarge with { Chunks = [slow] }, survivor, []);
-            bool firstFailed = await TestRun.FailsWithAsync(
-                () => failed, error => error is InvalidDataException);
+            bool firstFailed = await TestRun.FailsWithAsync<InvalidDataException>(
+                () => failed);
             await survived;
             tests.Check("A failed first consumer drains its writer while a sibling finishes the shared stream", firstFailed && handler.SlowRequests == 1 && File.ReadAllText(failedTarget) == "original" && Hashes.Digest(survivor) == chunk.Md5);
         }
@@ -351,8 +349,8 @@ internal static class JournalAndResourceIndexTests
         using (var official = new StreamingOfficial(settings.Game, new Handler(encoded)))
         {
             int writes = 0;
-            bool stopped = await TestRun.FailsWithAsync(() => official.StreamChunk(entryLarge, chunk,
-                (_, _, _) => { writes++; cancelled.Cancel(); return Task.CompletedTask; }, io, cancelled.Token), error => error is OperationCanceledException);
+            bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => official.StreamChunk(entryLarge, chunk,
+                (_, _, _) => { writes++; cancelled.Cancel(); return Task.CompletedTask; }, io, cancelled.Token));
             tests.Check("Streaming cancellation stops between pages and releases the transfer", stopped && writes == 1);
         }
         string direct = Path.Combine(root, "direct");

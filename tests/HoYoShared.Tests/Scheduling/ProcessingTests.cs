@@ -96,8 +96,8 @@ internal static class ProcessingTests
         int retries = 0;
         using (var network = new Official(GameCatalog.Get("genshin"), stalled) { ReadTimeout = TimeSpan.FromMilliseconds(25), RetryDelay = _ => TimeSpan.Zero, Progress = x => { if (x.Retry) retries++; } })
         {
-            bool timedOut = await TestRun.FailsWithAsync(
-                () => network.Get("https://fixture.mihoyo.com/stalled", 1024, default), e => e is TimeoutException);
+            bool timedOut = await TestRun.FailsWithAsync<TimeoutException>(
+                () => network.Get("https://fixture.mihoyo.com/stalled", 1024, default));
             tests.Check("A response body that stops returning data has a bounded timeout and retry count", timedOut && stalled.Calls == 4 && retries == 3);
         }
         using (var cancellation = new CancellationTokenSource())
@@ -109,7 +109,7 @@ internal static class ProcessingTests
             await entered.Task;
             cancellation.Cancel();
             tests.Check("Cancelling a pending response body exits without retrying",
-                await TestRun.FailsWithAsync(() => pending, e => e is OperationCanceledException) && handler.Calls == 1);
+                await TestRun.FailsWithAsync<OperationCanceledException>(() => pending) && handler.Calls == 1);
         }
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Workspace"), "genshin", "cn", "global");
@@ -121,7 +121,7 @@ internal static class ProcessingTests
         using (var cancellation = new CancellationTokenSource())
         using (var engine = new Engine(settings, message => { if (message.StartsWith("校验重建文件")) cancellation.Cancel(); }, cancellation.Token, Fixture()))
             tests.Check("Cancellation during final reconstruction validation keeps the destination unmodified",
-                await TestRun.FailsWithAsync(() => engine.RebuildStandalone(Entry("a.bin"), Path.Combine(root, "reconstructed"), []), e => e is OperationCanceledException)
+                await TestRun.FailsWithAsync<OperationCanceledException>(() => engine.RebuildStandalone(Entry("a.bin"), Path.Combine(root, "reconstructed"), []))
                 && !File.Exists(Path.Combine(root, "reconstructed")) && !File.Exists(Path.Combine(root, "reconstructed.hoyo-part")));
         var messages = new List<string>();
         using (var cancellation = new CancellationTokenSource())
@@ -131,7 +131,7 @@ internal static class ProcessingTests
             if (message.StartsWith("检查可清理的共享资源")) cancellation.Cancel();
         }))
             tests.Check("Completion state is not published before cancellable pool maintenance has finished",
-                await TestRun.FailsWithAsync(engine.Update, e => e is OperationCanceledException) && !messages.Any(x => x.Contains("已就绪")));
+                await TestRun.FailsWithAsync<OperationCanceledException>(engine.Update) && !messages.Any(x => x.Contains("已就绪")));
         using (var engine = TestFixtures.CreateIdleEngine(settings, Fixture(), report: messages.Add))
         {
             string oldState = Path.Combine(settings.DataDir, "state.json");
