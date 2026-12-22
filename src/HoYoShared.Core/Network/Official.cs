@@ -147,11 +147,12 @@ public class Official : IDisposable
     public virtual async Task<Manifest> Metadata(string region, string[] languages, string cache, CancellationToken ct)
     {
         var client = game.Client(region);
-        string host = client.ApiHost, launcher = client.LauncherId, dl = client.DownloaderHost;
-        using var branches = JsonDocument.Parse(await Get($"https://{host}/hyp/hyp-connect/api/getGameBranches?launcher_id={launcher}", MaxApiBytes, ct));
-        var branch = ApiData(branches).GetProperty("game_branches").EnumerateArray().Single(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).GetProperty("main");
+        string api = $"https://{client.ApiHost}/hyp/hyp-connect/api";
+        using var branches = JsonDocument.Parse(await Get($"{api}/getGameBranches?launcher_id={client.LauncherId}", MaxApiBytes, ct));
+        var branch = ApiData(branches).GetProperty("game_branches").EnumerateArray()
+            .Single(x => x.GetProperty("game").GetProperty("id").ValueEquals(client.GameId)).GetProperty("main");
         string query = string.Join("&", new[] { "branch", "package_id", "password" }.Select(k => k + "=" + Uri.EscapeDataString(branch.GetProperty(k).GetString()!)));
-        using var buildDoc = JsonDocument.Parse(await Get($"https://{dl}/downloader/sophon_chunk/api/getBuild?{query}", MaxApiBytes, ct));
+        using var buildDoc = JsonDocument.Parse(await Get($"https://{client.DownloaderHost}/downloader/sophon_chunk/api/getBuild?{query}", MaxApiBytes, ct));
         var build = ApiData(buildDoc);
         string version = build.GetProperty("tag").GetString()!;
         if (string.IsNullOrWhiteSpace(version) || version != branch.GetProperty("tag").GetString())
@@ -210,17 +211,20 @@ public class Official : IDisposable
         foreach (var (index, entry) in result.Entries.Index())
             if (!targets.TryAdd(entry.Name, index))
                 throw new InvalidDataException("官方清单分类缺失或路径重复。");
+        string gameQuery = $"launcher_id={client.LauncherId}&game_ids%5B%5D={client.GameId}";
         if (client.NeedsChannelSdk)
         {
-            using var sdkDoc = JsonDocument.Parse(await Get($"https://{host}/hyp/hyp-connect/api/getGameChannelSDKs?launcher_id={launcher}&game_ids%5B%5D={client.GameId}&channel=14&sub_channel=0", MaxApiBytes, ct));
-            var candidates = ApiData(sdkDoc).GetProperty("game_channel_sdks").EnumerateArray().Where(x => x.GetProperty("game").GetProperty("id").GetString() == client.GameId).ToList();
+            using var sdkDoc = JsonDocument.Parse(await Get($"{api}/getGameChannelSDKs?{gameQuery}&channel=14&sub_channel=0", MaxApiBytes, ct));
+            var candidates = ApiData(sdkDoc).GetProperty("game_channel_sdks").EnumerateArray()
+                .Where(x => x.GetProperty("game").GetProperty("id").ValueEquals(client.GameId)).ToList();
             if (candidates is not [var info])
                 throw new IOException("B服官方渠道 SDK 信息缺失，已停止更新。");
             var sdk = ReadPackage(info, info.GetProperty("channel_sdk_pkg")) with
             { PkgVersionFileName = info.GetProperty("pkg_version_file_name").GetString()! };
             result = result with { Sdk = sdk };
         }
-        await ApplyPlugins(result, client, targets, ct);
+        using var plugins = JsonDocument.Parse(await Get($"{api}/getGamePlugins?{gameQuery}", MaxApiBytes, ct));
+        ApplyPlugins(result, client, targets, ApiData(plugins).GetProperty("plugin_releases"));
         return result;
     }
 
@@ -239,18 +243,15 @@ public class Official : IDisposable
         return package;
     }
 
-    async Task ApplyPlugins(Manifest manifest, ClientInfo client, Dictionary<string, int> targets, CancellationToken ct)
+    static void ApplyPlugins(Manifest manifest, ClientInfo client, Dictionary<string, int> targets, JsonElement releases)
     {
-        string url = $"https://{client.ApiHost}/hyp/hyp-connect/api/getGamePlugins?launcher_id={client.LauncherId}&game_ids%5B%5D={client.GameId}";
-        using var plugins = JsonDocument.Parse(await Get(url, MaxApiBytes, ct));
         const string error = "官方插件信息无效或文件冲突，已停止更新。";
-        var releases = ApiData(plugins).GetProperty("plugin_releases");
         bool matched = false;
         foreach (var release in releases.EnumerateArray())
         {
             var game = release.GetProperty("game");
-            if (game.GetProperty("id").GetString() != client.GameId) continue;
-            if (game.GetProperty("biz").GetString() != client.Biz) throw new InvalidDataException(error);
+            if (!game.GetProperty("id").ValueEquals(client.GameId)) continue;
+            if (!game.GetProperty("biz").ValueEquals(client.Biz)) throw new InvalidDataException(error);
             matched = true;
             foreach (var plugin in release.GetProperty("plugins").EnumerateArray())
             {

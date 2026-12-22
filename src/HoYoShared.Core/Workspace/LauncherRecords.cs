@@ -19,13 +19,13 @@ internal sealed class LauncherRecords(Func<byte[]> read)
         var data = bytes.AsMemory(0, end);
         int pos = 4;
         BinaryData.Varint(data.Span, ref pos);
+        var wanted = Encoding.UTF8.GetBytes(biz);
         ReadOnlyMemory<byte> found = default;
         while (pos < end)
         {
-            string key = Encoding.UTF8.GetString(BinaryData.Blob(data, ref pos, "记录长度无效。").Span);
+            var key = BinaryData.Blob(data, ref pos, "记录长度无效。");
             var value = BinaryData.Blob(data, ref pos, "记录长度无效。");
-            if (key == biz)
-                found = value;
+            if (key.Span.SequenceEqual(wanted)) found = value;
         }
         if (found.IsEmpty)
             return null;
