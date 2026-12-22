@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.1
+
+- Reuse the existing window in the same Windows user session. Launching again restores a minimized window and preserves unsaved edits. CLI commands still run independently.
+- Accumulate USN changes across batches and discard the entire result if a batch is invalid. Reuse normalized manifest paths during incremental checks.
+- Skip local read planning when there are no requested chunks or no indexed sources.
+- Keep the v4 workspace layout and recovery formats. Finish pending updates with the original executable before switching versions.
+
 ## 0.16.0
 
 - Finish pending updates with the original executable before upgrading. Completed v4 workspaces can be reused without moving game files or clearing the cache.
