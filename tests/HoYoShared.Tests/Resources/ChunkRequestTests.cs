@@ -36,8 +36,9 @@ internal static class ChunkRequestTests
         var cancelledTasks = Enumerable.Range(0, 4).Select(_ => requests.Get(key, Slow, allCancelled.Token)).ToArray();
         await entered.Task.WaitAsync(timeout.Token);
         allCancelled.Cancel();
-        try { await Task.WhenAll(cancelledTasks).WaitAsync(timeout.Token); } catch (OperationCanceledException) { }
-        tests.Check("The last cancelled consumer cancels and drains the underlying read", drained && cancelledTasks.All(x => x.IsCanceled) && !timeout.IsCancellationRequested);
+        tests.Check("The last cancelled consumer cancels and drains the underlying read",
+            await TestRun.FailsWithAsync<OperationCanceledException>(() => Task.WhenAll(cancelledTasks).WaitAsync(timeout.Token))
+            && drained && cancelledTasks.All(x => x.IsCanceled) && !timeout.IsCancellationRequested);
         tests.Check("An all-cancelled chunk can be requested again", ReferenceEquals(await requests.Get(key, Read, timeout.Token), bytes));
 
         var fail = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -46,8 +47,9 @@ internal static class ChunkRequestTests
         var failing = Enumerable.Range(0, 4).Select(_ => requests.Get(key, Fail, timeout.Token)).ToArray();
         var error = new InvalidDataException("shared chunk failed");
         fail.SetException(error);
-        try { await Task.WhenAll(failing); } catch (InvalidDataException) { }
-        tests.Check("A failed shared request reaches every consumer without duplicate retries", attempts == 1 && failing.All(x => ReferenceEquals(x.Exception!.InnerException, error)));
+        tests.Check("A failed shared request reaches every consumer without duplicate retries",
+            await TestRun.FailsWithAsync<InvalidDataException>(() => Task.WhenAll(failing))
+            && attempts == 1 && failing.All(x => ReferenceEquals(x.Exception?.InnerException, error)));
         tests.Check("Failed requests are removed so a later attempt can succeed", ReferenceEquals(await requests.Get(key, Read, timeout.Token), bytes));
 
         string root = Path.Combine(temporaryRoot, "SharedChunkIntegration");
@@ -78,9 +80,9 @@ internal static class ChunkRequestTests
                 !pending.IsCompleted && pendingEngine.Resources.Scheduler.ReservedBytes > 0);
         }
         finally { blocked.Release.TrySetResult(); }
-        try { await pending.WaitAsync(timeout.Token); } catch (OperationCanceledException) { }
         tests.Check("Cancelled file publication drains all payloads before returning",
-            pending.IsCanceled && pendingEngine.Resources.Scheduler.ReservedBytes == 0 && !File.Exists(target));
+            await TestRun.FailsWithAsync<OperationCanceledException>(() => pending.WaitAsync(timeout.Token))
+            && pending.IsCanceled && !timeout.IsCancellationRequested && pendingEngine.Resources.Scheduler.ReservedBytes == 0 && !File.Exists(target));
         return tests.Passed;
     }
 

@@ -148,9 +148,7 @@ internal static class PatchPayloadTests
             using var bypass = queuedBudget.TryAcquire(1);
             tests.Check("Nonblocking memory acquisition never bypasses queued consumers", held != null && bypass == null);
             queued.Cancel();
-            try
-            { using var unused = await waiting; }
-            catch (OperationCanceledException) { }
+            TestRun.Assert(await TestRun.FailsWithAsync<OperationCanceledException>(async () => { using var unused = await waiting; }));
         }
         await File.WriteAllBytesAsync(pinned, target);
         using (var hashes = new Hashes(Path.Combine(root, "HeldPatchData")))
