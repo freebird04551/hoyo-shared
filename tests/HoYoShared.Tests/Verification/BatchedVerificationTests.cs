@@ -40,7 +40,7 @@ internal static class BatchedVerificationTests
         {
             var scanner = new VerificationScan(hashes, new(_ => ("fixture", false)), new(_ => { }));
             bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => scanner.Run(root, entries, "核对", true, false, cancel.Token));
-            bool closed = entries.All(entry => Exclusive(Path.Combine(root, entry.Name)));
+            bool closed = entries.All(entry => TestFixtures.CanOpenExclusively(Path.Combine(root, entry.Name)));
             tests.Check("Cancelling a parallel scan drains readers and releases every prefetched guard", stopped && closed);
         }
         string replaced = Path.Combine(root, entries[1].Name), saved = replaced + ".saved";
@@ -53,7 +53,8 @@ internal static class BatchedVerificationTests
         {
             var scanner = new VerificationScan(hashes, new(_ => ("fixture", true)), new(_ => { }));
             bool rejected = await TestRun.FailsWithAsync<IOException>(() => scanner.Run(root, entries, "核对", true, false, default));
-            tests.Check("A source name replaced after batch prefetch cannot reuse its old guarded identity", rejected && injected && entries.All(entry => Exclusive(Path.Combine(root, entry.Name))));
+            tests.Check("A source name replaced after batch prefetch cannot reuse its old guarded identity", rejected && injected
+                && entries.All(entry => TestFixtures.CanOpenExclusively(Path.Combine(root, entry.Name))));
         }
         using (var hashes = new Hashes(Path.Combine(root, "Mixed")))
         {
@@ -67,7 +68,8 @@ internal static class BatchedVerificationTests
         {
             var scanner = new VerificationScan(hashes, new(_ => ("fixture", false)), new(_ => { }));
             var result = await scanner.Run(root, [entries[0], new Entry { Name = "missing", Size = 1 }], "核对", false, true, default);
-            tests.Check("Known incomplete clients enter repair without hashing other prefetched files", result.Any(ok => !ok) && unnecessaryReads == 0 && Exclusive(Path.Combine(root, entries[0].Name)));
+            tests.Check("Known incomplete clients enter repair without hashing other prefetched files", result.Any(ok => !ok) && unnecessaryReads == 0
+                && TestFixtures.CanOpenExclusively(Path.Combine(root, entries[0].Name)));
         }
         string pool = Path.Combine(root, "pool"), cn = Path.Combine(root, "cn"), global = Path.Combine(root, "global");
         File.WriteAllBytes(pool, bytes); Native.Link(pool, cn); Native.Link(pool, global);
@@ -162,7 +164,8 @@ internal static class BatchedVerificationTests
             reader.Clear();
         }
         GC.Collect(); GC.WaitForPendingFinalizers();
-        tests.Check("Retained payloads remain valid after window eviction and reader disposal", first.Span.SequenceEqual(bytes.AsSpan(0, 4096)) && second.Span.SequenceEqual(bytes.AsSpan(4096, 4096)) && Exclusive(source));
+        tests.Check("Retained payloads remain valid after window eviction and reader disposal", first.Span.SequenceEqual(bytes.AsSpan(0, 4096))
+            && second.Span.SequenceEqual(bytes.AsSpan(4096, 4096)) && TestFixtures.CanOpenExclusively(source));
         using (var reuse = new BlockReuse(new MemoryPolicy(() => 1L << 30)))
         {
             var chunks = Enumerable.Range(0, 17).Select(i => new Chunk { Size = 1, Md5 = Hashes.Digest([(byte)i]) }).ToArray();
@@ -208,6 +211,4 @@ internal static class BatchedVerificationTests
             TestDatabase.PhysicalHashes(database)[special] == digest && Native.Stat(database).Fingerprint == beforeIndex);
         return tests.Passed;
     }
-    static bool Exclusive(string path) => !TestRun.FailsWith<IOException>(() =>
-        File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
 }

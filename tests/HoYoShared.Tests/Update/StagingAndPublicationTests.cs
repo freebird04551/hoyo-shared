@@ -1,4 +1,3 @@
-using System.Text;
 using HoYoShared.Core;
 using static FixtureBytes;
 
@@ -33,7 +32,7 @@ internal static class StagingAndPublicationTests
             tests.Check("Changed reconstructed data invalidates the reused verification", !hashes.Matches(destination, rebuilt) && reads > verifiedReads);
             File.Delete(alias);
         }
-        Write(destination, Encoding.UTF8.GetBytes("existing destination"));
+        Write(destination, "existing destination");
         using (var engine = new Engine(reconstruction, _ => { }, source: new MultiGameOfficial(game, [], data)))
             tests.Check("A whole-file checksum failure cannot publish reconstructed data", await Rejected(() => engine.RebuildStandalone(rebuilt with { Md5 = new string('0', 32) }, destination, []))
                 && File.ReadAllText(destination) == "existing destination" && !File.Exists(destination + ".hoyo-part"));
@@ -54,7 +53,8 @@ internal static class StagingAndPublicationTests
         var layout = settings.Layout;
         byte[] program = Enumerable.Repeat((byte)21, 32768).ToArray(), plugin = Enumerable.Repeat((byte)22, 16384).ToArray();
         byte[] asset = [1, 2, 3], patch = [4, 5, 6, 7], coupled = [8, 9, 10];
-        byte[] preferences = Encoding.UTF8.GetBytes("personal preferences");
+        byte[] preferences = "personal preferences"u8.ToArray();
+        byte[] oldConfig = "[General]\ngame_version=1.0.0\nchannel=1\n"u8.ToArray();
         var manifests = new Dictionary<string, Manifest>();
         var original = new Dictionary<string, string>();
         foreach (var client in settings.ClientsInOrder)
@@ -65,7 +65,7 @@ internal static class StagingAndPublicationTests
             manifests[client.Info.Id] = new() { Version = "2.0.0", Entries = files };
             foreach (var file in files.Skip(1)) Write(Paths.Safe(client.Directory, file.Name), data[file.Md5]);
             Write(Path.Combine(client.Directory, "prefs.txt"), preferences);
-            Write(Path.Combine(client.Directory, "config.ini"), Encoding.UTF8.GetBytes("[General]\ngame_version=1.0.0\nchannel=1\n"));
+            Write(Path.Combine(client.Directory, "config.ini"), oldConfig);
             original[client.Info.Id] = Native.Stat(Path.Combine(client.Directory, client.Info.Executable)).Id;
         }
         string cn = settings.ClientDirectory("cn"), global = settings.ClientDirectory("global");
@@ -98,7 +98,7 @@ internal static class StagingAndPublicationTests
                 && settings.ClientsInOrder.All(x => Paths.Version(x.Directory) == "1.0.0"
                     && Native.Stat(Path.Combine(x.Directory, x.Info.Executable)).Id == original[x.Info.Id])
                 && File.Exists(layout.TransactionFile));
-        Write(Path.Combine(cn, "prefs.txt"), Encoding.UTF8.GetBytes("latest preferences"));
+        Write(Path.Combine(cn, "prefs.txt"), "latest preferences");
         var preparationMessages = new List<string>();
         using (var engine = TestFixtures.CreateIdleEngine(settings, new MultiGameOfficial(game, manifests, data), report: preparationMessages.Add))
             await engine.Update();
@@ -116,7 +116,6 @@ internal static class StagingAndPublicationTests
         // A packaged config must never replace the launcher's local settings.
         var configSettings = Workspace.Create(Path.Combine(root, "Config"), game.Id, [new("cn", Path.Combine(root, "ConfigClient"))]);
         string configPath = Path.Combine(configSettings.ClientDirectory("cn"), "config.ini");
-        byte[] oldConfig = Encoding.UTF8.GetBytes("[General]\ngame_version=1.0.0\nchannel=1\n");
         Write(configPath, oldConfig);
         Directory.CreateDirectory(Path.Combine(configSettings.ClientDirectory("cn"), game.Client("cn").DataDirectory));
         var configManifest = new Manifest { Version = "2.0.0", Entries = [data.AddFile("config.ini", oldConfig),

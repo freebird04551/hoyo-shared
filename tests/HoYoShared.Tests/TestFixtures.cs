@@ -58,6 +58,9 @@ internal static class TestFixtures
         return (bytes, FileEntry("GenshinImpact_Data/StreamingAssets/AssetBundles/a.blk", bytes, "", "chunk-id"));
     }
 
+    public static bool CanOpenExclusively(string path) => !TestRun.FailsWith<IOException>(() =>
+        File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
+
     public static bool WriterBlocked(string path) => TestRun.FailsWith<IOException>(() =>
     {
         using var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);

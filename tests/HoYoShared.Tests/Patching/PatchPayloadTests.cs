@@ -8,16 +8,19 @@ internal static class PatchPayloadTests
         var tests = new TestRun();
         var original = FixtureBytes.Seeded(28114, 3 * BlockPipeline.PageSize + 257);
         byte[] target = original.ToArray();
+        const int step = 600007;
         var old = new List<Chunk>();
-        for (int offset = 0; offset < original.Length; offset += 600007)
-        {
-            int size = Math.Min(600007, original.Length - offset);
-            old.Add(new() { Offset = offset, Size = size, Id = "part-" + offset, Md5 = Hashes.DigestMemory(original.AsMemory(offset, size)) });
-        }
+        for (int offset = 0; offset < original.Length; offset += step)
+            old.Add(TestFixtures.ChunkAt(original, offset, Math.Min(step, original.Length - offset), "part-" + offset));
+        var chunks = old.ToList();
         int[] changed = [1, 3, old.Count - 1];
         foreach (int index in changed)
-            target.AsSpan((int)old[index].Offset, old[index].Size).Fill((byte)(index + 41));
-        var chunks = old.Select(chunk => chunk with { Md5 = Hashes.DigestMemory(target.AsMemory((int)chunk.Offset, chunk.Size)) }).ToList();
+        {
+            var chunk = old[index];
+            var bytes = target.AsMemory((int)chunk.Offset, chunk.Size);
+            bytes.Span.Fill((byte)(index + 41));
+            chunks[index] = chunk with { Md5 = Hashes.DigestMemory(bytes) };
+        }
         var previous = new Entry { Name = "shared.blk", Md5 = Hashes.Digest(original), Size = original.Length, Chunks = old };
         var latest = previous with { Md5 = Hashes.Digest(target), Chunks = chunks };
         var changes = changed.Select(index => chunks[index]).ToArray();

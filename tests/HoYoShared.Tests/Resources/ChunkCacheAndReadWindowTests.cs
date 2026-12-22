@@ -7,8 +7,12 @@ internal static class ChunkCacheAndReadWindowTests
     public static async Task<int> RunAsync(string temporaryRoot)
     {
         var tests = new TestRun();
-        static void Seed(string directory, string md5, byte[] content, bool compressed = false) =>
-            FixtureBytes.Write(Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk")), content);
+        static string Seed(string directory, string md5, byte[] content, bool compressed = false)
+        {
+            string path = Paths.Safe(directory, WorkspaceLayout.ChunksFolder + "/" + md5 + (compressed ? ".zchunk" : ".chunk"));
+            FixtureBytes.Write(path, content);
+            return path;
+        }
         string root = Path.Combine(temporaryRoot, "ChunkCacheAndReadWindow"); Directory.CreateDirectory(root);
         var messages = new List<string>();
         var progress = new StageProgress(messages.Add);
@@ -27,12 +31,12 @@ internal static class ChunkCacheAndReadWindowTests
         using var compressor = new Compressor();
         byte[] encoded = compressor.Wrap(bytes).ToArray();
         var chunk = new Chunk { Id = "compressed", Md5 = Hashes.Digest(bytes), Size = bytes.Length, CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
-        var cache = new ChunkCache(Path.Combine(root, "Cache"));
-        string compressedPath = Paths.Safe(Path.Combine(root, "Cache"), "chunks/" + chunk.Md5 + ".zchunk");
-        Seed(Path.Combine(root, "Cache"), chunk.Md5, encoded, true);
+        string cacheDir = Path.Combine(root, "Cache");
+        var cache = new ChunkCache(cacheDir);
+        string compressedPath = Seed(cacheDir, chunk.Md5, encoded, true);
         tests.Check("Compressed cached blocks are decoded and checked against the raw checksum", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
         var pool = new ReadBufferPool();
-        var pooledCache = new ChunkCache(Path.Combine(root, "Cache")) { Buffers = pool };
+        var pooledCache = new ChunkCache(cacheDir) { Buffers = pool };
         byte[] decoded = (await pooledCache.Read(chunk, default))!;
         tests.Check("Compressed reads decode only the file bytes and return an independent checked result", decoded.SequenceEqual(bytes) && pool.Rents == 1 && pool.Returns == 1);
         tests.Check("Later compressed reads reuse temporary buffers without changing earlier results", (await pooledCache.Read(chunk, default))!.SequenceEqual(bytes)
@@ -51,41 +55,40 @@ internal static class ChunkCacheAndReadWindowTests
         tests.Check("Damaged compressed caches are rejected and their rented buffers returned", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
         File.WriteAllBytes(compressedPath, compressor.Wrap(bytes.Reverse().ToArray()).ToArray());
         tests.Check("Decodable compressed blocks with the wrong raw checksum release their buffers", await pooledCache.Read(chunk, default) == null && pool.Rents == pool.Returns);
-        Seed(Path.Combine(root, "Cache"), chunk.Md5, bytes);
+        string rawPath = Seed(cacheDir, chunk.Md5, bytes);
         tests.Check("Valid raw cache blocks remain usable after a compressed cache is damaged", (await cache.Read(chunk, default))!.SequenceEqual(bytes));
         var tiny = new Chunk { Id = "tiny", Size = 3, Md5 = Hashes.Digest([1, 2, 3]) };
-        Seed(Path.Combine(root, "Cache"), tiny.Md5, [1, 2, 3]);
+        Seed(cacheDir, tiny.Md5, [1, 2, 3]);
         int rents = pool.Rents;
         tests.Check("Raw cache reads return owned data without renting a compression buffer", (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         using (var cancel = new CancellationTokenSource())
         {
             bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => cache.Read(chunk, cancel.Token,
                 (read, _) => { if (read > 0) cancel.Cancel(); }));
-            tests.Check("Cancelling cached block reads leaves resumable cache files intact", stopped && File.Exists(Path.ChangeExtension(compressedPath, ".chunk")));
+            tests.Check("Cancelling cached block reads leaves resumable cache files intact", stopped && File.Exists(rawPath));
         }
 
         var settings = TestFixtures.Workspace(Path.Combine(root, "Maintenance"), "genshin", "cn");
-        Seed(settings.CacheDir, chunk.Md5, encoded, true);
-        Seed(settings.CacheDir, tiny.Md5, [1, 2, 3]);
-        string current = Paths.Safe(settings.CacheDir, "chunks/" + chunk.Md5 + ".zchunk");
+        string current = Seed(settings.CacheDir, chunk.Md5, encoded, true);
+        string obsolete = Seed(settings.CacheDir, tiny.Md5, [1, 2, 3]);
         string unknown = Paths.Safe(settings.CacheDir, "chunks/notes.zchunk"); File.WriteAllText(unknown, "keep");
         CacheMaintenance.Run(settings, [new() { Entries = [new() { Chunks = [chunk] }] }], false, default, _ => { });
-        tests.Check("Automatic cleanup retains referenced compressed blocks and removes obsolete raw blocks", File.Exists(current) && !File.Exists(Paths.Safe(settings.CacheDir, "chunks/" + tiny.Md5 + ".chunk")));
+        tests.Check("Automatic cleanup retains referenced compressed blocks and removes obsolete raw blocks", File.Exists(current) && !File.Exists(obsolete));
         CacheMaintenance.Run(settings, [], true, default, _ => { });
         tests.Check("Manual cache cleaning handles compressed blocks while preserving unknown names", !File.Exists(current) && File.ReadAllText(unknown) == "keep");
 
         var localBytes = FixtureBytes.Seeded(95, 1024 * 1024);
         var noisy = TestFixtures.FileEntry("noisy", localBytes[..65536]).Chunks.Single();
         byte[] oversized = compressor.Wrap(localBytes.AsSpan(0, noisy.Size)).ToArray();
-        Seed(Path.Combine(root, "Cache"), noisy.Md5, oversized, true);
+        string noisyPath = Seed(cacheDir, noisy.Md5, oversized, true);
         tests.Check("Compressed input larger than the raw block decodes without an oversized pool rental",
             oversized.Length > noisy.InputBytes && (await pooledCache.Read(noisy, default))!.SequenceEqual(localBytes[..noisy.Size])
             && pool.Rents == rents);
         using (var stop = new CancellationTokenSource())
             tests.Check("Cancelling incremental cache decoding releases the input without a rental",
                 await TestRun.FailsWithAsync<OperationCanceledException>(() => pooledCache.Read(noisy, stop.Token, (_, _) => stop.Cancel()))
-                && CanOpenExclusively(Path.Combine(root, "Cache", "chunks", noisy.Md5 + ".zchunk")) && pool.Rents == rents);
-        Seed(Path.Combine(root, "Cache"), tiny.Md5, new byte[1024 * 1024], true);
+                && TestFixtures.CanOpenExclusively(noisyPath) && pool.Rents == rents);
+        Seed(cacheDir, tiny.Md5, new byte[1024 * 1024], true);
         tests.Check("A large corrupt cache for a tiny block falls back to raw data without a large allocation",
             (await pooledCache.Read(tiny, default))!.SequenceEqual(new byte[] { 1, 2, 3 }) && pool.Rents == rents);
         string localPath = Path.Combine(root, "source.bin"); File.WriteAllBytes(localPath, localBytes);
@@ -99,7 +102,7 @@ internal static class ChunkCacheAndReadWindowTests
                 if (Hashes.DigestMemory(await reader.Read(localPath, part.Offset, part.Size, default, plans[(part.Md5, part.Size)])) != part.Md5) throw new Exception("Wrong coalesced bytes");
             tests.Check("Adjacent planned blocks share bounded reads while every block keeps its own checksum", calls == (localBytes.Length + LocalReadPlan.MaxBytes - 1) / LocalReadPlan.MaxBytes && plans.Count == parts.Count && plans.Values.All(x => x.Size <= LocalReadPlan.MaxBytes));
             reader.Clear();
-            tests.Check("Releasing local read windows allows the source to be reopened exclusively", CanOpenExclusively(localPath));
+            tests.Check("Releasing local read windows allows the source to be reopened exclusively", TestFixtures.CanOpenExclusively(localPath));
         }
         var gaps = parts.Take(3).ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(localPath, x.Offset * 2) });
         tests.Check("Non-adjacent source ranges are not merged or read ahead", TaskReadPlan.Create(gaps.Keys.ToHashSet(), gaps, LocalReadPlan.MaxBytes).Count == 0);
@@ -205,7 +208,6 @@ internal static class ChunkCacheAndReadWindowTests
         }
         return tests.Passed;
     }
-    static bool CanOpenExclusively(string path) { using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return true; }
     sealed class ReadBufferPool : ArrayPool<byte>
     {
         byte[]? available, leased;
