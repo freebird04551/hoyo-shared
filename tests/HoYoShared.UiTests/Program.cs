@@ -193,16 +193,23 @@ public static class Program
             string original = editor.Text;
             editor.Text += "-edit";
             window.games.SelectedValue = GameCatalog.Get("starrail");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Assert("Declining a game switch keeps unsaved client input", prompts == 1 && finds == 1
                 && Equals(window.games.SelectedValue, first.Game) && editor.Text == original + "-edit");
             editor.Text = original;
             window.work.Text += "-edit";
+            var tab = Descendants<TabItem>(window.games).First(t => !t.IsSelected);
+            tab.IsSelected = true;
+            tab.Focus();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert("Declining one tab selection prompts once and keeps the edited root", prompts == 2 && finds == 1
+                && Equals(window.games.SelectedValue, first.Game) && window.work.Text == first.Root + "-edit");
             await Rediscover(window);
-            Assert("Declining rediscovery keeps the edited root", prompts == 2 && finds == 1 && window.work.Text == first.Root + "-edit");
+            Assert("Declining rediscovery keeps the edited root", prompts == 3 && finds == 1 && window.work.Text == first.Root + "-edit");
             discard = true;
             await Rediscover(window);
             await Rediscover(window);
-            Assert("Accepted discard restores detected input without a second prompt", prompts == 3 && finds == 3 && window.work.Text == first.Root);
+            Assert("Accepted discard restores detected input without a second prompt", prompts == 4 && finds == 3 && window.work.Text == first.Root);
             window.Close();
             var settings = Workspace.Create(root, "genshin", [new("global", Path.Combine(root, "Global")), new("cn", Path.Combine(root, "CN")), new("bili", Path.Combine(root, "Bili"))]);
             Json.Write(settings.Layout.ConfigFile, settings.Config);

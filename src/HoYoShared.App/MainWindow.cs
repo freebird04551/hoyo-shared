@@ -63,7 +63,10 @@ public sealed partial class MainWindow : Window
         };
         games.SelectionChanged += async (_, e) =>
         {
-            if (e.Source == games && games.SelectedValue is GameDefinition selected && selected.Id != current.Game.Id)
+            if (e.Source != games || games.SelectedValue is not GameDefinition selected || selected.Id == current.Game.Id) return;
+            // Finish tab selection and focus before opening a modal discard prompt.
+            await Task.Yield();
+            if (!closeRequested && Equals(games.SelectedValue, selected))
                 await Handle(() => Detect(selected));
         };
         Loaded += async (_, _) =>
