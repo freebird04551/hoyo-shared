@@ -55,7 +55,8 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
             {
                 token.ThrowIfCancellationRequested();
                 var entry = entries[at];
-                string name = RelativeName(entry.Name);
+                string name = entry.Name;
+                _ = Paths.RelativeParts(name); // Skipped entries do not pass through Paths.ReadPath.
                 if (!previous.Files.TryGetValue(name, out var known) || known.Digest != entry.Md5 || known.Size != entry.Size
                     || ids.Contains(known.Id) || paths.Count != 0 && (paths.Contains(name) || Parents(name).Any(paths.Contains)))
                     continue;
@@ -76,7 +77,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
         }
         return skipped;
     }
-    public void Verified(Entry entry, string id) => files[RelativeName(entry.Name)] = new(id, entry.Md5, entry.Size);
+    public void Verified(Entry entry, string id) => files[entry.Name] = new(id, entry.Md5, entry.Size);
     public void Save(IReadOnlyList<Entry> entries)
     {
         if (files.Count != entries.Count)
@@ -91,7 +92,7 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
                 return;
             }
             var directories = new Dictionary<string, string?>();
-            foreach (string relative in entries.SelectMany(x => Parents(RelativeName(x.Name))).Append("").Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (string relative in entries.SelectMany(x => Parents(x.Name)).Append("").Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 string path = relative.Length == 0 ? root : Paths.Safe(root, relative);
                 if (!Paths.Equal(path, Paths.Canonical(path)))
@@ -107,7 +108,6 @@ internal sealed class IncrementalScan(string root, ResourceIndex index, IChangeJ
         }
         catch (Exception error) when (ResourceIndex.SnapshotUnavailable(error)) { /* Keep the earlier checkpoint. */ }
     }
-    static string RelativeName(string name) => string.Join('/', Paths.RelativeParts(name));
     static IEnumerable<string> Parents(string name)
     {
         int end = name.LastIndexOf('/');

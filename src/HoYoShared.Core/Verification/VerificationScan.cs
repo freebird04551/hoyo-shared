@@ -10,6 +10,7 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var incremental = resources == null ? null : new IncrementalScan(root, resources, journal ?? new ChangeJournal());
         int skipped = incremental?.Prepare(entries, results, full, cancellation.Token) ?? 0;
+        bool fresh = full || incremental?.RequireFresh == true;
         if (OperationMetrics.Active.Value is { } metrics) metrics.Skipped += skipped;
         progress.Start(label, entries);
         try
@@ -30,7 +31,6 @@ internal sealed class VerificationScan(Hashes hashes, IoScheduler io, Verificati
                         if (stopOnMismatch && file is not { SizeMatches: true }) return results;
                     }
                     if (opened.Count == 0) continue;
-                    bool fresh = full || incremental?.RequireFresh == true;
                     if (!fresh) hashes.PrepareKeys(opened.Select(x => x.File?.Key).OfType<string>());
                     // WhenAll drains every reader even when an individual task fails.
                     await Task.WhenAll(opened.Select(async item =>
