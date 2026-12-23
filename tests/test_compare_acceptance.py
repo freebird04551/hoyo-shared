@@ -8,7 +8,7 @@ from scripts.compare_acceptance import compare, compare_inventory
 
 class AcceptanceTests(unittest.TestCase):
     def test_only_directory_size_can_vary(self):
-        row = [4096, 1797534519863274900, 16, 562949953525040, 1]
+        row = [4096, 2**60, 16, 2**54, 1]
         before = {"cn": {"blocks/01": row}}
         after = {"cn": {"blocks/01": [0, *row[1:]]}}
         self.assertEqual(compare_inventory(before, after), 1)

@@ -32,7 +32,7 @@ dotnet run --project tests/HoYoShared.UiTests -c Release
 在仓库根目录用 Python 3 标准库离线复核 r10 格式的验收记录。脚本只读证据目录，不访问清单中记录的游戏路径。将示例目录换成本轮验收目录。
 
 ~~~powershell
-python -B scripts/compare_acceptance.py work/r10-final-f18d0ee-6ac4
+python -B scripts/compare_acceptance.py work/acceptance-example
 python -B -m unittest discover -s tests -p test_compare_acceptance.py
 ~~~
 
@@ -119,5 +119,9 @@ dotnet $tests --benchmark "$run/reverse" install 20 $tests candidate-first
 `seekPenalty` 是乱序场景中目标设备报告的寻道开销，1 表示有，0 表示无，−1 表示未知。`writeOps` 是进程级逻辑写操作次数，包含元数据。比较写入顺序时，请在两版使用相同的新测试入口，旧测试程序缺少乱序负载。可在独立源码副本中仅将 `src/HoYoShared.Core/Resources/RebuildExecutor.cs` 换成 `347c0f3` 的版本，编译后将其测试 DLL 作为第四个参数。
 
 ## 发布检查
+
+获准对外发布后，只允许推送 `refs/heads/main` 和本次已核对的单个正式版本标签 `refs/tags/vX.Y.Z`（例如 `refs/tags/v0.16.3`）。显式指定这两个引用，使用 `--no-follow-tags`，不要使用 `--all`、`--tags`、`--follow-tags` 或 `--mirror`。其他分支、候选版标签、`refs/tags/baseline/*`、`refs/archive/*` 和 `refs/codex/*` 均不在发布范围内。
+
+推送范围内的提交历史也会公开。发布前请复核历史文件、提交信息和标签说明，单独检查已冻结的附件。后续提交中的脱敏不会改变旧提交、既有标签或压缩包。
 
 在 Actions 中手动运行 **Release checks**，运行分支选择已包含新工作流的默认分支，`tag` 输入待检查的现有标签（如 `v0.16.3`）。工作流读取默认分支的发布说明，并对标签源码执行 Release 构建和核心、界面回归。提交、拉取请求和标签推送均不会自动触发。打包、验收和草稿核对见[发布流程](release-acceptance.md#发布流程)。
