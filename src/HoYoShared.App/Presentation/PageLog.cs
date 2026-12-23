@@ -8,16 +8,17 @@ internal sealed class PageLog
 
     public void Append(string message)
     {
+        string time = DateTime.Now.ToString("HH:mm:ss ");
         foreach (string line in message.Split('\n'))
         {
-            string text = DateTime.Now.ToString("HH:mm:ss ") + line.TrimEnd('\r');
-            if (text.Length > 1020) text = text[..1020] + "…";
+            string text = time + line.TrimEnd('\r');
+            text = (text.Length > 1020 ? text[..1020] + "…" : text) + Environment.NewLine;
             lines.Enqueue(text);
-            characters += text.Length + Environment.NewLine.Length;
+            characters += text.Length;
             while (lines.Count > LineLimit || characters > CharacterLimit)
-                characters -= lines.Dequeue().Length + Environment.NewLine.Length;
+                characters -= lines.Dequeue().Length;
         }
     }
 
-    public override string ToString() => lines.Count == 0 ? "" : string.Join(Environment.NewLine, lines) + Environment.NewLine;
+    public override string ToString() => string.Concat(lines);
 }
