@@ -21,12 +21,16 @@ internal static class MaintenanceTests
                 engine.Usage() is { Files: 2, UniqueFiles: 1, LogicalBytes: 6, UniqueBytes: 3 });
 
         Workspace SettingsAt(string name) => TestFixtures.Workspace(Path.Combine(root, name), "genshin", "cn", "global");
-        static async Task Update(Workspace settings, Official source)
+        static async Task<long> Update(Workspace settings, Official source, long? available = null)
         {
             using var engine = TestFixtures.CreateIdleEngine(settings, source);
+            long estimate = -1;
+            engine.Context.SpaceEstimate = bytes => estimate = bytes;
+            if (available is long space) engine.Context.AvailableSpace = () => space;
             await engine.Update();
+            return estimate;
         }
-        using var source = Source("1.0.0");
+        using var source = Source();
         var cn = source["cn"];
         var global = source["global"];
         var program = cn.Entries[0];
@@ -62,13 +66,13 @@ internal static class MaintenanceTests
         tests.Check("Pool collection only reclaims objects in the exact managed layout",
             !File.Exists(orphan) && File.ReadAllText(nestedAsset) == "keep");
         var settings = SettingsAt("Guard");
-        await Update(settings, source);
+        await Update(settings, Source());
         string cnAsset = Paths.Safe(settings.ClientDirectory("cn"), cn.Entries[1].Name);
         string globalAsset = Paths.Safe(settings.ClientDirectory("global"), global.Entries[1].Name);
         Native.Copy(cnAsset, globalAsset);
         string separateId = Native.Stat(globalAsset).Id;
         bool active = false;
-        using (var engine = new Engine(settings, message => { if (message.StartsWith("核对本地资源与官方清单")) active = true; }, source: source)
+        using (var engine = new Engine(settings, message => { if (message.StartsWith("核对本地资源与官方清单")) active = true; }, source: Source())
         { Context = { IdleCheck = () => { if (active) throw new IOException("fixture game started"); } } })
             tests.Check("A game started during verification prevents same-version relinking", await TestRun.FailsWithAsync(engine.Update, Expected)
                 && Native.Stat(globalAsset).Id == separateId && Native.Stat(cnAsset).Id != separateId);
@@ -84,23 +88,19 @@ internal static class MaintenanceTests
             tests.Check("Relinking preserves a first client replaced while checking its peer",
                 Rejected(() => repair.Share(catalog, hashes, cn.Version)) && File.ReadAllText(cnAsset) == "late data");
         File.Move(cnAsset + ".original", cnAsset, true);
-        await Update(settings, source);
+        await Update(settings, Source());
         tests.Check("An existing pool relinks an independent first client as well as its peer",
             Native.Stat(cnAsset).Id == Native.Stat(globalAsset).Id && Native.Stat(cnAsset).Links == 3);
 
         var upgrade = SettingsAt("UpgradeGuard");
-        await Update(upgrade, source);
-        using var newer = Source("2.0.0");
+        await Update(upgrade, Source());
         active = false;
-        using (var engine = new Engine(upgrade, _ => { }, source: newer)
+        using (var engine = TestFixtures.CreateIdleEngine(upgrade, Source("2.0.0"), phase => { if (phase == "prepared") active = true; }))
         {
-            Context = {
-                IdleCheck = () => { if (active) throw new IOException("fixture launcher started"); },
-                TransactionBoundary = phase => { if (phase == "prepared") active = true; }
-            }
-        })
+            engine.Context.IdleCheck = () => { if (active) throw new IOException("fixture launcher started"); };
             tests.Check("A launcher started while preparing an update prevents directory switching", await TestRun.FailsWithAsync(engine.Update, Expected)
                 && upgrade.Clients.All(x => Paths.Version(x.Directory) == "1.0.0") && File.Exists(upgrade.Layout.TransactionFile));
+        }
 
         var alternate = new Workspace(Path.Combine(root, "OtherWorkspace"), settings.Config);
         using (WorkspaceLease.Acquire(settings))
@@ -148,51 +148,38 @@ internal static class MaintenanceTests
 
         var reuse = SettingsAt("SpaceReuse");
         InstallCn(reuse);
-        long estimated = -1;
         long executable = global.Entries[0].Size;
-        using (var engine = new Engine(reuse, _ => { }, source: source)
-        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => Preflight.Reserve + executable * 2 } })
-        {
-            await engine.Update();
-            tests.Check("A missing client needs space only for unique files when its resources can be linked",
-                estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), cn.Entries[1].Name)).Id
-                == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), global.Entries[1].Name)).Id);
-        }
-        var empty = SettingsAt("SpaceEmpty");
-        using (var engine = new Engine(empty, _ => { }, source: source)
-        { Context = { IdleCheck = () => { }, SpaceEstimate = bytes => estimated = bytes, AvailableSpace = () => long.MaxValue } })
-        {
-            await engine.Update();
-            long unique = program.Size + executable;
-            tests.Check("Space estimation counts a missing common resource and downloaded chunks once",
-                estimated == cn.Entries[1].Size + unique);
-        }
+        long estimated = await Update(reuse, Source(), Preflight.Reserve + executable * 2);
+        tests.Check("A missing client needs space only for unique files when its resources can be linked",
+            estimated == executable && Native.Stat(Paths.Safe(reuse.ClientDirectory("cn"), cn.Entries[1].Name)).Id
+            == Native.Stat(Paths.Safe(reuse.ClientDirectory("global"), global.Entries[1].Name)).Id);
+        tests.Check("Space estimation counts a missing common resource and downloaded chunks once",
+            await Update(SettingsAt("SpaceEmpty"), Source(), long.MaxValue) == cn.Entries[1].Size + program.Size + executable);
 
         var resume = SettingsAt("Resume");
         InstallCn(resume);
         string runtime = Path.Combine(resume.ClientDirectory("cn"), "UserData", "prefs.txt");
         Write(runtime, "old preferences");
         tests.Check("Cancelling preparation retains an owned resumable stage and the original client",
-            await TestFixtures.CancelAfterPreparation(resume, newer)
+            await TestFixtures.CancelAfterPreparation(resume, Source("2.0.0"))
             && Paths.Version(resume.ClientDirectory("cn")) == "1.0.0" && File.Exists(resume.Layout.TransactionFile));
         string stage = resume.Layout.Stage("cn");
-        string executableName = newer["cn"].Entries[0].Name;
-        string stageId = Native.Stat(Paths.Safe(stage, executableName)).Id;
+        string stageId = Native.Stat(Paths.Safe(stage, program.Name)).Id;
         Write(runtime, "new preferences");
         string obsolete = Path.Combine(stage, "obsolete.bin");
         Write(obsolete, "obsolete prepared file");
         File.SetAttributes(obsolete, FileAttributes.ReadOnly);
-        await Update(resume, newer);
-        tests.Check("Resuming reuses verified prepared files without replacing their file identities", Native.Stat(Paths.Safe(resume.ClientDirectory("cn"), executableName)).Id == stageId);
+        await Update(resume, Source("2.0.0"));
+        tests.Check("Resuming reuses verified prepared files without replacing their file identities", Native.Stat(Paths.Safe(resume.ClientDirectory("cn"), program.Name)).Id == stageId);
         tests.Check("Resuming refreshes runtime data and removes only obsolete owned stage files", File.ReadAllText(runtime) == "new preferences"
             && !File.Exists(Path.Combine(resume.ClientDirectory("cn"), "obsolete.bin")) && resume.Clients.All(x => Paths.Version(x.Directory) == "2.0.0"));
 
         var damaged = SettingsAt("DamagedStage");
-        TestRun.Assert(await TestFixtures.CancelAfterPreparation(damaged, source));
+        TestRun.Assert(await TestFixtures.CancelAfterPreparation(damaged, Source()));
         string damagedExe = Paths.Safe(damaged.Layout.Stage("cn"), program.Name);
         File.WriteAllBytes(damagedExe, new byte[program.Size]);
         File.SetAttributes(damagedExe, FileAttributes.ReadOnly);
-        await Update(damaged, source);
+        await Update(damaged, Source());
         tests.Check("A corrupt read-only prepared file is rebuilt instead of blindly reused",
             Hashes.Digest(Paths.Safe(damaged.ClientDirectory("cn"), program.Name)) == program.Md5);
 
@@ -328,7 +315,7 @@ internal static class MaintenanceTests
         return tests.Passed;
     }
 
-    static MultiGameOfficial Source(string version)
+    static MultiGameOfficial Source(string version = "1.0.0")
     {
         var game = GameCatalog.Get("genshin");
         var data = new Dictionary<string, byte[]>();

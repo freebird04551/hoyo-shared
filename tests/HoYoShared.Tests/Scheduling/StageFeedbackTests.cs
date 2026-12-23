@@ -15,8 +15,7 @@ internal static class StageFeedbackTests
                 Entry(client.DataDirectory + "/StreamingAssets/a.blk", "shared a"), Entry(client.DataDirectory + "/StreamingAssets/b.blk", "shared b")] });
         Workspace Setup(string name)
         {
-            string directory = Path.Combine(root, name);
-            var settings = TestFixtures.Workspace(directory, game.Id, "cn", "global");
+            var settings = TestFixtures.Workspace(Path.Combine(root, name), game.Id, "cn", "global");
             TestFixtures.InitializeClients(settings, "1.0.0");
             foreach (var client in settings.Clients)
             {
@@ -61,8 +60,7 @@ internal static class StageFeedbackTests
                 stopped = await TestRun.FailsWithAsync<OperationCanceledException>(engine.Update);
             string expectedVersion = stage == "整理共享资源" ? "2.0.0" : "1.0.0";
             tests.Check(stage + " cancellation cannot report false completion or damage runtime data", stopped
-                && !captured.Any(message => message.StartsWith(stage + " 100.0%"))
-                && !captured.Any(message => message.Contains("已就绪"))
+                && !captured.Any(message => message.StartsWith(stage + " 100.0%") || message.Contains("已就绪"))
                 && cancelled.Clients.All(client => Paths.Version(client.Directory) == expectedVersion && File.ReadAllText(Path.Combine(client.Directory, "prefs.txt")) == "personal data"));
             using var resumed = TestFixtures.CreateIdleEngine(cancelled, new MultiGameOfficial(game, manifests, data), report: captured.Add);
             var result = await resumed.Update();
@@ -75,9 +73,8 @@ internal static class StageFeedbackTests
         }
 
         string indexRoot = Path.Combine(root, "Index");
-        Directory.CreateDirectory(indexRoot);
         var existing = Entry("present.bin", "present");
-        File.WriteAllBytes(Path.Combine(indexRoot, existing.Name), data[existing.Md5]);
+        FixtureBytes.Write(Path.Combine(indexRoot, existing.Name), data[existing.Md5]);
         var index = new Dictionary<(string, int), List<LocalChunk>>();
         messages.Clear();
         TestFixtures.IndexAll(index, new() { Entries = [existing, existing with { Name = "missing.bin" }] }, indexRoot, report: messages.Add);
