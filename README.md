@@ -23,7 +23,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared.exe
 Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared-v0.16.3-windows-x64.zip
 ~~~
 
-本次验收的 0.16.3 压缩包内，README 和升级说明仍标注 0.16.2。请对照[正式包摘要](docs/acceptance/v0.16.3.md#发布文件与源码)，并在 EXE 的「属性 → 详细信息」中确认文件版本为 `0.16.3.0`。
+0.16.3 正式版的文件版本为 `0.16.3.0`，可在 EXE 的「属性 → 详细信息」中查看。原始包与文档修正版使用[同一份 EXE](docs/acceptance/v0.16.3.md#发布文件与源码)，两个 ZIP 的文件名相同，请使用各自随附的校验文件。
 
 **替换程序前，请先用原版本完成未结束的更新。** 已完成更新的 v4 工作区可直接继续使用。使用 0.12.x 或更早版本的用户需重新选择现有客户端及空资源目录。旧事务恢复和候选版升级步骤见[配置与升级](docs/upgrade.md)。
 
