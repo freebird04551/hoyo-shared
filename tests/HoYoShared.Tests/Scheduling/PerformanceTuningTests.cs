@@ -34,9 +34,9 @@ internal static class PerformanceTuningTests
         var retrySettings = At("Retry");
         var largeEntry = TestFixtures.FileEntry("large.bin", large, chunkId: "retry");
         largeEntry.Chunks[0] = largeEntry.Chunks[0] with { CompressedMd5 = largeEntry.Md5 };
-        using (var handler = new StreamHandler(attempt => new RetryStream(large, attempt == 1)))
-        using (var source = new StreamingOfficial(retrySettings.Game, handler) { RetryDelay = _ => TimeSpan.Zero })
-        using (var engine = new Engine(retrySettings, _ => { }, source: source))
+        var handler = new StreamHandler(attempt => new RetryStream(large, attempt == 1));
+        var retrySource = new StreamingOfficial(retrySettings.Game, handler) { RetryDelay = _ => TimeSpan.Zero };
+        using (var engine = new Engine(retrySettings, _ => { }, source: retrySource))
         {
             string target = Path.Combine(retrySettings.Root, "large");
             await engine.RebuildStandalone(largeEntry, target, []);
@@ -48,7 +48,7 @@ internal static class PerformanceTuningTests
             Directory.CreateDirectory(slowSettings.Root);
             string target = Path.Combine(slowSettings.Root, "target");
             File.WriteAllText(target, "original");
-            using var source = new SlowHead(slowSettings.Game, fail);
+            var source = new SlowHead(slowSettings.Game, fail);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             bool rejected;
             using (var engine = new Engine(slowSettings, _ => { }, timeout.Token, source))

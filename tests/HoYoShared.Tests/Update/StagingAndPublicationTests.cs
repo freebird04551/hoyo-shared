@@ -137,7 +137,7 @@ internal static class StagingAndPublicationTests
         var overlay = configManifest with { Sdk = new() { Files = [packaged] } };
         tests.Check("SDK overlay selection also excludes the root launcher config",
             !overlay.Files.Contains(packaged) && overlay.Files.Contains(nested));
-        using (var source = new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data))
+        var source = new MultiGameOfficial(game, new() { ["cn"] = configManifest }, data);
         using (var engine = TestFixtures.CreateIdleEngine(configSettings, source))
         {
             await engine.Update();

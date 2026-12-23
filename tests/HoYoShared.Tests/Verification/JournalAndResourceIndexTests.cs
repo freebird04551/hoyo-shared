@@ -264,7 +264,7 @@ internal static class JournalAndResourceIndexTests
         byte[] encoded = compressor.Wrap(large).ToArray();
         var chunk = new Chunk { Id = "large", Size = large.Length, Md5 = Hashes.Digest(large), CompressedSize = encoded.Length, CompressedMd5 = Hashes.Digest(encoded) };
         var entryLarge = new Entry { Name = "large.bin", Size = large.Length, Md5 = chunk.Md5, Chunks = [chunk], Download = new() { Compression = 1, UrlPrefix = "https://fixture.mihoyo.com" } };
-        using (var handler = new Handler(encoded))
+        var handler = new Handler(encoded);
         using (var official = new StreamingOfficial(GameCatalog.Get("genshin"), handler))
         {
             using var output = new MemoryStream();
@@ -276,20 +276,18 @@ internal static class JournalAndResourceIndexTests
         var settings = TestFixtures.Workspace(Path.Combine(root, "Streaming"), "genshin", "cn");
         string first = Path.Combine(settings.Root, "first"), second = Path.Combine(settings.Root, "second");
         Directory.CreateDirectory(settings.Root);
-        using (var handler = new Handler(encoded))
-        using (var official = new StreamingOfficial(settings.Game, handler))
-        using (var engine = new Engine(settings, _ => { }, source: official))
+        var sharedHandler = new Handler(encoded);
+        using (var engine = new Engine(settings, _ => { }, source: new StreamingOfficial(settings.Game, sharedHandler)))
         {
             await Task.WhenAll(engine.RebuildStandalone(entryLarge, first, []), engine.RebuildStandalone(entryLarge, second, []));
-            tests.Check("Concurrent large-block consumers share one streamed download and publish checked files", handler.Requests == 1 && Hashes.Digest(first) == chunk.Md5 && Hashes.Digest(second) == chunk.Md5 && Native.Stat(first).Id != Native.Stat(second).Id);
+            tests.Check("Concurrent large-block consumers share one streamed download and publish checked files", sharedHandler.Requests == 1 && Hashes.Digest(first) == chunk.Md5 && Hashes.Digest(second) == chunk.Md5 && Native.Stat(first).Id != Native.Stat(second).Id);
         }
         byte[] tinyEncoded = compressor.Wrap(firstBlock).ToArray();
         var tinyChunk = parts[0] with { Id = "tiny", CompressedSize = tinyEncoded.Length, CompressedMd5 = Hashes.Digest(tinyEncoded) };
         byte[] mixedBytes = [.. firstBlock, .. large, .. firstBlock];
         var mixedEntry = entryLarge with { Name = "mixed.bin", Size = mixedBytes.Length, Md5 = Hashes.Digest(mixedBytes),
             Chunks = [tinyChunk, chunk with { Offset = tinyChunk.Size }, tinyChunk with { Offset = tinyChunk.Size + (long)large.Length }] };
-        using (var official = new StreamingOfficial(settings.Game, new MixedHandler(encoded, tinyEncoded)))
-        using (var engine = new Engine(settings, _ => { }, source: official))
+        using (var engine = new Engine(settings, _ => { }, source: new StreamingOfficial(settings.Game, new MixedHandler(encoded, tinyEncoded))))
         {
             string mixedTarget = Path.Combine(settings.Root, "mixed");
             await engine.RebuildStandalone(mixedEntry, mixedTarget, []);
@@ -334,8 +332,7 @@ internal static class JournalAndResourceIndexTests
         string live = Path.Combine(badRoot, "live");
         FixtureBytes.Write(live, "original");
         bool rejected;
-        using (var official = new StreamingOfficial(bad.Game, new Handler(encoded)))
-        using (var engine = new Engine(bad, _ => { }, source: official))
+        using (var engine = new Engine(bad, _ => { }, source: new StreamingOfficial(bad.Game, new Handler(encoded))))
             rejected = await TestRun.FailsWithAsync<InvalidDataException>(() => engine.RebuildStandalone(
                 entryLarge with { Chunks = [chunk with { CompressedMd5 = new string('0', 32) }] }, live, []));
         tests.Check("A compressed-checksum failure cannot publish streamed but uncommitted bytes", rejected && File.ReadAllText(live) == "original");
@@ -348,16 +345,15 @@ internal static class JournalAndResourceIndexTests
         var slow = chunk with { Id = "slow" };
         var broken = chunk with { Id = "bad", Md5 = Hashes.Digest(other), CompressedSize = encodedOther.Length, CompressedMd5 = new string('0', 32) };
         var owner = entryLarge with { Name = "owner.bin", Size = other.Length + (long)large.Length, Md5 = Hashes.Digest(other.Concat(large).ToArray()), Chunks = [broken, slow with { Offset = other.Length }] };
-        using (var handler = new SplitHandler(encoded, encodedOther))
-        using (var official = new StreamingOfficial(splitSettings.Game, handler))
-        using (var engine = new Engine(splitSettings, _ => { }, source: official))
+        var splitHandler = new SplitHandler(encoded, encodedOther);
+        using (var engine = new Engine(splitSettings, _ => { }, source: new StreamingOfficial(splitSettings.Game, splitHandler)))
         {
             var failed = engine.RebuildStandalone(owner, failedTarget, []);
             var survived = engine.RebuildStandalone(entryLarge with { Chunks = [slow] }, survivor, []);
             bool firstFailed = await TestRun.FailsWithAsync<InvalidDataException>(
                 () => failed);
             await survived;
-            tests.Check("A failed first consumer drains its writer while a sibling finishes the shared stream", firstFailed && handler.SlowRequests == 1 && File.ReadAllText(failedTarget) == "original" && Hashes.Digest(survivor) == chunk.Md5);
+            tests.Check("A failed first consumer drains its writer while a sibling finishes the shared stream", firstFailed && splitHandler.SlowRequests == 1 && File.ReadAllText(failedTarget) == "original" && Hashes.Digest(survivor) == chunk.Md5);
         }
         using (var cancelled = new CancellationTokenSource())
         using (var official = new StreamingOfficial(settings.Game, new Handler(encoded)))

@@ -90,7 +90,7 @@ internal static class ReleaseSafetyTests
             FileSystemRights.CreateDirectories | FileSystemRights.CreateFiles);
         try
         {
-            using var source = new CountingSource(settings.Game);
+            var source = new CountingSource(settings.Game);
             using var engine = TestFixtures.CreateIdleEngine(settings, source);
             tests.Check("A real directory access denial stops an update before any network request",
                 await TestRun.FailsWithAsync<IOException>(engine.Update) && source.Calls == 0);

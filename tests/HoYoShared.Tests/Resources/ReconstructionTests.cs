@@ -16,10 +16,10 @@ internal static class ReconstructionTests
         }
 
         var parallel = SettingsAt("Parallel");
-        using (var source = new Source(game, 12, Mode.Parallel))
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-        using (var engine = TestFixtures.CreateIdleEngine(parallel, source, token: timeout.Token))
         {
+            var source = new Source(game, 12, Mode.Parallel);
+            using var engine = TestFixtures.CreateIdleEngine(parallel, source, token: timeout.Token);
             await engine.Update();
             tests.Check("Reconstruction overlaps files within adaptive file and network bounds", source.PeakFiles is >= 2 and <= 4 && source.PeakRequests is > 1 and <= 16);
             tests.Check("Concurrent reconstruction completes every file with the declared whole-file checksum", source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(parallel.ClientDirectory("cn"), entry.Name)) == entry.Md5));
@@ -31,7 +31,7 @@ internal static class ReconstructionTests
         {
             var settings = SettingsAt(mode.ToString());
             string runtime = Path.Combine(settings.ClientDirectory("cn"), "keep.txt"), identity = Native.Stat(runtime).Id;
-            using var source = new Source(game, 4, mode);
+            var source = new Source(game, 4, mode);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             bool rejected;
             using (var engine = TestFixtures.CreateIdleEngine(settings, source, token: timeout.Token))
@@ -41,17 +41,16 @@ internal static class ReconstructionTests
             tests.Check(mode + " leaves the live client intact and removes every partial reconstructed output", Paths.Version(settings.ClientDirectory("cn")) == "0.0.0"
                 && Native.Stat(runtime).Id == identity && File.ReadAllText(runtime) == "original runtime data"
                 && !Paths.Files(settings.Layout.Stage("cn")).Any(path => path.EndsWith(".hoyo-part")));
-            source.CurrentMode = Mode.Normal;
-            using (var engine = TestFixtures.CreateIdleEngine(settings, source)) await engine.Update();
+            using (var engine = TestFixtures.CreateIdleEngine(settings, new Source(game, 4, Mode.Normal))) await engine.Update();
             tests.Check(mode + " can resume after cancellation without publishing corrupt resource data", !File.Exists(settings.Layout.TransactionFile)
                 && source.Manifest.Entries.All(entry => Hashes.Digest(Paths.Safe(settings.ClientDirectory("cn"), entry.Name)) == entry.Md5));
         }
 
         var rolling = SettingsAt("Rolling");
-        using (var source = new Source(game, 1, Mode.Rolling, 9))
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-        using (var engine = new Engine(rolling, _ => { }, timeout.Token, source))
         {
+            var source = new Source(game, 1, Mode.Rolling, 9);
+            using var engine = new Engine(rolling, _ => { }, timeout.Token, source);
             string target = Path.Combine(rolling.Root, "rolling.bin");
             await engine.RebuildStandalone(source.Manifest.Entries[0], target, []);
             tests.Check("The rolling reader starts later chunks before a slow earlier batch finishes", source.RollingReadObserved && Hashes.Digest(target) == source.Manifest.Entries[0].Md5);
@@ -87,7 +86,7 @@ internal static class ReconstructionTests
         readonly TaskCompletionSource twoFiles = new(TaskCreationOptions.RunContinuationsAsynchronously);
         readonly TaskCompletionSource ninthChunk = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Manifest Manifest { get; }
-        public Mode CurrentMode { get; set; }
+        readonly Mode CurrentMode;
         public int ActiveRequests { get; private set; }
         public int PeakRequests { get; private set; }
         public int PeakFiles { get; private set; }

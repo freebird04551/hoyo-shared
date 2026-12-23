@@ -84,7 +84,7 @@ internal static class MultiGameTests
             var cnManifest = TestFixtures.ClientManifest(cn, "2.0.0", bundleName, resource, executable, domestic);
             var glManifest = TestFixtures.ClientManifest(global, game.Id is "genshin" or "honkai3" ? "1.0.0" : "2.0.0",
                 bundleName, resource, executable, overseas);
-            using var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, payloads);
+            var source = new MultiGameOfficial(game, new() { ["cn"] = cnManifest, ["global"] = glManifest }, payloads);
             using var engine = TestFixtures.CreateIdleEngine(settings, source);
             var result = await engine.Update();
             tests.Check(game.Id + " returns the committed version and sharing statistics",
@@ -122,11 +122,11 @@ internal static class MultiGameTests
         var single = TestFixtures.Workspace(Path.Combine(temporaryRoot, "SingleClient"), rail.Id, "global");
         Directory.CreateDirectory(single.Clients[0].Directory);
         var singleCn = TestFixtures.ClientManifest(rail.Client("cn"), "2.0.0", "/StreamingAssets/single.unity3d", resource, executable, domestic);
-        using (var source = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, payloads))
-        using (var engine = TestFixtures.CreateIdleEngine(single, source))
+        var overseasSource = new MultiGameOfficial(rail, new() { ["cn"] = singleCn, ["global"] = singleCn }, payloads);
+        using (var engine = TestFixtures.CreateIdleEngine(single, overseasSource))
         {
             await engine.Update();
-            tests.Check("A single overseas client can use CN downloads without installing CN", single.ClientsInOrder.Count == 1 && !File.Exists(single.Layout.Manifest("cn")) && source.Requests.All(x => x.Contains("mihoyo.com")));
+            tests.Check("A single overseas client can use CN downloads without installing CN", single.ClientsInOrder.Count == 1 && !File.Exists(single.Layout.Manifest("cn")) && overseasSource.Requests.All(x => x.Contains("mihoyo.com")));
         }
         tests.Check("Duplicate channels are rejected before resource operations", Reject(() => new Workspace(single.Root, single.Config with { Clients = [single.Clients[0], single.Clients[0]] })));
         tests.Check("Invalid operation values are rejected", await TestRun.FailsWithAsync(

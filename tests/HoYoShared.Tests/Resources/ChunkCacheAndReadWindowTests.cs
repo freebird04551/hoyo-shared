@@ -153,33 +153,32 @@ internal static class ChunkCacheAndReadWindowTests
         string output = Path.Combine(resume.Root, "output.bin");
         FixtureBytes.Write(output, "original");
         using (var cancel = new CancellationTokenSource())
-        using (var source = CompressedSource())
-        using (var engine = new Engine(resume, message => { if (message.Contains("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, source))
+        using (var engine = new Engine(resume, message => { if (message.Contains("正在将重建文件写入磁盘")) cancel.Cancel(); }, cancel.Token, CompressedSource()))
         {
             bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(() => engine.RebuildStandalone(resource, output, []));
             tests.Check("Cancellation keeps the original target and verified partial without a second block-cache write", stopped && File.ReadAllText(output) == "original"
                 && Paths.Files(Path.Combine(resume.CacheDir, "rebuild")).Any(path => path.EndsWith(".data"))
                 && !File.Exists(Paths.Safe(resume.CacheDir, "chunks/" + chunk.Md5 + ".zchunk")) && !File.Exists(output + ".hoyo-part"));
         }
-        using (var source = CompressedSource())
-        using (var engine = new Engine(resume, _ => { }, source: source))
+        var resumeSource = CompressedSource();
+        using (var engine = new Engine(resume, _ => { }, source: resumeSource))
         {
             await engine.RebuildStandalone(resource, output, []);
-            tests.Check("Cancelled reconstruction resumes from its verified partial without another download", source.Requests.Count == 0 && Hashes.Digest(output) == resource.Md5);
+            tests.Check("Cancelled reconstruction resumes from its verified partial without another download", resumeSource.Requests.Count == 0 && Hashes.Digest(output) == resource.Md5);
         }
         string damaged = Path.Combine(root, "damaged-source.bin");
         byte[] damagedBytes = localBytes.ToArray(); damagedBytes[0] ^= 1; File.WriteAllBytes(damaged, damagedBytes);
         var rebuilt = new Entry { Name = "fallback.bin", Size = 8192, Md5 = Hashes.DigestMemory(localBytes.AsMemory(0, 8192)), Chunks = parts[..2] };
         var fallback = rebuilt.Chunks.ToDictionary(x => (x.Md5, x.Size), x => new List<LocalChunk> { new(damaged, x.Offset), new(localPath, x.Offset) });
-        using (var source = CompressedSource())
-        using (var engine = new Engine(resume, _ => { }, source: source))
+        var fallbackSource = CompressedSource();
+        using (var engine = new Engine(resume, _ => { }, source: fallbackSource))
         {
             string target = Path.Combine(root, "fallback.bin");
             await engine.RebuildStandalone(rebuilt, target, fallback);
-            tests.Check("A corrupt member of a batched read falls back independently without discarding valid members", source.Requests.Count == 0 && Hashes.Digest(target) == rebuilt.Md5);
+            tests.Check("A corrupt member of a batched read falls back independently without discarding valid members", fallbackSource.Requests.Count == 0 && Hashes.Digest(target) == rebuilt.Md5);
         }
-        using (var source = CompressedSource())
-        using (var engine = new Engine(resume, _ => { }, source: source))
+        var rangeSource = CompressedSource();
+        using (var engine = new Engine(resume, _ => { }, source: rangeSource))
         using (var writer = File.Open(damaged, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
         {
             var resolver = engine.Resources.Resolver;
@@ -187,7 +186,7 @@ internal static class ChunkCacheAndReadWindowTests
             var second = await resolver.Buffered(rebuilt, parts[1], [], [], null, default);
             var first = await resolver.Buffered(rebuilt, parts[0], new() { [(parts[0].Md5, parts[0].Size)] = [new(localPath, 0)] }, [], null, default);
             tests.Check("Writable registered ranges are checked before falling back to installed blocks",
-                source.Requests.Count == 0 && first.Span.SequenceEqual(localBytes.AsSpan(0, 4096))
+                rangeSource.Requests.Count == 0 && first.Span.SequenceEqual(localBytes.AsSpan(0, 4096))
                 && second.Span.SequenceEqual(localBytes.AsSpan(4096, 4096)) && resolver.Reuse.Hot(parts[1]) != null);
         }
         var large = FixtureBytes.Seeded(35, ChunkResolver.StreamThreshold);
@@ -197,7 +196,7 @@ internal static class ChunkCacheAndReadWindowTests
         foreach (bool truncated in new[] { true, false })
         {
             File.WriteAllBytes(damaged, new byte[truncated ? 1 : large.Length]);
-            using var official = new MultiGameOfficial(resume.Game, [], new() { [largeFile.Md5] = large });
+            var official = new MultiGameOfficial(resume.Game, [], new() { [largeFile.Md5] = large });
             using var engine = new Engine(resume, _ => { }, source: official);
             string target = Path.Combine(root, "large-" + truncated);
             List<LocalChunk> locations = [new(damaged, 0)];

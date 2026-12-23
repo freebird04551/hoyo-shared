@@ -69,7 +69,7 @@ internal static class LocalChunkReaderTests
         var program = TestFixtures.InstallProgram(settings);
         Json.Write(layout.Manifest("cn"), new Manifest { Version = "0.0.0", Entries = [old, program] });
         var latest = new Manifest { Version = "1.0.0", Entries = [Entry("new-a.blk", 1, 0), Entry("new-b.blk", 0, 0)] };
-        using var source = new MultiGameOfficial(game, new() { ["cn"] = latest }, []);
+        var source = new MultiGameOfficial(game, new() { ["cn"] = latest }, []);
         latest.Entries.Add(program);
         using var engine = TestFixtures.CreateIdleEngine(settings, source);
         await engine.Update();

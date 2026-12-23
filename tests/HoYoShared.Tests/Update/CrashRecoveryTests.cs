@@ -689,7 +689,7 @@ internal static class CrashRecoveryTests
             string journal = File.ReadAllText(layout.TransactionFile);
             var paths = transaction.Items.SelectMany(x => new[] { x.Root, x.Stage, x.Backup }).ToArray();
             var before = paths.Select(Native.DirectoryId).ToArray();
-            using var source = new CountingSource(settings.Game);
+            var source = new CountingSource(settings.Game);
             using (var engine = TestFixtures.CreateIdleEngine(Workspace.Load(settings.Root), source))
                 tests.Check($"Restart after {phase} rejects a substituted {location} before touching any client",
                     await TestRun.FailsWithAsync<IOException>(engine.Update) && source.Calls == 0
