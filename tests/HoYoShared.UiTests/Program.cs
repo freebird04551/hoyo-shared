@@ -160,6 +160,7 @@ public static class Program
         {
             var first = Workspace.Create(Path.Combine(root, "First"), "genshin", [new("cn", Path.Combine(root, "A")), new("global", Path.Combine(root, "B"))]);
             var detected = first.Clients.ToDictionary(c => c.Id, c => c.Directory);
+            detected["cn"] = Path.Combine(root, "Suggested");
             int saves = 0, runs = 0, finds = 0, prompts = 0;
             bool discard = false;
             string question = "";
@@ -185,7 +186,10 @@ public static class Program
                 .Any(t => t.IsVisible && t.Text.Contains("首次") && t.Text.Contains("空目录") && t.Text.Contains("同一 NTFS 分区")));
             foreach (var action in Enum.GetValues<ManagerAction>()) await window.Operate(action);
             Assert("All maintenance actions require an explicit first save", saves == 0 && runs == 0 && window.StatusText.Text.Contains("保存目录"));
+            detected["cn"] = first.ClientDirectory("cn");
+            Descendants<TextBox>(window).Single(t => t.DataContext is ClientField { Id: "cn" }).Text = detected["cn"];
             Click(Button(window, "保存目录"));
+            Assert("Correcting a first-use suggestion is not a relocation", prompts == 0);
             await Until(() => window.StatusText.Text == "已保存");
             Assert("Saved empty destinations are distinct from unselected channels", window.update.IsEnabled
                 && window.versions.Text.Contains("国际服 待安装") && window.versions.Text.Contains("B服 未选择"));

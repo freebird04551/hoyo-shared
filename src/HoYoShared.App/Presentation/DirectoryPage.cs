@@ -44,14 +44,13 @@ internal sealed record DirectoryPage(GameDefinition Game, Workspace? Config, str
     static DirectoryPage Create(GameDefinition game, Workspace? saved, DiscoveryResult? found = null, bool suggest = false)
     {
         bool? recovery = saved == null ? false : saved.Layout.HasRecoveryFiles();
-        var fields = new ClientField[game.Clients.Count];
-        for (int i = 0; i < game.Clients.Count; i++)
+        var suggestions = saved == null || suggest && recovery == false ? found?.ClientDirectories : null;
+        var fields = game.Clients.Select(client =>
         {
-            var client = game.Clients[i];
-            string detected = found?.ClientDirectories.GetValueOrDefault(client.Id) ?? "";
-            string directory = saved == null ? detected : saved.Clients.FirstOrDefault(x => x.Id == client.Id)?.Directory ?? "";
-            fields[i] = new(client, directory, suggest && recovery == false ? detected : directory);
-        }
-        return new(game, saved, found?.WorkRoot ?? saved?.Root ?? "", fields, ReadVersions(fields), found?.Notes ?? [], recovery);
+            string directory = saved?.Clients.FirstOrDefault(x => x.Id == client.Id)?.Directory ?? "";
+            return new ClientField(client, directory, suggestions?.GetValueOrDefault(client.Id, "") ?? directory);
+        }).ToArray();
+        return new(game, saved, found?.WorkRoot ?? saved?.Root ?? "", fields,
+            saved == null ? "" : ReadVersions(fields), found?.Notes ?? [], recovery);
     }
 }

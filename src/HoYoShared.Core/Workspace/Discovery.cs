@@ -17,8 +17,9 @@ public static class Discovery
     static bool HasClientFiles(string path, ClientInfo client, bool partial)
     {
         bool executable = File.Exists(Path.Combine(path, client.Executable));
-        bool data = Directory.Exists(Path.Combine(path, client.DataDirectory));
-        return partial ? executable || data : executable && data;
+        if (partial && executable) return true;
+        if (!partial && !executable) return false;
+        return Directory.Exists(Path.Combine(path, client.DataDirectory));
     }
     internal static bool MatchesChannel(Dictionary<string, string> config, ClientInfo client, bool partial = false)
     {
