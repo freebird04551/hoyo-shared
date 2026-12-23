@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.3
+
+- Finish any pending update with the original executable before upgrading. Completed v4 workspaces need no migration.
+- Save directory changes before running maintenance. After moving a client on the same NTFS volume, confirm the new path to reconnect it. The manager checks the channel and requires the original directory to be absent and recovery to be complete.
+- The window now asks before installing a client in an empty or missing directory. Resuming an existing installation skips this prompt. Command-line `update` remains noninteractive.
+- Local checks and full verification report incomplete results when a client version is unknown or differs from the installed manifest. CLI `check` and `verify` return 3 in these cases, even when the failed file list is empty.
+- Keep recovery guidance visible during software update checks, warn about retained backups, and show estimated space savings separately from shared resource size.
+- Verify the expected file identity before direct hash reads and limit verification cache queries to the current scan batch.
+
 ## 0.16.2
 
 - Omit the Core PDB path from Release builds to keep the build machine's local directory out of the executable. Earlier builds have the same version number. Check the SHA256 sums for the files you received.

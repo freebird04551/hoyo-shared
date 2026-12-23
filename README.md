@@ -1,6 +1,6 @@
 # HoYo Shared · 米游资源管理器
 
-**0.16.2 正式版** · Windows 10/11 x64 · [升级说明](docs/upgrade.md) · [发布文件、验收范围与已知限制](docs/acceptance/v0.16.2.md)
+**0.16.3 正式版** · Windows 10/11 x64 · [升级说明](docs/upgrade.md) · [发布文件、验收范围与已知限制](docs/acceptance/v0.16.3.md)
 
 让同一款游戏的多个区服共用相同资源，减少重复磁盘占用。
 
@@ -14,16 +14,16 @@
 
 在同一 Windows 用户会话中，再次启动会唤回已有窗口，保留当前游戏和未保存的目录修改。窗口最小化时会自动还原。[命令行操作](docs/command-line.md)仍可独立运行。
 
-使用独立的 `HoYoShared.exe` 即可运行，无需另装 .NET。`HoYoShared-v0.16.2-windows-x64.zip` 另含使用说明和许可证。公开发布的版本可在 [GitHub Releases](https://github.com/freebird04551/hoyo-shared/releases) 查看。
+使用独立的 `HoYoShared.exe` 即可运行，无需另装 .NET。`HoYoShared-v0.16.3-windows-x64.zip` 另含使用说明和许可证。公开发布的版本可在 [GitHub Releases](https://github.com/freebird04551/hoyo-shared/releases) 查看。
 
 当前版本未签名。运行前，在下载目录打开 PowerShell，按收到的文件选择对应命令，将结果与同一批构建的 `SHA256SUMS.txt` 中对应文件名的摘要逐位比对。若不一致，请勿运行。
 
-0.16.2 已移除 Core 中的本机构建路径。早期构建与隐私修正版的版本号相同，请按[验收报告中的摘要](docs/acceptance/v0.16.2.md#发布文件与源码)辨认已验收的发布包。
-
 ~~~powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared.exe
-Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared-v0.16.2-windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared-v0.16.3-windows-x64.zip
 ~~~
+
+本次验收的 0.16.3 压缩包内，README 和升级说明仍标注 0.16.2。请对照[正式包摘要](docs/acceptance/v0.16.3.md#发布文件与源码)，并在 EXE 的「属性 → 详细信息」中确认文件版本为 `0.16.3.0`。
 
 **替换程序前，请先用原版本完成未结束的更新。** 已完成更新的 v4 工作区可直接继续使用。使用 0.12.x 或更早版本的用户需重新选择现有客户端及空资源目录。旧事务恢复和候选版升级步骤见[配置与升级](docs/upgrade.md)。
 
@@ -94,7 +94,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\HoYoShared-v0.16.2-windows-x64.zip
 
 **不同区服的 `UnityPlayer.dll` 不一样，需要手动替换吗？**
 
-不需要。官方启动器可能为不同渠道提供不同的文件插件。升级到 0.16.2 后，先退出游戏和启动器，执行一次「检查并更新」以获取各服的插件信息。之后「本地检查」和「完整校验」会使用各服保存的摘要。请勿从其他服复制 DLL 覆盖当前文件。
+不需要。官方启动器可能为不同渠道提供不同的文件插件。首次接管或从 0.16.1 及更早版本升级后，请退出游戏和启动器，执行一次「检查并更新」以获取各服的插件信息。之后「本地检查」和「完整校验」会使用各服保存的摘要。请勿从其他服复制 DLL 覆盖当前文件。
 
 **如何卸载游戏？**
 
