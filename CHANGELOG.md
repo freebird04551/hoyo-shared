@@ -2,12 +2,23 @@
 
 ## 0.16.3
 
-- Finish any pending update with the original executable before upgrading. Completed v4 workspaces need no migration.
-- Save directory changes before running maintenance. After moving a client on the same NTFS volume, confirm the new path to reconnect it. The manager checks the channel and requires the original directory to be absent and recovery to be complete.
-- The window now asks before installing a client in an empty or missing directory. Resuming an existing installation skips this prompt. Command-line `update` remains noninteractive.
-- Local checks and full verification report incomplete results when a client version is unknown or differs from the installed manifest. CLI `check` and `verify` return 3 in these cases, even when the failed file list is empty.
-- Keep recovery guidance visible during software update checks, warn about retained backups, and show estimated space savings separately from shared resource size.
-- Verify the expected file identity before direct hash reads and limit verification cache queries to the current scan batch.
+**从 0.12.7 升级请先读这里。游戏可以留在原处，旧版资源目录不能直接沿用。** 0.16.3 使用 v4 工作区，不会转换 0.12.7 的 v3 配置。已使用 v4 且更新完成的用户可沿用原工作区。
+
+### 从 0.12.7 升级到 0.16.3
+
+1. 先保留旧程序、资源目录和备份。关闭游戏及托盘中的启动器。若上次更新中断，请用 **0.12.7 在原工作区**完成「检查并更新」。恢复失败请暂停升级，保留错误信息和事务记录。
+2. 完全退出旧程序。下载 Windows x64 独立 EXE 或 ZIP，再下载同批次的 `SHA256SUMS.txt`。用 PowerShell 执行 `Get-FileHash .\HoYoShared.exe -Algorithm SHA256`，下载 ZIP 时将文件名换成 `HoYoShared-v0.16.3-windows-x64.zip`。摘要一致后再运行或解压，确认快捷方式指向新版。
+3. 为每款游戏核对区服和现有客户端目录。不维护的区服留空。**资源目录选在游戏所在的同一 NTFS 分区，使用旧工作区之外的新空目录**，然后点「保存目录」。
+4. 点击「检查并更新」建立共享并刷新官方插件信息。已有游戏却提示安装时，请取消并核对路径。成功后建议执行「完整校验」。不要让新旧程序交替维护同一客户端，也不要自行删除旧共享池或备份。
+
+使用脚本的用户请先更新 `--root` 和 JSON 解析逻辑。`update` 不弹窗确认安装，直接返回更新结果。`check` 和 `verify` 退出码为 0 表示通过，1 表示执行失败，2 表示发现异常，3 表示无法完整校验。即使 `failed_files` 为空，也要检查退出码。
+
+### 本版改进
+
+- 保存目录后再执行维护。同一 NTFS 分区内迁移客户端时，确认旧目录已移走、区服匹配且恢复已完成后，可重新关联新路径。
+- 首次安装到空目录或不存在的目录前会提示确认，继续已有安装时免去重复确认。
+- 客户端版本未知或与清单不一致时明确提示校验不完整。检查软件更新时保留恢复提示，提醒用户注意保留的备份，分别显示共享资源大小和预计节省空间。
+- 直接读取文件计算摘要前复核文件身份，校验缓存查询限定在当前批次。
 
 ## 0.16.2
 
