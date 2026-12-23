@@ -371,7 +371,10 @@ internal static class JournalAndResourceIndexTests
         File.WriteAllBytes(direct, large);
         bool directAvailable = true;
         try
-        { tests.Check("Aligned native reads preserve an unaligned final EOF and full digest", DirectReader.Digest(direct, large.Length, default, null) == chunk.Md5); }
+        {
+            tests.Check("Aligned native reads preserve an unaligned final EOF and full digest",
+                DirectReader.Digest(direct, large.Length, default, null, Native.Stat(direct).Id) == chunk.Md5);
+        }
         catch (Win32Exception error) when (error.NativeErrorCode is 1 or 5 or 50 or 87) { directAvailable = false; Console.WriteLine("INFO Direct I/O unavailable; buffered fallback retained"); tests.Check("Unsupported direct I/O keeps ordinary verification available", Hashes.Digest(direct) == chunk.Md5); }
         if (directAvailable)
         {

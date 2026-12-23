@@ -46,10 +46,10 @@ internal static class DirectReader
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException) { return choices[volume] = false; }
         finally { calibrating.TryRemove(volume, out _); }
     }
-    internal static string Digest(string path, long length, CancellationToken token, Action<long>? progress, string? identity = null)
+    internal static string Digest(string path, long length, CancellationToken token, Action<long>? progress, string identity)
     {
         using var file = Native.OpenDirectFile(path);
-        if (identity != null && Native.Stamp(file).Id != identity)
+        if (Native.Stamp(file).Id != identity)
             throw new IOException("非缓冲读取来源身份发生变化。");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
         byte[] bytes = ArrayPool<byte>.Shared.Rent(Page);
