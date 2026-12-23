@@ -6,19 +6,19 @@ internal static class RebuildCheckpointTests
     static readonly byte[][] blocks = Enumerable.Range(0, 4).Select(i => FixtureBytes.Seeded(890 + i, 32768)).ToArray();
     static Entry Resource() => TestFixtures.ChunkedEntry("resume.bin", blocks, "b");
     static Workspace At(string root) => TestFixtures.Workspace(root, "genshin", "cn");
-    public static int Child(string root, bool removeRecord)
+    public static async Task<int> Child(string root, bool removeRecord)
     {
         TestDirectory.RequireTestRoot(root);
         var settings = At(root);
         using var reuse = new BlockReuse();
         var store = new RebuildStore(settings, reuse);
         using var session = store.Open(Resource(), Path.Combine(root, "target.bin"));
-        session.Write(0, blocks[0], default).GetAwaiter().GetResult();
+        await session.Write(0, blocks[0], default);
         session.Checkpoint();
         if (removeRecord)
             File.Delete(Path.ChangeExtension(session.DataPath, ".journal"));
         Json.Write(Path.Combine(root, "ready.json"), new { ready = true }, durable: true);
-        Thread.Sleep(Timeout.Infinite);
+        await Task.Delay(Timeout.Infinite);
         return 1;
     }
     public static async Task<int> RunAsync(string temporaryRoot)
@@ -26,6 +26,8 @@ internal static class RebuildCheckpointTests
         var tests = new TestRun();
         string root = Path.Combine(temporaryRoot, "RebuildCheckpoint");
         var entry = Resource();
+        var payloads = blocks.Index().ToDictionary(x => "b" + x.Index, x => x.Item);
+        MultiGameOfficial Source(GameDefinition game) => new(game, [], payloads);
         byte[] content = FixtureBytes.Concat(blocks);
         var reversed = entry with { Chunks = [.. entry.Chunks.AsEnumerable().Reverse()] };
         TestRun.Assert(ManifestParser.Validate(reversed).SequenceEqual(entry.Chunks) && reversed.Chunks[0] == entry.Chunks[^1]);
@@ -115,12 +117,10 @@ internal static class RebuildCheckpointTests
             tests.Check("Cancelling before publication preserves the live file and a durable resume checkpoint", stopped && File.ReadAllText(cancelledTarget) == "live original"
                 && Directory.EnumerateFiles(cancelled.Layout.Rebuild, "*.data").Count() == 1);
         }
-        using (var source = Source(cancelled.Game))
-        using (var engine = new Engine(cancelled, _ => { }, source: source))
-        {
+        var resumed = Source(cancelled.Game);
+        using (var engine = new Engine(cancelled, _ => { }, source: resumed))
             await engine.RebuildStandalone(entry, cancelledTarget, []);
-            tests.Check("A fully written cancelled file resumes without downloading or rewriting its blocks", source.Requests.Count == 0 && Hashes.Digest(cancelledTarget) == entry.Md5);
-        }
+        tests.Check("A fully written cancelled file resumes without downloading or rewriting its blocks", resumed.Requests.Count == 0 && Hashes.Digest(cancelledTarget) == entry.Md5);
         var protectedSettings = At(Path.Combine(root, "Protection"));
         using (var reuse = new BlockReuse())
         {
@@ -168,18 +168,16 @@ internal static class RebuildCheckpointTests
         tests.Check("A request above the current limit fails without leaking a lease",
             await TestRun.FailsWithAsync<ArgumentOutOfRangeException>(() => budget.Acquire(5, default).WaitAsync(TimeSpan.FromSeconds(2))) && budget.Used == 0);
 
-        int active = 0, peak = 0;
+        int active = 0;
         var scheduler = new IoScheduler(_ => ("fixture-disk", true));
         async Task<int> Work()
         {
             int current = Interlocked.Increment(ref active);
-            peak = Math.Max(peak, current);
-            try
-            { await Task.Delay(5); return current; }
+            try { await Task.Delay(5); return current; }
             finally { Interlocked.Decrement(ref active); }
         }
-        await Task.WhenAll(Enumerable.Range(0, 12).Select(i => scheduler.Run(Path.Combine(root, i + ".bin"), Work, default)));
-        tests.Check("Seek-heavy storage serializes disk operations across files", peak == 1 && active == 0);
+        var counts = await Task.WhenAll(Enumerable.Range(0, 12).Select(i => scheduler.Run(Path.Combine(root, i + ".bin"), Work, default)));
+        tests.Check("Seek-heavy storage serializes disk operations across files", counts.All(count => count == 1) && active == 0);
 
         byte[] raw = FixtureBytes.Concat(Enumerable.Repeat(content, 64));
         using var compressor = new Compressor();
@@ -226,6 +224,4 @@ internal static class RebuildCheckpointTests
         }
         return tests.Passed;
     }
-    static MultiGameOfficial Source(GameDefinition game) => new(game, [],
-        blocks.Select((bytes, i) => (Id: "b" + i, bytes)).ToDictionary(x => x.Id, x => x.bytes));
 }

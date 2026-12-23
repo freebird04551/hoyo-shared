@@ -2,7 +2,7 @@ if (args is ["--benchmark", .. var options]) return Benchmark.Run(options);
 if (args is ["--benchmark-worker", var benchmarkCase]) return Benchmark.Worker(benchmarkCase);
 if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return await CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
 if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
-if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return RebuildCheckpointTests.Child(rebuildRoot, bool.Parse(removeRecord));
+if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return await RebuildCheckpointTests.Child(rebuildRoot, bool.Parse(removeRecord));
 if (args is ["--patch-child", var patchRoot, var patchPhase])
     return await CrashRecoveryTests.Child(patchRoot, "genshin", patchPhase, new SharedPatchTests.Source(true));
 
