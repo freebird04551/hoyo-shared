@@ -1,0 +1,72 @@
+name: Release checks
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to check (e.g. v0.16.3)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Require the default branch and a version tag
+        shell: pwsh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if ($env:GITHUB_REF -cne "refs/heads/$env:DEFAULT_BRANCH") { throw 'Run from the default branch.' }
+          if ($env:RELEASE_TAG -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?\z') { throw 'Invalid release tag.' }
+      - name: Read current release notes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          path: notes
+      - name: Check out the tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+          path: source
+      - name: Check version and release notes
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content source/Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          if ($env:RELEASE_TAG -cne "v$version") { throw 'Tag and source version do not match.' }
+          $sections = (Get-Content notes/CHANGELOG.md -Raw) -csplit '(?m)^## '
+          $pattern = '\A' + [regex]::Escape($version) + '\r?\n\s*\S'
+          if (!($sections -cmatch $pattern)) { throw 'Release notes missing for this version.' }
+          git -C source log -1 --format=%H
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and check Core and UI regressions
+        shell: pwsh
+        working-directory: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build HoYoShared.slnx -c Release --nologo -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+          $env:HOYO_SHARED_PREVIEW = $null
+          foreach ($suite in 'Tests', 'UiTests') {
+            $summary = if ($suite -eq 'Tests') { 'tests passed.' } else { 'UI regression tests passed.' }
+            $passed = 0
+            $last = ''
+            dotnet run --project "tests/HoYoShared.$suite" -c Release --no-build | ForEach-Object {
+              if ($_ -clike 'PASS *') { $passed++ }
+              if ($_.Trim()) { $last = $_ }
+              $_
+            }
+            if ($LASTEXITCODE -ne 0 -or !$passed -or $last -cne "$passed $summary") {
+              throw "Regression suite failed or incomplete: $suite"
+            }
+          }

@@ -118,4 +118,6 @@ dotnet $tests --benchmark "$run/reverse" install 20 $tests candidate-first
 
 `seekPenalty` 是乱序场景中目标设备报告的寻道开销，1 表示有，0 表示无，−1 表示未知。`writeOps` 是进程级逻辑写操作次数，包含元数据。比较写入顺序时，请在两版使用相同的新测试入口，旧测试程序缺少乱序负载。可在独立源码副本中仅将 `src/HoYoShared.Core/Resources/RebuildExecutor.cs` 换成 `347c0f3` 的版本，编译后将其测试 DLL 作为第四个参数。
 
-提交、拉取请求和标签推送不会自动触发工作流。需要发布时，在 Actions 的 Release 工作流中手动选择与程序版本一致的 `v*` 标签并运行。工作流核对标签后执行同一构建脚本，全部通过并找到对应更新日志才上传 EXE、ZIP 与 SHA256 校验文件。本地运行脚本不会上传文件。
+## 发布检查
+
+在 Actions 中手动运行 **Release checks**，运行分支选择已包含新工作流的默认分支，`tag` 输入待检查的现有标签（如 `v0.16.3`）。工作流读取默认分支的发布说明，并对标签源码执行 Release 构建和核心、界面回归。提交、拉取请求和标签推送均不会自动触发。打包、验收和草稿核对见[发布流程](release-acceptance.md#发布流程)。
