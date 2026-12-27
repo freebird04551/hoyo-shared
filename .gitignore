@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+dist/
+work/
+.vs/
+*.user
+*.log
+profile.json
+settings.json
+Data/
+Cache/
+Shared/
+Backups/

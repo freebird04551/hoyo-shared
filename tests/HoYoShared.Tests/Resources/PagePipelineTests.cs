@@ -1,0 +1,76 @@
+internal static class PagePipelineTests
+{
+    public static async Task RunAsync(TestRun tests)
+    {
+        var bytes = FixtureBytes.Seeded(958, 2 * BlockPipeline.PageSize + 123);
+        var chunk = new Chunk { Size = bytes.Length, Md5 = Hashes.Digest(bytes) };
+        var io = new IoScheduler();
+        foreach (int fragment in new[] { 4093, 65536 })
+        {
+            using var input = new Fragmented(bytes, fragment);
+            using var output = new MemoryStream();
+            var writes = new List<(long Offset, int Size)>();
+            await BlockPipeline.Copy(input, chunk, async (offset, data, token) => { writes.Add((offset, data.Length)); await output.WriteAsync(data, token); }, io, default);
+            tests.Check("Short reads coalesce into complete destination pages at fragment size " + fragment,
+                writes.SequenceEqual([(0L, BlockPipeline.PageSize), ((long)BlockPipeline.PageSize, BlockPipeline.PageSize), (2L * BlockPipeline.PageSize, 123)]) && output.Matches(bytes));
+        }
+        using (var input = new Fragmented(bytes[..(BlockPipeline.PageSize + 123)], 4093))
+        {
+            var sizes = new List<int>();
+            bool rejected = await TestRun.FailsWithAsync<InvalidDataException>(
+                () => BlockPipeline.Copy(input, chunk, (_, data, _) => { sizes.Add(data.Length); return Task.CompletedTask; }, io, default));
+            tests.Check("A truncated page is rejected without writing an incomplete destination page", rejected && sizes.Count <= 1 && sizes.All(size => size == BlockPipeline.PageSize));
+        }
+        foreach (int cancelRead in new[] { 3, 16 })
+            using (var cancel = new CancellationTokenSource())
+            using (var input = new Fragmented(bytes, 65536) { ReadCompleted = count => { if (count == cancelRead) cancel.Cancel(); } })
+            {
+                int writes = 0;
+                bool stopped = await TestRun.FailsWithAsync<OperationCanceledException>(
+                    () => BlockPipeline.Copy(input, chunk, (_, _, _) => { writes++; return Task.CompletedTask; }, io, cancel.Token));
+                tests.Check("Cancellation at fragment " + cancelRead + " stops before a destination write", stopped && writes == 0);
+            }
+        using (var input = new Fragmented([.. bytes, 9], 65536))
+            tests.Check("Coalesced reads retain the extra-output guard", await TestRun.FailsWithAsync<InvalidDataException>(
+                () => BlockPipeline.Copy(input, chunk, (_, _, _) => Task.CompletedTask, io, default)));
+        using (var input = new Fragmented(bytes, 65536))
+        {
+            var failure = new IOException("fixture destination failed");
+            tests.Check("Coalesced destination failures remain terminal",
+                await TestRun.FailsWithAsync(() => BlockPipeline.Copy(input, chunk, (_, _, _) => throw failure, io, default),
+                    error => error is BlockWriteFailure && ReferenceEquals(error.InnerException, failure)));
+        }
+        using (var input = new Fragmented(bytes, 65536))
+            tests.Check("Coalescing retains the complete raw-block digest check", await TestRun.FailsWithAsync<InvalidDataException>(
+                () => BlockPipeline.Copy(input, chunk with { Md5 = new string('0', 32) }, (_, _, _) => Task.CompletedTask, io, default)));
+        string root = tests.PathFor("PagePipeline");
+        var settings = TestFixtures.Workspace(root, "genshin", "cn");
+        var saved = FixtureBytes.Seeded(963, 4 * 4096);
+        var chunks = Enumerable.Range(0, 4).Select(i => TestFixtures.ChunkAt(saved, i * 4096, 4096)).ToList();
+        chunks.Add(TestFixtures.ChunkAt(saved, saved.Length, 0));
+        var entry = new Entry { Name = "resumed", Size = saved.Length, Md5 = Hashes.Digest(saved), Chunks = chunks };
+        using var reuse = new BlockReuse();
+        var store = new RebuildStore(settings, reuse);
+        string target = Path.Combine(root, "target"), path;
+        using (var fresh = store.Open(entry, target))
+        {
+            int progress = 0;
+            tests.Check("Newly allocated partial files skip content verification", await fresh.Verify(default, (_, _) => progress++) == 0 && progress == 0 && !fresh.Contains(0));
+            tests.Check("Fresh-file verification still observes cancellation",
+                await TestRun.FailsWithAsync<OperationCanceledException>(() => fresh.Verify(new CancellationToken(true), (_, _) => { })));
+            for (int i = 0; i < chunks.Count; i++)
+                await fresh.Write(i, saved.AsMemory((int)chunks[i].Offset, chunks[i].Size), default);
+            fresh.Checkpoint();
+            fresh.CloseData();
+            path = fresh.DataPath;
+        }
+        saved[4096] ^= 1;
+        File.WriteAllBytes(path, saved);
+        using (var resumed = store.Open(entry, target))
+        {
+            long valid = await resumed.Verify(default, (_, _) => { });
+            tests.Check("Sparse repair only searches unscheduled gaps", resumed.Missing(0, default).SequenceEqual([1]) && !resumed.Missing(2, default).Any());
+            tests.Check("One hash context resets across valid, damaged and empty resume blocks", valid == 3 * 4096 && resumed.Contains(0) && !resumed.Contains(1) && resumed.Contains(2) && resumed.Contains(3) && resumed.Contains(4));
+        }
+    }
+}

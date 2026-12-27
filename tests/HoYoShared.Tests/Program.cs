@@ -1,0 +1,47 @@
+if (args is ["--benchmark", .. var options]) return Benchmark.Run(options);
+if (args is ["--benchmark-worker", var benchmarkCase]) return Benchmark.Worker(benchmarkCase);
+if (args is ["--partial-child", var partialRoot])
+{
+    TestDirectory.RequireTestRoot(partialRoot);
+    await new InterruptedDownload(partialRoot, "kill").Run();
+    return 1;
+}
+if (args is ["--crash-child", var childRoot, var childGame, var childBoundary]) return await CrashRecoveryTests.Child(childRoot, childGame, childBoundary);
+if (args is ["--low-disk-volume", var volumeRoot]) return VolumeFailureTests.Run(volumeRoot);
+if (args is ["--sdk-child", var sdkRoot]) return await MaintenanceTests.SdkChild(sdkRoot);
+if (args is ["--rebuild-child", var rebuildRoot, var removeRecord]) return await RebuildCheckpointTests.Child(rebuildRoot, bool.Parse(removeRecord));
+using var directory = new TestDirectory();
+var tests = new TestRun(directory.Root);
+await InPlaceTests.RunAsync(tests);
+await CatalogBatchAndStreamTests.RunAsync(tests);
+await CatalogDeltaAndTransferTests.RunAsync(tests);
+await PagePipelineTests.RunAsync(tests);
+await PerformanceTuningTests.RunAsync(tests);
+LauncherRecordTests.Run(tests);
+await ManifestProtocolTests.RunAsync(tests);
+await LocalResourceTests.RunAsync(tests);
+await ClientUpdateTests.RunAsync(tests);
+await MaintenanceTests.RunAsync(tests);
+await MultiGameTests.RunAsync(tests);
+ConfigurationTests.Run(tests);
+LibraryTests.Run(tests);
+await ReleaseSafetyTests.RunAsync(tests);
+VerificationTests.Run(tests);
+MetadataTests.Run(tests);
+HashIndexTests.Run(tests);
+await ManifestSaveTests.RunAsync(tests);
+await ProcessingTests.RunAsync(tests);
+await RebuildCheckpointTests.RunAsync(tests);
+await JournalAndResourceIndexTests.RunAsync(tests);
+PublicationJournalTests.Run(tests);
+await BatchedVerificationTests.RunAsync(tests);
+await StagingAndPublicationTests.RunAsync(tests);
+await ReconstructionTests.RunAsync(tests);
+await ChunkRequestTests.RunAsync(tests);
+await SourcePlanTests.RunAsync(tests);
+await LocalChunkReaderTests.RunAsync(tests);
+await ChunkCacheAndReadWindowTests.RunAsync(tests);
+await StageFeedbackTests.RunAsync(tests);
+await CrashRecoveryTests.RunAsync(tests);
+Console.WriteLine($"{tests.Passed} tests passed.");
+return 0;

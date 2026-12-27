@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>HoYoShared</AssemblyName>
+    <Copyright>Copyright (c) 2026 freebird04551 · 项目原创内容仅限非商业使用</Copyright>
+    <ApplicationIcon>../../assets/app.ico</ApplicationIcon>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../HoYoShared.Core/HoYoShared.Core.csproj" />
+    <EmbeddedResource Include="../../LICENSE" LogicalName="HoYoShared.LICENSE" />
+    <Resource Include="../../assets/games/*.png" Link="GameIcons/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

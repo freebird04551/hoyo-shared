@@ -1,0 +1,100 @@
+using System.Security.AccessControl;
+
+internal static class ReleaseSafetyTests
+{
+    public static async Task RunAsync(TestRun tests)
+    {
+        string root = tests.PathFor("ReleaseSafety");
+        string tree = Path.Combine(root, "cleanup"), child = Path.Combine(tree, "sub"), outside = Path.Combine(root, "outside");
+        Directory.CreateDirectory(child);
+        string sentinel = Path.Combine(outside, "keep.txt");
+        FixtureBytes.Write(sentinel, "keep");
+        bool linked = false;
+        try
+        {
+            bool failed = TestRun.FailsWith<IOException>(() => Paths.DeleteTree(tree, root, progress: message =>
+            {
+                if (message != "检查清理目录：" + child) return;
+                Directory.Move(child, child + ".saved");
+                TestDirectory.CreateJunction(child, outside);
+                linked = true;
+            }));
+            tests.Check("A junction substituted during cleanup cannot redirect deletion",
+                failed && linked && File.ReadAllText(sentinel) == "keep");
+        }
+        finally { if (linked) Directory.Delete(child); }
+        string replaced = Directory.CreateDirectory(Path.Combine(tree, "replaced")).FullName;
+        string original = Path.Combine(tree, "untouched.txt");
+        File.WriteAllText(original, "untouched");
+        tests.Check("Cleanup validates all directory identities again before removing the first file",
+            TestRun.FailsWith<IOException>(() => Paths.DeleteTree(tree, root, default, null, Native.DirectoryId(tree), () =>
+            {
+                Directory.Move(replaced, Path.Combine(outside, "prior"));
+                Directory.CreateDirectory(replaced);
+            })) && File.ReadAllText(original) == "untouched");
+        string victim = Path.Combine(tree, "victim.txt");
+        File.WriteAllText(victim, "owned");
+        tests.Check("Cleanup rejects a new file at a previously checked name",
+            TestRun.FailsWith<IOException>(() => Paths.DeleteTree(tree, root, progress: message =>
+            {
+                if (message != "检查清理目录：" + victim) return;
+                File.Move(victim, Path.Combine(outside, "original.txt"));
+                File.WriteAllText(victim, "replacement");
+            })) && File.ReadAllText(victim) == "replacement");
+        tests.Check("Cleanup normalizes parent traversal before checking the allowed directory",
+            TestRun.FailsWith<IOException>(() => Paths.DeleteTree(Path.Combine(tree, ".."), tree))
+            && File.ReadAllText(sentinel) == "keep");
+        string links = Directory.CreateDirectory(Path.Combine(root, "links")).FullName;
+        string single = Path.Combine(links, "single"), multiple = Path.Combine(links, "multiple");
+        File.WriteAllText(single, "runtime");
+        Native.Link(sentinel, multiple);
+        string linkSource = Path.Combine(links, "original"), late = Path.Combine(outside, "late");
+        File.WriteAllText(linkSource, "before");
+        Paths.DeleteTree(links, root, default, null, Native.DirectoryId(links), () => Native.Link(linkSource, late));
+        tests.Check("Cleanup removes unshared files and their directory", !File.Exists(single) && !Directory.Exists(links));
+        tests.Check("Cleanup keeps the original name of a linked file", File.ReadAllText(sentinel) == "keep" && !File.Exists(multiple));
+        tests.Check("A new hard link after inventory survives cleanup", File.ReadAllText(late) == "before");
+
+        var settings = TestFixtures.Workspace(root, "genshin", "cn", "global");
+        foreach (var client in settings.Clients) Directory.CreateDirectory(client.Directory);
+        foreach (string folder in new[] { settings.CacheDir, settings.DataDir, settings.SharedDir }) Directory.CreateDirectory(folder);
+        foreach (var invalid in new[] { settings.Config with { Languages = null! }, settings.Config with { Clients = null! },
+            settings.Config with { GameId = null! }, settings.Config with { Languages = [] } })
+            tests.Check("Incomplete settings fail with a readable configuration error", TestRun.FailsWith<IOException>(() => _ = new Workspace(root, invalid)));
+        string index = Path.Combine(root, "BadLibrary", "library.json");
+        foreach (string json in new[] { "null", "{\"workspaces\":null}", "{\"workspaces\":[null]}", "{\"workspaces\":[{\"root\":\"E:\\\\Game\"}]}", "{\"selected_game\":\"unknown\"}", "{broken" })
+        {
+            FixtureBytes.Write(index, json);
+            tests.Check("Malformed library records are rejected without overwriting the source", TestRun.FailsWith<IOException>(() => Library.Load(index)) && File.ReadAllText(index) == json);
+        }
+        Preflight.Check(settings, default, _ => { });
+        tests.Check("Permission probes leave no files in game or management folders", !Directory.EnumerateDirectories(root, ".hoyo-preflight-*", SearchOption.AllDirectories).Any());
+        var clientDirectory = new DirectoryInfo(settings.Clients[0].Directory);
+        var restore = TestDirectory.DenyAccess(clientDirectory.GetAccessControl(), clientDirectory.SetAccessControl,
+            FileSystemRights.CreateDirectories | FileSystemRights.CreateFiles);
+        try
+        {
+            var source = new CountingSource(settings.Game);
+            using var engine = TestFixtures.CreateIdleEngine(settings, source);
+            tests.Check("A real directory access denial stops an update before any network request",
+                await TestRun.FailsWithAsync<IOException>(engine.Update) && source.Calls == 0);
+        }
+        finally { restore(); }
+
+        string old = Path.Combine(root, "readonly-old"), alias = Path.Combine(root, "readonly-alias"), replacement = Path.Combine(root, "replacement");
+        File.WriteAllText(old, "old"); File.WriteAllText(replacement, "new"); Native.Link(old, alias);
+        File.SetAttributes(old, FileAttributes.ReadOnly);
+        try
+        {
+            Native.Link(replacement, alias);
+            tests.Check("Sharing can replace a read-only destination without changing its surviving original links", File.ReadAllText(old) == "old"
+                && File.GetAttributes(old).HasFlag(FileAttributes.ReadOnly) && Native.Stat(alias).Id == Native.Stat(replacement).Id);
+            File.SetAttributes(replacement, FileAttributes.ReadOnly);
+            string input = Path.Combine(root, "copy-input"); File.WriteAllText(input, "independent replacement");
+            Native.Copy(input, alias);
+            tests.Check("Copying over a read-only destination preserves other links", File.ReadAllText(alias) == "independent replacement"
+                && File.ReadAllText(replacement) == "new" && File.GetAttributes(replacement).HasFlag(FileAttributes.ReadOnly) && Native.Stat(alias).Links == 1);
+        }
+        finally { File.SetAttributes(old, FileAttributes.Normal); File.SetAttributes(replacement, FileAttributes.Normal); }
+    }
+}

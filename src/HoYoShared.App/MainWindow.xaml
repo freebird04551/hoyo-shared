@@ -1,0 +1,104 @@
+<Window x:Class="HoYoShared.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:core="clr-namespace:HoYoShared.Core;assembly=HoYoShared.Core"
+        Title="HoYo Shared · 米游资源管理器" FontFamily="Microsoft YaHei UI" FontSize="13"
+        UseLayoutRounding="True" Background="{DynamicResource WindowBackground}" Foreground="{DynamicResource TextPrimary}">
+    <Window.Resources>
+        <ResourceDictionary Source="Theme.xaml" />
+    </Window.Resources>
+    <DockPanel Background="{StaticResource WindowBackground}">
+        <Border DockPanel.Dock="Bottom" Padding="16,9" BorderBrush="{StaticResource Outline}" BorderThickness="0,1,0,0">
+            <DockPanel>
+                <TextBlock x:Name="recovery" DockPanel.Dock="Top" Foreground="{StaticResource Accent}" TextWrapping="Wrap"
+                           FontSize="12" Margin="0,0,0,6" Visibility="Collapsed" />
+                <Button x:Name="releasePage" Content="前往 GitHub" Style="{StaticResource LinkButton}" Click="OpenGitHub" Visibility="Collapsed" />
+                <Button x:Name="softwareUpdate" Content="检查软件更新" Style="{StaticResource LinkButton}" Click="CheckRelease" />
+                <Button Content="项目地址" Style="{StaticResource LinkButton}" Click="OpenGitHub" />
+                <TextBlock x:Name="scrollHint" DockPanel.Dock="Right" FontSize="11" VerticalAlignment="Center"
+                           Foreground="{StaticResource Accent}" ToolTip="滚动页面可查看操作和取消按钮" />
+                <TextBlock Text="●" FontSize="8" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,7,0" />
+                <TextBlock x:Name="StatusText" Text="正在查找游戏…" FontSize="11" TextTrimming="CharacterEllipsis"
+                           TextWrapping="Wrap" LineHeight="16" MaxHeight="32" Foreground="{StaticResource TextSecondary}" />
+            </DockPanel>
+        </Border>
+        <TabControl x:Name="games" DockPanel.Dock="Top" Margin="14,12,14,0" BorderThickness="0" Padding="0"
+                    Background="{StaticResource WindowBackground}" SelectedValuePath="Game">
+            <TabControl.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel Orientation="Horizontal">
+                        <Border Width="18" Height="18" Margin="0,0,6,0" CornerRadius="4" VerticalAlignment="Center">
+                            <Border.Background>
+                                <!-- Exclude the company-name strip below the launcher portrait. -->
+                                <ImageBrush ImageSource="{Binding Icon}" Viewbox="0,0,1,0.8333333333333333" Stretch="UniformToFill" />
+                            </Border.Background>
+                        </Border>
+                        <TextBlock Text="{Binding Game.Name}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </DataTemplate>
+            </TabControl.ItemTemplate>
+        </TabControl>
+        <ScrollViewer x:Name="scroll" ScrollChanged="OnScrollChanged" Margin="14,0,14,0" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+            <Grid x:Name="body" Margin="0,12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Border x:Name="directoryCard" Style="{StaticResource Card}">
+                    <Expander x:Name="locations" Header="游戏与资源目录" IsExpanded="True" Expanded="QueueHeightFit" Collapsed="QueueHeightFit">
+                        <StackPanel x:Name="setup">
+                            <ItemsControl x:Name="fields" IsTabStop="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel Margin="0,0,0,8" KeyboardNavigation.TabNavigation="Local">
+                                            <TextBlock Text="{Binding Title}" Width="88" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                            <Button Style="{StaticResource BrowseButton}" Tag="{Binding ElementName=editor}" Click="Browse" />
+                                            <TextBox x:Name="editor" Text="{Binding Directory, UpdateSourceTrigger=PropertyChanged}" VerticalContentAlignment="Center"
+                                                     TabIndex="0" ToolTip="{StaticResource DirectoryTip}" AutomationProperties.Name="{Binding Title}"
+                                                     AutomationProperties.HelpText="选择该服的游戏文件夹，不使用的区服留空。" />
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <DockPanel Margin="0,0,0,8" KeyboardNavigation.TabNavigation="Local">
+                                <TextBlock Text="资源目录" Width="88" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                <Button Style="{StaticResource BrowseButton}" Tag="{Binding ElementName=work}" Click="Browse" />
+                                <TextBox x:Name="work" VerticalContentAlignment="Center" TabIndex="0" AutomationProperties.Name="资源目录"
+                                         ToolTip="{StaticResource DirectoryTip}" AutomationProperties.HelpText="{Binding Text, ElementName=resourceHint}" />
+                            </DockPanel>
+                            <TextBlock x:Name="resourceHint" Text="客户端请选择含游戏主程序的目录。不维护的区服请留空，选择空目录将安装该服。&#10;首次使用请选择与游戏位于同一 NTFS 分区的空目录作为资源目录。" FontSize="11" Margin="0,0,0,10"
+                                       TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}" />
+                            <WrapPanel>
+                                <Button Content="重新识别" Click="Rediscover" />
+                                <Button x:Name="saveDirectories" Content="保存目录" Click="Save" />
+                            </WrapPanel>
+                            <TextBlock x:Name="versions" TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0" Foreground="{StaticResource TextSecondary}" />
+                        </StackPanel>
+                    </Expander>
+                </Border>
+                <WrapPanel x:Name="actions" Grid.Row="1" Margin="0,12,0,6">
+                    <Button x:Name="update" ToolTip="更新不备份游戏资源，无法回退。中断后请保持游戏关闭，再次点击即可继续修复。" Tag="{x:Static core:ManagerAction.Update}" Click="RunAction" />
+                    <Button Content="本地检查" Tag="{x:Static core:ManagerAction.Check}" Click="RunAction" />
+                    <Button Content="完整校验" Tag="{x:Static core:ManagerAction.Verify}" Click="RunAction" />
+                    <Button Content="实际磁盘占用" Tag="{x:Static core:ManagerAction.Usage}" Click="RunAction" />
+                    <Button Content="清理下载缓存" Tag="{x:Static core:ManagerAction.ClearCache}" Click="RunAction" />
+                    <Button x:Name="cancel" Content="取消任务" Margin="0,0,0,6" Click="Cancel" IsEnabled="False" />
+                </WrapPanel>
+                <Border x:Name="logCard" Grid.Row="2" Style="{StaticResource Card}" MinHeight="142">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="运行日志" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10" />
+                        <!-- Let the star row size the log independently of its text. -->
+                        <Canvas x:Name="logArea">
+                            <TextBox x:Name="log" Width="{Binding ActualWidth, ElementName=logArea}" Height="{Binding ActualHeight, ElementName=logArea}"
+                                     IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas, Microsoft YaHei UI"
+                                     FontSize="11" TextBlock.LineHeight="16" Padding="0" Background="Transparent" Foreground="{StaticResource TextSecondary}"
+                                     BorderThickness="0" VerticalScrollBarVisibility="Hidden" />
+                        </Canvas>
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </ScrollViewer>
+    </DockPanel>
+</Window>
